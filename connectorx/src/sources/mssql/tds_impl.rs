@@ -64,7 +64,7 @@ use std::time::Duration;
 use tokio::runtime::Runtime;
 use url::Url;
 use urlencoding::decode;
-use uuid_old::Uuid;
+use uuid::Uuid;
 
 #[derive(Clone, PartialEq)]
 struct UserAgentInfo {

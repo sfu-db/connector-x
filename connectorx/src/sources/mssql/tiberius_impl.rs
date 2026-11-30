@@ -17,7 +17,7 @@ use crate::{
     utils::DummyBox,
 };
 use anyhow::anyhow;
-use bb8_07::{Pool, PooledConnection};
+use bb8::{Pool, PooledConnection};
 use bb8_tiberius::ConnectionManager;
 use chrono::{DateTime, Utc};
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
@@ -32,7 +32,7 @@ use tiberius::{AuthMethod, Config, EncryptionLevel, QueryItem, QueryStream, Row}
 use tokio::runtime::{Handle, Runtime};
 use url::Url;
 use urlencoding::decode;
-use uuid_old::Uuid;
+use uuid::Uuid;
 
 type Conn<'a> = PooledConnection<'a, ConnectionManager>;
 /// Source that reads from Microsoft SQL Server through Tiberius.

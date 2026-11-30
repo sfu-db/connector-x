@@ -20,7 +20,7 @@ pub enum MsSQLSourceError {
     /// Error while getting a connection from the pool.
     #[cfg(feature = "src_mssql_tiberius")]
     #[error(transparent)]
-    MsSQLRuntimeError(#[from] bb8_07::RunError<bb8_tiberius::Error>),
+    MsSQLRuntimeError(#[from] bb8::RunError<bb8_tiberius::Error>),
 
     /// Error from the connection pool manager.
     #[cfg(feature = "src_mssql_tiberius")]

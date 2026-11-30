@@ -22,7 +22,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use rust_decimal::Decimal;
 use std::sync::Arc;
 use tokio::runtime::Runtime;
-use uuid_old::Uuid;
+use uuid::Uuid;
 
 /// Gives the dispatcher one source type while retaining the selected backend
 /// and its connection pool for the lifetime of this source.

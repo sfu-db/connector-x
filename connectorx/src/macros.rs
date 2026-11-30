@@ -118,7 +118,7 @@ macro_rules! impl_typesystem {
 /// # use connectorx::typesystem::TypeConversion;
 /// # use connectorx::impl_transport;
 /// # use rust_decimal::Decimal;
-/// # use uuid_old::Uuid;
+/// # use uuid::Uuid;
 /// # pub struct MsSQLArrowTransport;
 /// # #[derive(thiserror::Error, Debug)]
 /// # pub enum MsSQLArrowTransportError {
