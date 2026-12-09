@@ -73,6 +73,10 @@ CREATE TABLE sparse (id INTEGER, v NUMERIC);
 INSERT INTO sparse VALUES (1, NULL), (2, 5), (3, 0.5);
 CREATE TABLE mixed (id INTEGER, v JSON);
 INSERT INTO mixed VALUES (1, NULL), (2, 7), (3, 0.5), (4, x'ff'), (5, 'ok');
+CREATE TABLE all_null (id INTEGER, v JSON);
+INSERT INTO all_null (id) VALUES (1), (2), (3), (4);
+CREATE TABLE late_parts (id INTEGER, v JSON);
+INSERT INTO late_parts VALUES (1, NULL), (2, '[1]'), (3, NULL), (4, '[3]');
 ";
 
 fn all(batches: &[RecordBatch]) -> RecordBatch {
@@ -246,6 +250,46 @@ fn a_later_partition_still_infers_the_type_of_an_unmapped_column() {
     assert_eq!(rb.schema().field(1).data_type(), &DataType::Int64);
     assert!(rb.column(1).is_null(0));
     assert_eq!(rb.column(1).as_primitive::<Int64Type>().value(1), 5);
+}
+
+#[test]
+fn all_null_json_column_over_two_partitions_defaults_to_text() {
+    // Each partition samples a NULL first row, so no partition can type the
+    // column from its values.
+    let db = TempDb::new("all_null_parts", UNMAPPED);
+    let queries = [
+        CXQuery::naked("SELECT id, v FROM all_null WHERE id <= 2 ORDER BY id"),
+        CXQuery::naked("SELECT id, v FROM all_null WHERE id > 2 ORDER BY id"),
+    ];
+    let batches = get_arrow(&db.conn(), None, &queries, None)
+        .unwrap()
+        .arrow()
+        .unwrap();
+    let rb = all(&batches);
+    assert_eq!(rb.num_rows(), 4);
+    assert_eq!(rb.schema().field(1).data_type(), &DataType::Utf8);
+    assert!(rb.schema().field(1).is_nullable());
+    assert_eq!(rb.column(1).null_count(), 4);
+}
+
+#[test]
+fn json_column_null_in_the_first_row_of_each_partition_is_text() {
+    let db = TempDb::new("first_row_null_parts", UNMAPPED);
+    let queries = [
+        CXQuery::naked("SELECT id, v FROM late_parts WHERE id <= 2 ORDER BY id"),
+        CXQuery::naked("SELECT id, v FROM late_parts WHERE id > 2 ORDER BY id"),
+    ];
+    let batches = get_arrow(&db.conn(), None, &queries, None)
+        .unwrap()
+        .arrow()
+        .unwrap();
+    let rb = all(&batches);
+    assert_eq!(rb.schema().field(1).data_type(), &DataType::Utf8);
+    assert_eq!(rb.column(1).null_count(), 2);
+    assert!(rb.column(1).is_null(0));
+    assert_eq!(rb.column(1).as_string::<i32>().value(1), "[1]");
+    assert!(rb.column(1).is_null(2));
+    assert_eq!(rb.column(1).as_string::<i32>().value(3), "[3]");
 }
 
 #[test]
