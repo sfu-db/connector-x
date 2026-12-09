@@ -248,8 +248,23 @@ fn a_later_partition_still_infers_the_type_of_an_unmapped_column() {
         .unwrap();
     let rb = all(&batches);
     assert_eq!(rb.schema().field(1).data_type(), &DataType::Int64);
-    assert!(rb.column(1).is_null(0));
-    assert_eq!(rb.column(1).as_primitive::<Int64Type>().value(1), 5);
+    assert_eq!(rb.column(1).null_count(), 1);
+    // Partitions finish in any order, so check each value against its id.
+    let mut null_ids = Vec::new();
+    let mut valued_ids = Vec::new();
+    for row in 0..rb.num_rows() {
+        let id = rb.column(0).as_primitive::<Int64Type>().value(row);
+        if rb.column(1).is_null(row) {
+            null_ids.push(id);
+        } else {
+            assert_eq!(rb.column(1).as_primitive::<Int64Type>().value(row), 5);
+            valued_ids.push(id);
+        }
+    }
+    null_ids.sort();
+    valued_ids.sort();
+    assert_eq!(null_ids, vec![1]);
+    assert_eq!(valued_ids, vec![2]);
 }
 
 #[test]
@@ -286,10 +301,23 @@ fn json_column_null_in_the_first_row_of_each_partition_is_text() {
     let rb = all(&batches);
     assert_eq!(rb.schema().field(1).data_type(), &DataType::Utf8);
     assert_eq!(rb.column(1).null_count(), 2);
-    assert!(rb.column(1).is_null(0));
-    assert_eq!(rb.column(1).as_string::<i32>().value(1), "[1]");
-    assert!(rb.column(1).is_null(2));
-    assert_eq!(rb.column(1).as_string::<i32>().value(3), "[3]");
+    // Partitions finish in any order, so check each value against its id.
+    let mut null_ids = Vec::new();
+    let mut texts = Vec::new();
+    for row in 0..rb.num_rows() {
+        let id = rb.column(0).as_primitive::<Int64Type>().value(row);
+        if rb.column(1).is_null(row) {
+            null_ids.push(id);
+        } else {
+            texts.push(rb.column(1).as_string::<i32>().value(row).to_string());
+        }
+    }
+    null_ids.sort();
+    texts.sort();
+    assert_eq!(null_ids, vec![1, 3]);
+    assert_eq!(texts.len(), 2);
+    assert_eq!(texts[0], "[1]");
+    assert_eq!(texts[1], "[3]");
 }
 
 #[test]
