@@ -230,7 +230,7 @@ jobs:
       # On 3.14t, packages without free-threaded wheels (polars-runtime-32
       # above all) are built from source, which takes ~20 minutes. The uv
       # cache keeps those built wheels, so it must survive: saved only on main.
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: connectorx-python/uv.lock
