@@ -413,12 +413,15 @@ jobs:
       - name: Build the extension
         run: just setup-python
 
-      # j4rs's build script leaves its jar in target/<profile>/jassets; ship it
-      # the way build-python-wheel-fed does, without the bundled Guava (#1158).
+      # j4rs ships its jar in the crate source. Its build script copies it to
+      # target/<profile>/jassets only when it runs, which a restored Rust cache
+      # skips, so take it from the registry. Ship it the way
+      # build-python-wheel-fed does, without the bundled Guava (#1158).
       - name: Prepare the j4rs jar
         run: |
-          jassets=$(find connectorx-python/target -type d -name jassets -path '*/release/*' | head -1)
-          test -n "$jassets" || { echo "no jassets directory under connectorx-python/target" >&2; exit 1; }
+          version=$(grep -A1 '^name = "j4rs"$' connectorx-python/Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          jassets=$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -maxdepth 3 -type d -path "*/j4rs-$version/jassets" | head -1)
+          test -n "$jassets" || { echo "no jassets directory for j4rs $version in the cargo registry" >&2; exit 1; }
           rm -rf "$J4RS_BASE_PATH/jassets"
           cp -r "$jassets" "$J4RS_BASE_PATH/jassets"
           just strip-j4rs-guava "$J4RS_BASE_PATH/jassets"
