@@ -1,7 +1,5 @@
-// Shared unit tests for the `ArrowAssoc` impls. `destinations/arrow` and
-// `destinations/arrowstream` each have their own (near-identical) copy of
-// `arrow_assoc.rs`; both include this file with `#[path]`, so `super::*`
-// resolves to whichever copy is being tested.
+// Both destinations compile `arrow_common/arrow_assoc.rs` and these tests
+// under their own modules, so `super::*` uses each destination's types.
 //
 // Every case checks the invariant the destinations rely on: the `Field`
 // returned by `T::field` has the same data type and nullability as the array
@@ -158,11 +156,20 @@ fn datetime_utc_is_nanoseconds() {
 }
 
 #[test]
-#[should_panic(expected = "out of range DateTime")]
 fn datetime_utc_outside_nanosecond_range_panics() {
     // i64 nanoseconds only reach years 1677..2262.
     let t = Utc.with_ymd_and_hms(3000, 1, 1, 0, 0, 0).unwrap();
-    let _ = build::<DateTime<Utc>>(vec![t]);
+    for result in [
+        std::panic::catch_unwind(|| build(vec![t])),
+        std::panic::catch_unwind(|| build(vec![Some(t)])),
+    ] {
+        let panic = result.expect_err("expected an out-of-range timestamp to panic");
+        let message = panic
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| panic.downcast_ref::<String>().map(String::as_str));
+        assert_eq!(message, Some(DATETIME_OUT_OF_RANGE));
+    }
 }
 
 #[test]
