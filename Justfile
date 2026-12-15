@@ -191,5 +191,24 @@ build-python-wheel-fed:
     cd connectorx-python && maturin build --release -i python
     # copy files
     cp -rf connectorx-python/target/release/jassets connectorx-python/connectorx/dependencies
+    # drop the bundled Guava 18 so Calcite in the rewriter jar gets its own (#1158)
+    {{just_executable()}} strip-j4rs-guava connectorx-python/connectorx/dependencies/jassets
     # build final wheel
     cd connectorx-python && maturin build --release -i python
+
+# Remove the Guava classes bundled in the j4rs jar(s) of a jassets directory.
+# j4rs puts its jar ahead of the rewriter jar on the classpath, and its Guava 18
+# breaks Calcite in the rewriter (#1158). j4rs only needs Guava for downloading
+# Maven artifacts at runtime, which connectorx never does.
+strip-j4rs-guava dir="connectorx-python/target/release/jassets":
+    #!/usr/bin/env sh
+    set -eu
+    for jar in "{{dir}}"/j4rs-*-jar-with-dependencies.jar; do
+        [ -f "$jar" ] || { echo "no j4rs jar in {{dir}}" >&2; exit 1; }
+        if unzip -l "$jar" 'com/google/common/*' >/dev/null 2>&1; then
+            zip -dq "$jar" 'com/google/common/*'
+            echo "stripped Guava from $jar"
+        else
+            echo "no Guava in $jar"
+        fi
+    done
