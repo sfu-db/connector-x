@@ -92,10 +92,15 @@ where
 
         let mut names: Vec<String> = Vec::with_capacity(columns.len());
         let mut types: Vec<Option<SQLiteTypeSystem>> = Vec::with_capacity(columns.len());
+        // Whether a column has a declared type. An expression such as
+        // `SELECT NULL AS n` has none, so there is nothing to fall back on if
+        // its values are NULL.
+        let mut declared: Vec<bool> = Vec::with_capacity(columns.len());
 
         for col in &columns {
             names.push(col.name().to_string());
             let decl_type = col.decl_type();
+            declared.push(decl_type.is_some());
             match SQLiteTypeSystem::try_from((decl_type, rusqlite::types::Type::Null)) {
                 Ok(t) => types.push(Some(t)),
                 Err(_) => types.push(None),
@@ -138,11 +143,29 @@ where
                         self.schema = types.into_iter().map(|t| t.unwrap()).collect();
                         return;
                     } else if i == self.queries.len() - 1 {
-                        debug!(
-                            "cannot get metadata for '{}' due to null value: {:?}",
-                            query, types
-                        );
-                        throw!(SQLiteSourceError::InferTypeFromNull);
+                        // Every partition has been sampled, so a column that is
+                        // still unresolved was NULL in each first row: its
+                        // values say nothing about its type. If it is declared
+                        // with a type connectorx does not map (e.g. JSON), fall
+                        // back to nullable text. A column without a declared
+                        // type (`SELECT NULL AS n`) is still an error.
+                        if types
+                            .iter()
+                            .zip(&declared)
+                            .any(|(ty, d)| ty.is_none() && !d)
+                        {
+                            debug!(
+                                "cannot get metadata for '{}' due to null value: {:?}",
+                                query, types
+                            );
+                            throw!(SQLiteSourceError::InferTypeFromNull);
+                        }
+                        self.names = names;
+                        self.schema = types
+                            .into_iter()
+                            .map(|t| t.unwrap_or(SQLiteTypeSystem::Text(true)))
+                            .collect();
+                        return;
                     }
                 }
                 Err(e) => {

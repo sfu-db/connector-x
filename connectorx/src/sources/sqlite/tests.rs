@@ -58,6 +58,27 @@ INSERT INTO t VALUES
     (4, 40, 400, 1, 'd', -2.0, '2021-12-31', '23:59:59', '2021-12-31 23:59:59', x'ff');
 ";
 
+// Columns whose declared type connectorx does not map (JSON, NUMERIC, MONEY)
+// take their type from the values, unless every sampled value is NULL.
+const UNMAPPED: &str = "
+CREATE TABLE records (name TEXT, access_list JSON);
+INSERT INTO records (name) VALUES ('hi'), ('bye'), ('yes'), ('no');
+CREATE TABLE late (id INTEGER, v JSON);
+INSERT INTO late VALUES (1, NULL), (2, '[1, 2]');
+CREATE TABLE nulls (id INTEGER, n NUMERIC, s MONEY);
+INSERT INTO nulls (id) VALUES (1), (2);
+CREATE TABLE valued (id INTEGER, n NUMERIC, s MONEY);
+INSERT INTO valued VALUES (1, 7, 'x');
+CREATE TABLE sparse (id INTEGER, v NUMERIC);
+INSERT INTO sparse VALUES (1, NULL), (2, 5), (3, 0.5);
+CREATE TABLE mixed (id INTEGER, v JSON);
+INSERT INTO mixed VALUES (1, NULL), (2, 7), (3, 0.5), (4, x'ff'), (5, 'ok');
+CREATE TABLE all_null (id INTEGER, v JSON);
+INSERT INTO all_null (id) VALUES (1), (2), (3), (4);
+CREATE TABLE late_parts (id INTEGER, v JSON);
+INSERT INTO late_parts VALUES (1, NULL), (2, '[1]'), (3, NULL), (4, '[3]');
+";
+
 fn all(batches: &[RecordBatch]) -> RecordBatch {
     arrow::compute::concat_batches(&batches[0].schema(), batches).unwrap()
 }
@@ -169,6 +190,165 @@ fn undeclared_column_of_an_empty_result_defaults_to_text() {
     let rb = read(&db, &["SELECT id + 1 AS x FROM t WHERE id > 100"]);
     assert_eq!(rb.num_rows(), 0);
     assert_eq!(rb.schema().field(0).data_type(), &DataType::Utf8);
+}
+
+#[test]
+fn declared_but_unmapped_column_that_is_always_null_defaults_to_text() {
+    // Issue #488: a JSON column that is NULL in every row.
+    let db = TempDb::new("always_null", UNMAPPED);
+    let rb = read(&db, &["SELECT * FROM records"]);
+    assert_eq!(rb.num_rows(), 4);
+    assert_eq!(rb.schema().field(1).data_type(), &DataType::Utf8);
+    assert!(rb.schema().field(1).is_nullable());
+    assert_eq!(rb.column(1).null_count(), 4);
+}
+
+#[test]
+fn every_unmapped_declared_type_that_is_always_null_defaults_to_text() {
+    let db = TempDb::new("unmapped_null", UNMAPPED);
+    let rb = read(&db, &["SELECT * FROM nulls"]);
+    assert_eq!(rb.num_rows(), 2);
+    for c in 1..rb.num_columns() {
+        assert_eq!(
+            rb.schema().field(c).data_type(),
+            &DataType::Utf8,
+            "column {c}"
+        );
+        assert_eq!(rb.column(c).null_count(), 2, "column {c}");
+    }
+}
+
+#[test]
+fn declared_but_unmapped_column_null_in_the_first_row_is_text() {
+    let db = TempDb::new("first_row_null", UNMAPPED);
+    let rb = read(&db, &["SELECT id, v FROM late ORDER BY id"]);
+    assert_eq!(rb.schema().field(1).data_type(), &DataType::Utf8);
+    assert!(rb.column(1).is_null(0));
+    assert_eq!(rb.column(1).as_string::<i32>().value(1), "[1, 2]");
+}
+
+#[test]
+fn declared_but_unmapped_column_still_infers_its_type_from_values() {
+    let db = TempDb::new("valued", UNMAPPED);
+    let rb = read(&db, &["SELECT n, s FROM valued"]);
+    assert_eq!(rb.schema().field(0).data_type(), &DataType::Int64);
+    assert_eq!(rb.schema().field(1).data_type(), &DataType::Utf8);
+}
+
+#[test]
+fn a_later_partition_still_infers_the_type_of_an_unmapped_column() {
+    let db = TempDb::new("later_partition", UNMAPPED);
+    let queries = [
+        CXQuery::naked("SELECT id, v FROM sparse WHERE id = 1"),
+        CXQuery::naked("SELECT id, v FROM sparse WHERE id = 2"),
+    ];
+    let batches = get_arrow(&db.conn(), None, &queries, None)
+        .unwrap()
+        .arrow()
+        .unwrap();
+    let rb = all(&batches);
+    assert_eq!(rb.schema().field(1).data_type(), &DataType::Int64);
+    assert_eq!(rb.column(1).null_count(), 1);
+    // Partitions finish in any order, so check each value against its id.
+    let mut null_ids = Vec::new();
+    let mut valued_ids = Vec::new();
+    for row in 0..rb.num_rows() {
+        let id = rb.column(0).as_primitive::<Int64Type>().value(row);
+        if rb.column(1).is_null(row) {
+            null_ids.push(id);
+        } else {
+            assert_eq!(rb.column(1).as_primitive::<Int64Type>().value(row), 5);
+            valued_ids.push(id);
+        }
+    }
+    null_ids.sort();
+    valued_ids.sort();
+    assert_eq!(null_ids, vec![1]);
+    assert_eq!(valued_ids, vec![2]);
+}
+
+#[test]
+fn all_null_json_column_over_two_partitions_defaults_to_text() {
+    // Each partition samples a NULL first row, so no partition can type the
+    // column from its values.
+    let db = TempDb::new("all_null_parts", UNMAPPED);
+    let queries = [
+        CXQuery::naked("SELECT id, v FROM all_null WHERE id <= 2 ORDER BY id"),
+        CXQuery::naked("SELECT id, v FROM all_null WHERE id > 2 ORDER BY id"),
+    ];
+    let batches = get_arrow(&db.conn(), None, &queries, None)
+        .unwrap()
+        .arrow()
+        .unwrap();
+    let rb = all(&batches);
+    assert_eq!(rb.num_rows(), 4);
+    assert_eq!(rb.schema().field(1).data_type(), &DataType::Utf8);
+    assert!(rb.schema().field(1).is_nullable());
+    assert_eq!(rb.column(1).null_count(), 4);
+}
+
+#[test]
+fn json_column_null_in_the_first_row_of_each_partition_is_text() {
+    let db = TempDb::new("first_row_null_parts", UNMAPPED);
+    let queries = [
+        CXQuery::naked("SELECT id, v FROM late_parts WHERE id <= 2 ORDER BY id"),
+        CXQuery::naked("SELECT id, v FROM late_parts WHERE id > 2 ORDER BY id"),
+    ];
+    let batches = get_arrow(&db.conn(), None, &queries, None)
+        .unwrap()
+        .arrow()
+        .unwrap();
+    let rb = all(&batches);
+    assert_eq!(rb.schema().field(1).data_type(), &DataType::Utf8);
+    assert_eq!(rb.column(1).null_count(), 2);
+    // Partitions finish in any order, so check each value against its id.
+    let mut null_ids = Vec::new();
+    let mut texts = Vec::new();
+    for row in 0..rb.num_rows() {
+        let id = rb.column(0).as_primitive::<Int64Type>().value(row);
+        if rb.column(1).is_null(row) {
+            null_ids.push(id);
+        } else {
+            texts.push(rb.column(1).as_string::<i32>().value(row).to_string());
+        }
+    }
+    null_ids.sort();
+    texts.sort();
+    assert_eq!(null_ids, vec![1, 3]);
+    assert_eq!(texts.len(), 2);
+    assert_eq!(texts[0], "[1]");
+    assert_eq!(texts[1], "[3]");
+}
+
+#[test]
+fn text_fallback_is_an_error_when_later_values_are_not_text() {
+    // The column is read as text, so a value of another storage class is an
+    // error rather than silently NULL.
+    let db = TempDb::new("not_text", UNMAPPED);
+    let tables = [
+        "SELECT v FROM sparse ORDER BY id",
+        "SELECT v FROM mixed ORDER BY id",
+    ];
+    for query in tables {
+        let queries = [CXQuery::naked(query)];
+        let Err(err) = get_arrow(&db.conn(), None, &queries, None) else {
+            panic!("expected an error for {query}");
+        };
+        assert!(
+            err.to_string().contains("Invalid column type"),
+            "{query}: {err}"
+        );
+    }
+}
+
+#[test]
+fn undeclared_column_is_still_an_error_next_to_a_declared_one() {
+    let db = TempDb::new("mixed_null", UNMAPPED);
+    let queries = [CXQuery::naked("SELECT NULL AS n, access_list FROM records")];
+    let Err(err) = get_arrow(&db.conn(), None, &queries, None) else {
+        panic!("expected an error");
+    };
+    assert!(err.to_string().contains("infer type from null"), "{err}");
 }
 
 #[test]
