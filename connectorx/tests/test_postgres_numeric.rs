@@ -3,7 +3,7 @@
 #![allow(dead_code, unused_imports)]
 
 use arrow::{
-    array::{Array, Decimal128Array, Int32Array},
+    array::{Array, Decimal128Array, Int32Array, StringArray},
     datatypes::DataType,
 };
 use connectorx::{
@@ -166,6 +166,100 @@ fn verify_numeric_ps(destination: ArrowDestination) {
     assert_eq!(rows, expected);
 }
 
+/// `amount` of the five rows, unscaled at scale 10.
+fn amount_at_scale_10() -> Vec<Option<i128>> {
+    vec![
+        Some(123_456_789_100_000_000),
+        Some(-100_000_000),
+        Some(0),
+        None,
+        Some(999_999_999_900_000_000),
+    ]
+}
+
+/// The text rewrite refers to output columns by name, so a query with a repeated
+/// name stays on the unconstrained `numeric` path: such queries ran before the fix
+/// and must keep running, with the same `Decimal128(38, 10)` columns.
+fn verify_repeated_name_keeps_old_path(destination: ArrowDestination) {
+    // SELECT amount, amount FROM numeric_ps_cases ORDER BY id
+    let schema = destination.arrow_schema();
+    assert_eq!(schema.fields().len(), 2);
+    for field in schema.fields() {
+        assert_eq!(field.name(), "amount");
+        assert_eq!(field.data_type(), &DataType::Decimal128(38, 10));
+    }
+    let batches = destination.arrow().unwrap();
+    let mut columns: Vec<Vec<Option<i128>>> = vec![vec![], vec![]];
+    for batch in batches {
+        assert_eq!(batch.num_columns(), 2);
+        for (k, column) in batch.columns().iter().enumerate() {
+            let column = column.as_any().downcast_ref::<Decimal128Array>().unwrap();
+            for row in 0..column.len() {
+                columns[k].push(if column.is_null(row) {
+                    None
+                } else {
+                    Some(column.value(row))
+                });
+            }
+        }
+    }
+    assert_eq!(columns, vec![amount_at_scale_10(), amount_at_scale_10()]);
+}
+
+/// A repeated name next to a text column of the same name: the same rule applies,
+/// and the output names are kept as they are.
+fn verify_repeated_name_with_text_column(destination: ArrowDestination) {
+    // SELECT amount, amount::text AS amount FROM numeric_ps_cases ORDER BY id
+    let schema = destination.arrow_schema();
+    assert_eq!(schema.field(0).name(), "amount");
+    assert_eq!(schema.field(0).data_type(), &DataType::Decimal128(38, 10));
+    assert_eq!(schema.field(1).name(), "amount");
+    assert_eq!(schema.field(1).data_type(), &DataType::Utf8);
+    let batches = destination.arrow().unwrap();
+    let mut amounts = vec![];
+    let mut texts: Vec<Option<String>> = vec![];
+    for batch in batches {
+        let column = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<Decimal128Array>()
+            .unwrap();
+        for row in 0..column.len() {
+            amounts.push(if column.is_null(row) {
+                None
+            } else {
+                Some(column.value(row))
+            });
+        }
+        let column = batch
+            .column(1)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        for row in 0..column.len() {
+            texts.push(if column.is_null(row) {
+                None
+            } else {
+                Some(column.value(row).to_string())
+            });
+        }
+    }
+    assert_eq!(amounts, amount_at_scale_10());
+    assert_eq!(
+        texts,
+        vec![
+            Some("12345678.91".to_string()),
+            Some("-0.01".to_string()),
+            Some("0.00".to_string()),
+            None,
+            Some("99999999.99".to_string()),
+        ]
+    );
+}
+
+// Queries without a repeated name still get the declared precision and scale: see
+// the plain, rewritten and partitioned queries in `numeric_ps_test!`.
+
 macro_rules! numeric_ps_test {
     ($name:ident, $protocol:ty) => {
         #[test]
@@ -198,6 +292,18 @@ macro_rules! numeric_ps_test {
             let queries = partition(&part, &source_conn).unwrap();
             assert_eq!(queries.len(), 2);
             verify_numeric_ps(load(&queries, Some(SELECT.to_string())));
+
+            // repeated output names: the old path, names kept
+            verify_repeated_name_keeps_old_path(load(
+                &[CXQuery::naked("SELECT amount, amount FROM numeric_ps_cases ORDER BY id")],
+                None,
+            ));
+            verify_repeated_name_with_text_column(load(
+                &[CXQuery::naked(
+                    "SELECT amount, amount::text AS amount FROM numeric_ps_cases ORDER BY id",
+                )],
+                None,
+            ));
         }
     };
 }

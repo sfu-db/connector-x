@@ -520,11 +520,28 @@ where
         self.names = names;
         // numeric(p, s) is only exact when the destination can take (p, s); anything
         // else stays on the unconstrained numeric path.
+        //
+        // Constrained numerics are read through the text rewrite, which refers to
+        // the output columns by name (see `maybe_rewrite_text_query`). A name that
+        // appears more than once is ambiguous there, so such a query keeps *every*
+        // numeric column on the unconstrained path: it ran before and must keep
+        // running, with the same Decimal128(38, 10) columns. It is not enough to
+        // spare the repeated columns alone, because as long as one column needs the
+        // rewrite the wrapper lists every output column by name.
+        let repeated_name = {
+            let mut counts: HashMap<&str, usize> = HashMap::new();
+            self.names.iter().any(|name| {
+                let count = counts.entry(name.as_str()).or_default();
+                *count += 1;
+                *count > 1
+            })
+        };
+        let exact = self.exact_decimals && !repeated_name;
         self.numeric_params = pg_types
             .iter()
             .zip(typmods)
             .map(|(ty, typmod)| {
-                if self.exact_decimals && ty == &postgres::types::Type::NUMERIC {
+                if exact && ty == &postgres::types::Type::NUMERIC {
                     numeric_typmod(typmod)
                 } else {
                     None
