@@ -5,6 +5,7 @@
 use arrow::{
     array::{Array, Decimal128Array, Int32Array, StringArray},
     datatypes::DataType,
+    record_batch::RecordBatch,
 };
 use connectorx::{
     destinations::arrow::ArrowDestination,
@@ -177,9 +178,9 @@ fn amount_at_scale_10() -> Vec<Option<i128>> {
     ]
 }
 
-/// The text rewrite refers to output columns by name, so a query with a repeated
-/// name stays on the unconstrained `numeric` path: such queries ran before the fix
-/// and must keep running, with the same `Decimal128(38, 10)` columns.
+/// A `numeric(p, s)` column whose output name is repeated stays on the unconstrained
+/// `numeric` path: such a query ran before the fix and must keep running, with the
+/// same `Decimal128(38, 10)` columns.
 fn verify_repeated_name_keeps_old_path(destination: ArrowDestination) {
     // SELECT amount, amount FROM numeric_ps_cases ORDER BY id
     let schema = destination.arrow_schema();
@@ -311,3 +312,205 @@ macro_rules! numeric_ps_test {
 numeric_ps_test!(numeric_ps_binary, BinaryProtocol);
 numeric_ps_test!(numeric_ps_csv, CSVProtocol);
 numeric_ps_test!(numeric_ps_cursor, CursorProtocol);
+
+/// Names and types of every column, in order.
+fn columns(destination: &ArrowDestination) -> Vec<(String, DataType)> {
+    destination
+        .arrow_schema()
+        .fields()
+        .iter()
+        .map(|field| (field.name().to_string(), field.data_type().clone()))
+        .collect()
+}
+
+/// Unscaled values of decimal column `col`, in the order the query returns the rows.
+fn decimal_values(batches: &[RecordBatch], col: usize) -> Vec<Option<i128>> {
+    let mut values = vec![];
+    for batch in batches {
+        let column = batch
+            .column(col)
+            .as_any()
+            .downcast_ref::<Decimal128Array>()
+            .unwrap();
+        for row in 0..column.len() {
+            values.push(if column.is_null(row) {
+                None
+            } else {
+                Some(column.value(row))
+            });
+        }
+    }
+    values
+}
+
+/// Values of a string column `col`, in the order the query returns the rows.
+fn string_values(batches: &[RecordBatch], col: usize) -> Vec<Option<String>> {
+    let mut values = vec![];
+    for batch in batches {
+        let column = batch
+            .column(col)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        for row in 0..column.len() {
+            values.push(if column.is_null(row) {
+                None
+            } else {
+                Some(column.value(row).to_string())
+            });
+        }
+    }
+    values
+}
+
+/// `rate` of the five rows, unscaled at scale 18.
+fn rate_at_scale_18() -> Vec<Option<i128>> {
+    vec![
+        Some(123_456_789_012_345_678),
+        Some(-1),
+        Some(0),
+        None,
+        Some(123_456_789_012_345_678_123_456_789_012_345_678),
+    ]
+}
+
+/// `big` of the five rows, unscaled at scale 0.
+fn big_at_scale_0() -> Vec<Option<i128>> {
+    vec![
+        Some(123456789012345678901234567890),
+        Some(-99999999999999999999999999999999999999),
+        Some(0),
+        None,
+        Some(99999999999999999999999999999999999999),
+    ]
+}
+
+/// `small` of the five rows, unscaled at scale 10, the scale of the unconstrained path.
+fn small_at_scale_10() -> Vec<Option<i128>> {
+    vec![
+        Some(12_500_000_000),
+        Some(-75_000_000_000),
+        Some(0),
+        None,
+        Some(999_900_000_000),
+    ]
+}
+
+/// Only the repeated `numeric(p, s)` columns of a query fall back to the old path;
+/// the other ones keep their declared precision and scale. The text rewrite refers to
+/// the columns of such a query by position, whatever else the query selects.
+macro_rules! numeric_ps_repeated_name_test {
+    ($protocol:ty, $repeated:ident, $unique:ident, $range:ident) => {
+        /// SELECT amount AS a, amount AS a, rate AS r FROM numeric_ps_cases ORDER BY id
+        #[test]
+        fn $repeated() {
+            let _ = env_logger::builder().is_test(true).try_init();
+
+            let Some(dburl) = postgres_url_or_skip() else {
+                return;
+            };
+            setup_numeric_ps_cases(&dburl);
+            let destination = load_arrow!($protocol, &dburl)(
+                &[CXQuery::naked(
+                    "SELECT amount AS a, amount AS a, rate AS r FROM numeric_ps_cases ORDER BY id",
+                )],
+                None,
+            );
+            assert_eq!(
+                columns(&destination),
+                [
+                    ("a".to_string(), DataType::Decimal128(38, 10)),
+                    ("a".to_string(), DataType::Decimal128(38, 10)),
+                    ("r".to_string(), DataType::Decimal128(38, 18)),
+                ]
+            );
+            let batches = destination.arrow().unwrap();
+            assert_eq!(decimal_values(&batches, 0), amount_at_scale_10());
+            assert_eq!(decimal_values(&batches, 1), amount_at_scale_10());
+            assert_eq!(decimal_values(&batches, 2), rate_at_scale_18());
+        }
+
+        /// SELECT id, id, small AS unique_num, big AS unique_big FROM numeric_ps_cases ORDER BY id
+        #[test]
+        fn $unique() {
+            let _ = env_logger::builder().is_test(true).try_init();
+
+            let Some(dburl) = postgres_url_or_skip() else {
+                return;
+            };
+            setup_numeric_ps_cases(&dburl);
+            let destination = load_arrow!($protocol, &dburl)(
+                &[CXQuery::naked(
+                    "SELECT id, id, small AS unique_num, big AS unique_big FROM numeric_ps_cases ORDER BY id",
+                )],
+                None,
+            );
+            assert_eq!(
+                columns(&destination),
+                [
+                    ("id".to_string(), DataType::Int32),
+                    ("id".to_string(), DataType::Int32),
+                    ("unique_num".to_string(), DataType::Decimal128(4, 2)),
+                    ("unique_big".to_string(), DataType::Decimal128(38, 0)),
+                ]
+            );
+            let batches = destination.arrow().unwrap();
+            assert_eq!(
+                decimal_values(&batches, 2),
+                vec![Some(125), Some(-750), Some(0), None, Some(9999)]
+            );
+            assert_eq!(decimal_values(&batches, 3), big_at_scale_0());
+        }
+
+        /// SELECT small, int4range(id, id) AS r, small FROM numeric_ps_cases ORDER BY id
+        #[test]
+        fn $range() {
+            let _ = env_logger::builder().is_test(true).try_init();
+
+            let Some(dburl) = postgres_url_or_skip() else {
+                return;
+            };
+            setup_numeric_ps_cases(&dburl);
+            let destination = load_arrow!($protocol, &dburl)(
+                &[CXQuery::naked(
+                    "SELECT small, int4range(id, id) AS r, small FROM numeric_ps_cases ORDER BY id",
+                )],
+                None,
+            );
+            assert_eq!(
+                columns(&destination),
+                [
+                    ("small".to_string(), DataType::Decimal128(38, 10)),
+                    ("r".to_string(), DataType::Utf8),
+                    ("small".to_string(), DataType::Decimal128(38, 10)),
+                ]
+            );
+            let batches = destination.arrow().unwrap();
+            assert_eq!(decimal_values(&batches, 0), small_at_scale_10());
+            assert_eq!(
+                string_values(&batches, 1),
+                vec![Some("empty".to_string()); 5]
+            );
+            assert_eq!(decimal_values(&batches, 2), small_at_scale_10());
+        }
+    };
+}
+
+numeric_ps_repeated_name_test!(
+    BinaryProtocol,
+    repeated_name_falls_back_per_column_binary,
+    repeated_non_numeric_name_keeps_exact_numerics_binary,
+    repeated_name_with_range_column_binary
+);
+numeric_ps_repeated_name_test!(
+    CSVProtocol,
+    repeated_name_falls_back_per_column_csv,
+    repeated_non_numeric_name_keeps_exact_numerics_csv,
+    repeated_name_with_range_column_csv
+);
+numeric_ps_repeated_name_test!(
+    CursorProtocol,
+    repeated_name_falls_back_per_column_cursor,
+    repeated_non_numeric_name_keeps_exact_numerics_cursor,
+    repeated_name_with_range_column_cursor
+);

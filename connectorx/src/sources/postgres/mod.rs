@@ -105,6 +105,14 @@ impl_produce_unimplemented!(
 /// implementations, and preserves the text representation for CSV and simple.
 /// `numeric(p, s)` travels as text as well, so values with more than 28 significant
 /// digits never pass through a `rust_decimal::Decimal`.
+///
+/// The wrapper refers to the columns of the subquery by name, which is ambiguous as
+/// soon as an output name is repeated. Such a query gets a name for every column by
+/// position instead, and the select list gives the output columns their names back:
+///   SELECT "period", "period" FROM orders
+/// becomes:
+///   SELECT "_cx_col_0"::text AS "period", "_cx_col_1"::text AS "period"
+///     FROM (SELECT "period", "period" FROM orders) AS _cx_sub("_cx_col_0", "_cx_col_1")
 fn maybe_rewrite_text_query(
     query: &CXQuery<String>,
     names: &[String],
@@ -126,22 +134,62 @@ fn maybe_rewrite_text_query(
         return query.clone();
     }
 
+    let by_position = repeated_names(names).into_iter().any(|repeated| repeated);
     let cols: String = names
         .iter()
         .zip(text_mask.iter())
-        .map(|(name, cast_to_text)| {
-            let quoted = quote_ident(name);
-            if *cast_to_text {
-                format!("{}::text", quoted)
+        .enumerate()
+        .map(|(col, (name, cast))| {
+            if by_position {
+                let source = quote_ident(&column_alias(col));
+                format!("{} AS {}", text_cast(source, *cast), quote_ident(name))
             } else {
-                quoted
+                text_cast(quote_ident(name), *cast)
             }
         })
         .collect::<Vec<_>>()
         .join(", ");
 
-    let rewritten = format!("SELECT {} FROM ({}) AS _cx_sub", cols, query.as_str());
+    let aliases = if by_position {
+        let aliases: Vec<String> = (0..names.len())
+            .map(|col| quote_ident(&column_alias(col)))
+            .collect();
+        format!("({})", aliases.join(", "))
+    } else {
+        String::new()
+    };
+
+    let rewritten = format!(
+        "SELECT {} FROM ({}) AS _cx_sub{}",
+        cols,
+        query.as_str(),
+        aliases
+    );
     CXQuery::Wrapped(rewritten)
+}
+
+/// `source`, with a `::text` cast when the column needs one.
+fn text_cast(source: String, cast: bool) -> String {
+    if cast {
+        format!("{source}::text")
+    } else {
+        source
+    }
+}
+
+/// The name the text rewrite gives to the subquery column `col` when output names
+/// are repeated, see [`maybe_rewrite_text_query`].
+fn column_alias(col: usize) -> String {
+    format!("_cx_col_{col}")
+}
+
+/// Whether the name of each column is also the name of another column.
+fn repeated_names(names: &[String]) -> Vec<bool> {
+    names
+        .iter()
+        .enumerate()
+        .map(|(col, name)| names[..col].contains(name) || names[col + 1..].contains(name))
+        .collect()
 }
 
 fn quote_ident(ident: &str) -> String {
@@ -150,7 +198,7 @@ fn quote_ident(ident: &str) -> String {
 
 #[cfg(test)]
 mod text_rewrite_tests {
-    use super::{maybe_rewrite_text_query, quote_ident, PostgresTypeSystem};
+    use super::{maybe_rewrite_text_query, quote_ident, repeated_names, PostgresTypeSystem};
     use crate::sql::CXQuery;
 
     #[test]
@@ -234,6 +282,34 @@ mod text_rewrite_tests {
             .as_str(),
             q.as_str()
         );
+    }
+
+    /// A repeated output name is ambiguous in the wrapper, so every column of the
+    /// subquery gets a name by position; the output columns keep their names.
+    #[test]
+    fn rewrite_refers_to_repeated_names_by_position() {
+        let q = CXQuery::Naked("SELECT id, period, period FROM orders".to_string());
+        let names = vec!["id".to_string(), "period".to_string(), "period".to_string()];
+        let schema = vec![
+            PostgresTypeSystem::Int4(true),
+            PostgresTypeSystem::Range(true),
+            PostgresTypeSystem::Range(true),
+        ];
+        assert_eq!(
+            maybe_rewrite_text_query(&q, &names, &schema).as_str(),
+            "SELECT \"_cx_col_0\" AS \"id\", \"_cx_col_1\"::text AS \"period\", \
+             \"_cx_col_2\"::text AS \"period\" FROM (SELECT id, period, period FROM orders) \
+             AS _cx_sub(\"_cx_col_0\", \"_cx_col_1\", \"_cx_col_2\")"
+        );
+    }
+
+    /// Only an exact repetition counts; names that differ in case do not.
+    #[test]
+    fn repeated_names_are_compared_exactly() {
+        let names = ["a", "A", "a", "a\"b", "a\"b"].map(String::from);
+        assert_eq!(repeated_names(&names), [true, false, true, true, true]);
+        assert_eq!(repeated_names(&["a".to_string()]), [false]);
+        assert!(repeated_names(&[]).is_empty());
     }
 }
 
@@ -519,29 +595,18 @@ where
 
         self.names = names;
         // numeric(p, s) is only exact when the destination can take (p, s); anything
-        // else stays on the unconstrained numeric path.
-        //
-        // Constrained numerics are read through the text rewrite, which refers to
-        // the output columns by name (see `maybe_rewrite_text_query`). A name that
-        // appears more than once is ambiguous there, so such a query keeps *every*
-        // numeric column on the unconstrained path: it ran before and must keep
-        // running, with the same Decimal128(38, 10) columns. It is not enough to
-        // spare the repeated columns alone, because as long as one column needs the
-        // rewrite the wrapper lists every output column by name.
-        let repeated_name = {
-            let mut counts: HashMap<&str, usize> = HashMap::new();
-            self.names.iter().any(|name| {
-                let count = counts.entry(name.as_str()).or_default();
-                *count += 1;
-                *count > 1
-            })
-        };
-        let exact = self.exact_decimals && !repeated_name;
+        // else stays on the unconstrained numeric path. That also goes for a column
+        // whose output name is repeated: `SELECT amount, amount FROM t` ran before
+        // the fix and must keep returning the same Decimal128(38, 10) values. The
+        // other numeric(p, s) columns of such a query keep their precision and
+        // scale: the text rewrite addresses the columns of a query with a repeated
+        // name by position (see `maybe_rewrite_text_query`).
         self.numeric_params = pg_types
             .iter()
             .zip(typmods)
-            .map(|(ty, typmod)| {
-                if exact && ty == &postgres::types::Type::NUMERIC {
+            .zip(repeated_names(&self.names))
+            .map(|((ty, typmod), repeated)| {
+                if self.exact_decimals && !repeated && ty == &postgres::types::Type::NUMERIC {
                     numeric_typmod(typmod)
                 } else {
                     None
