@@ -10,6 +10,12 @@ updates:
     schedule:
       # Check for updates to GitHub Actions every week
       interval: weekly
+    groups:
+      # Minor and patch bumps of all actions go into one PR. Majors still
+      # come as separate PRs so breaking changes can be reviewed on their own.
+      minor-and-patch:
+        patterns: ['*']
+        update-types: ['minor', 'patch']
 
   # copy over from https://github.com/pola-rs/polars/blob/main/.github/dependabot.yml
   # Rust Polars
@@ -30,6 +36,14 @@ updates:
       # build. Always update them in one PR.
       polars:
         patterns: ['polars', 'polars-*']
+      # Everything else that is a minor or patch bump goes into one PR per
+      # ecosystem/directory instead of one PR per crate. Majors still come
+      # as separate PRs so breaking changes can be reviewed on their own.
+      # Dependabot puts an update in the first group it matches, so polars
+      # above keeps its own PR.
+      minor-and-patch:
+        patterns: ['*']
+        update-types: ['minor', 'patch']
 
   # connectorx-python is its own Cargo workspace with its own Cargo.lock, so
   # the root entry above never touches it.
@@ -45,6 +59,14 @@ updates:
       # aligned with the root workspace.
       polars:
         patterns: ['polars', 'polars-*']
+      # Everything else that is a minor or patch bump goes into one PR per
+      # ecosystem/directory instead of one PR per crate. Majors still come
+      # as separate PRs so breaking changes can be reviewed on their own.
+      # Dependabot puts an update in the first group it matches, so polars
+      # above keeps its own PR.
+      minor-and-patch:
+        patterns: ['*']
+        update-types: ['minor', 'patch']
 
   # Python dependencies of connectorx-python (pyproject.toml / uv.lock).
   - package-ecosystem: uv
@@ -57,3 +79,11 @@ updates:
     groups:
       polars:
         patterns: ['polars', 'polars-*']
+      # Everything else that is a minor or patch bump goes into one PR per
+      # ecosystem/directory instead of one PR per crate. Majors still come
+      # as separate PRs so breaking changes can be reviewed on their own.
+      # Dependabot puts an update in the first group it matches, so polars
+      # above keeps its own PR.
+      minor-and-patch:
+        patterns: ['*']
+        update-types: ['minor', 'patch']
