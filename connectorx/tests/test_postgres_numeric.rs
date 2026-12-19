@@ -1,0 +1,207 @@
+//! `numeric(p, s)` columns keep their declared precision and scale, and
+//! values with more than 28 significant digits load exactly.
+#![allow(dead_code, unused_imports)]
+
+use arrow::{
+    array::{Array, Decimal128Array, Int32Array},
+    datatypes::DataType,
+};
+use connectorx::{
+    destinations::arrow::ArrowDestination,
+    partition::{partition, PartitionQuery},
+    prelude::*,
+    source_router::parse_source,
+    sources::postgres::{
+        rewrite_tls_args, BinaryProtocol, CSVProtocol, CursorProtocol, PostgresSource,
+    },
+    sql::CXQuery,
+    transports::PostgresArrowTransport,
+};
+use postgres::NoTls;
+use url::Url;
+
+mod test_db;
+
+fn postgres_url_or_skip() -> Option<String> {
+    match std::panic::catch_unwind(test_db::postgres_url) {
+        Ok(url) => Some(url),
+        Err(_) => {
+            eprintln!(
+                "Skipping postgres test: unable to initialize postgres test environment. Ensure Docker is running or set POSTGRES_URL."
+            );
+            None
+        }
+    }
+}
+
+const COLUMNS: [&str; 5] = ["rate", "amount", "big", "plain", "small"];
+
+const SELECT: &str = "SELECT id, rate, amount, big, plain, small FROM numeric_ps_cases";
+
+fn setup_numeric_ps_cases(dburl: &str) {
+    let mut client = postgres::Client::connect(dburl, NoTls).unwrap();
+    client
+        .batch_execute(
+            "DROP TABLE IF EXISTS numeric_ps_cases;
+             CREATE TABLE numeric_ps_cases (
+                 id int,
+                 rate numeric(38, 18),
+                 amount numeric(10, 2),
+                 big numeric(38, 0),
+                 plain numeric,
+                 small numeric(4, 2)
+             );
+             INSERT INTO numeric_ps_cases VALUES
+                 (1, 0.123456789012345678, 12345678.91, 123456789012345678901234567890, 0.123456789012345678901234567, 1.25),
+                 (2, -0.000000000000000001, -0.01, -99999999999999999999999999999999999999, -1.5, -7.50),
+                 (3, 0, 0, 0, 0, 0),
+                 (4, NULL, NULL, NULL, NULL, NULL),
+                 (5, 123456789012345678.123456789012345678, 99999999.99, 99999999999999999999999999999999999999, 12345, 99.99);",
+        )
+        .unwrap();
+}
+
+/// Loads `queries` through Arrow with the given protocol.
+macro_rules! load_arrow {
+    ($protocol:ty, $dburl:expr) => {
+        |queries: &[CXQuery<String>], origin_query: Option<String>| -> ArrowDestination {
+            let url = Url::parse($dburl.as_str()).unwrap();
+            let (config, _tls) = rewrite_tls_args(&url).unwrap();
+            let builder = PostgresSource::<$protocol, NoTls>::new(config, NoTls, 2).unwrap();
+            let mut destination = ArrowDestination::new();
+            let dispatcher = Dispatcher::<_, _, PostgresArrowTransport<$protocol, NoTls>>::new(
+                builder,
+                &mut destination,
+                queries,
+                origin_query,
+            );
+            dispatcher.run().expect("run dispatcher");
+            destination
+        }
+    };
+}
+
+/// Asserts the declared types and the unscaled values of every row, sorted by `id`.
+fn verify_numeric_ps(destination: ArrowDestination) {
+    let schema = destination.arrow_schema();
+    let expected_types = [
+        ("rate", DataType::Decimal128(38, 18)),
+        ("amount", DataType::Decimal128(10, 2)),
+        ("big", DataType::Decimal128(38, 0)),
+        ("plain", DataType::Decimal128(38, 10)),
+        ("small", DataType::Decimal128(4, 2)),
+    ];
+    for (name, expected) in expected_types {
+        assert_eq!(
+            schema.field_with_name(name).unwrap().data_type(),
+            &expected,
+            "unexpected Arrow type for column {name}"
+        );
+    }
+
+    let batches = destination.arrow().unwrap();
+    let mut rows: Vec<[Option<i128>; 6]> = vec![];
+    for batch in batches {
+        let ids = batch
+            .column_by_name("id")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .unwrap();
+        let columns: Vec<Decimal128Array> = COLUMNS
+            .iter()
+            .map(|name| {
+                batch
+                    .column_by_name(name)
+                    .unwrap()
+                    .as_any()
+                    .downcast_ref::<Decimal128Array>()
+                    .unwrap()
+                    .clone()
+            })
+            .collect();
+        for row in 0..batch.num_rows() {
+            let mut values = [None; 6];
+            values[0] = Some(i128::from(ids.value(row)));
+            for (k, column) in columns.iter().enumerate() {
+                values[k + 1] = if column.is_null(row) {
+                    None
+                } else {
+                    Some(column.value(row))
+                };
+            }
+            rows.push(values);
+        }
+    }
+    rows.sort_by_key(|row| row[0]);
+
+    let expected = vec![
+        [
+            Some(1),
+            Some(123456789012345678),
+            Some(1234567891),
+            Some(123456789012345678901234567890),
+            Some(1234567890),
+            Some(125),
+        ],
+        [
+            Some(2),
+            Some(-1),
+            Some(-1),
+            Some(-99999999999999999999999999999999999999),
+            Some(-15000000000),
+            Some(-750),
+        ],
+        [Some(3), Some(0), Some(0), Some(0), Some(0), Some(0)],
+        [Some(4), None, None, None, None, None],
+        [
+            Some(5),
+            Some(123456789012345678123456789012345678),
+            Some(9999999999),
+            Some(99999999999999999999999999999999999999),
+            Some(123450000000000),
+            Some(9999),
+        ],
+    ];
+    assert_eq!(rows, expected);
+}
+
+macro_rules! numeric_ps_test {
+    ($name:ident, $protocol:ty) => {
+        #[test]
+        fn $name() {
+            let _ = env_logger::builder().is_test(true).try_init();
+
+            let Some(dburl) = postgres_url_or_skip() else {
+                return;
+            };
+            setup_numeric_ps_cases(&dburl);
+            let load = load_arrow!($protocol, &dburl);
+
+            // plain query
+            verify_numeric_ps(load(
+                &[CXQuery::naked(SELECT)],
+                None,
+            ));
+
+            // query that is wrapped by the text cast rewrite (the range column)
+            verify_numeric_ps(load(
+                &[CXQuery::naked(
+                    "SELECT id, rate, amount, big, plain, small, int4range(id, id) AS r FROM numeric_ps_cases",
+                )],
+                None,
+            ));
+
+            // partitioned query
+            let source_conn = parse_source(&dburl, None).unwrap();
+            let part = PartitionQuery::new(SELECT, "id", None, None, 2);
+            let queries = partition(&part, &source_conn).unwrap();
+            assert_eq!(queries.len(), 2);
+            verify_numeric_ps(load(&queries, Some(SELECT.to_string())));
+        }
+    };
+}
+
+numeric_ps_test!(numeric_ps_binary, BinaryProtocol);
+numeric_ps_test!(numeric_ps_csv, CSVProtocol);
+numeric_ps_test!(numeric_ps_cursor, CursorProtocol);
