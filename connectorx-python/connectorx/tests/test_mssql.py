@@ -392,7 +392,7 @@ def test_mssql_types(mssql_url: str) -> None:
             ),
             "test_time": pd.Series(["00:00:00", "23:59:59", None], dtype="object"),
             "test_datetime": pd.Series(
-                [None, "2020-12-31 23:59:59", "2021-01-28 10:30:30"],
+                [None, "2020-12-31 23:59:59", "2021-01-28 11:30:30"],
                 dtype="datetime64[us]",
             ),
             "test_smalldatetime": pd.Series(

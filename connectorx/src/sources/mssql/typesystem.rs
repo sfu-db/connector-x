@@ -4,6 +4,9 @@ use rust_decimal::Decimal;
 use tiberius::{ColumnData, ColumnType, FromSql};
 use uuid_old::Uuid;
 
+/// Maximum valid `datetimeoffset` offset from UTC, in minutes (±14:00).
+pub(crate) const DATETIMEOFFSET_MAX_OFFSET_MINUTES: i16 = 14 * 60;
+
 // https://docs.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/ce3183a6-9d89-47e8-a02f-de5a1a1303de
 /// Column types of the SQL Server source. The `bool` is `true` when the column is nullable.
 #[derive(Copy, Clone, Debug)]
@@ -227,9 +230,89 @@ impl<'a> FromSql<'a> for FloatN {
     }
 }
 
+/// Tiberius `datetimeoffset` decoded as a UTC instant.
+///
+/// tiberius 0.7.3's `FromSql` implementations for `DateTime<Utc>` and
+/// `DateTime<FixedOffset>` subtract the wire offset from the already-UTC
+/// `datetime2` component a second time. Decode `ColumnData::DateTimeOffset`
+/// directly and keep the wire `datetime2` value as UTC so the Tiberius backend
+/// returns the same instant as mssql-tds.
+#[cfg(feature = "src_mssql_tiberius")]
+pub(crate) struct TiberiusDateTimeUtc(pub DateTime<Utc>);
+
+#[cfg(feature = "src_mssql_tiberius")]
+impl<'a> FromSql<'a> for TiberiusDateTimeUtc {
+    fn from_sql(value: &'a ColumnData<'static>) -> Result<Option<Self>, tiberius::error::Error> {
+        match value {
+            ColumnData::DateTimeOffset(None) => Ok(None),
+            ColumnData::DateTimeOffset(Some(dto)) => {
+                let offset = dto.offset();
+                if !(-DATETIMEOFFSET_MAX_OFFSET_MINUTES..=DATETIMEOFFSET_MAX_OFFSET_MINUTES)
+                    .contains(&offset)
+                {
+                    return Err(tiberius::error::Error::Conversion(
+                        format!("datetimeoffset offset out of range: {offset} minutes").into(),
+                    ));
+                }
+                let datetime2 = dto.datetime2();
+                let date = NaiveDate::from_ymd_opt(1, 1, 1)
+                    .and_then(|base| {
+                        base.checked_add_signed(chrono::Duration::days(i64::from(
+                            datetime2.date().days(),
+                        )))
+                    })
+                    .ok_or_else(|| {
+                        tiberius::error::Error::Conversion(
+                            format!(
+                                "datetimeoffset date out of range: {} days since 0001-01-01",
+                                datetime2.date().days()
+                            )
+                            .into(),
+                        )
+                    })?;
+                let time = datetime2.time();
+                let scale = time.scale();
+                if scale > 9 {
+                    return Err(tiberius::error::Error::Conversion(
+                        format!("datetimeoffset time scale out of range: {scale}").into(),
+                    ));
+                }
+                let nanos = u128::from(time.increments())
+                    .checked_mul(10u128.pow(u32::from(9 - scale)))
+                    .filter(|&nanos| nanos < 86_400_000_000_000)
+                    .ok_or_else(|| {
+                        tiberius::error::Error::Conversion(
+                            format!(
+                                "datetimeoffset time out of range: {} increments",
+                                time.increments()
+                            )
+                            .into(),
+                        )
+                    })?;
+                let secs = (nanos / 1_000_000_000) as u32;
+                let subsec_nanos = (nanos % 1_000_000_000) as u32;
+                let naive_time = NaiveTime::from_num_seconds_from_midnight_opt(secs, subsec_nanos)
+                    .ok_or_else(|| {
+                        tiberius::error::Error::Conversion(
+                            "datetimeoffset time out of range".into(),
+                        )
+                    })?;
+                Ok(Some(TiberiusDateTimeUtc(
+                    DateTime::<Utc>::from_naive_utc_and_offset(date.and_time(naive_time), Utc),
+                )))
+            }
+            other => Err(tiberius::error::Error::Conversion(
+                format!("cannot interpret {:?} as a datetimeoffset value", other).into(),
+            )),
+        }
+    }
+}
+
 #[cfg(all(test, feature = "src_mssql_tiberius"))]
 mod tests {
-    use super::{FloatN, IntN, MsSQLTypeSystem};
+    use super::{FloatN, IntN, MsSQLTypeSystem, TiberiusDateTimeUtc};
+    use chrono::{DateTime, Utc};
+    use tiberius::time::{Date, DateTime2, DateTimeOffset, Time};
     use tiberius::{ColumnData, ColumnType, FromSql};
 
     #[test]
@@ -319,5 +402,80 @@ mod tests {
         assert!(FloatN::from_sql(&ColumnData::F32(None)).unwrap().is_none());
         assert!(FloatN::from_sql(&ColumnData::F64(None)).unwrap().is_none());
         assert!(FloatN::from_sql(&ColumnData::Bit(Some(true))).is_err());
+    }
+
+    fn expected_utc(
+        year: i32,
+        month: u32,
+        day: u32,
+        hour: u32,
+        minute: u32,
+        second: u32,
+        nanos: u32,
+    ) -> DateTime<Utc> {
+        DateTime::<Utc>::from_naive_utc_and_offset(
+            chrono::NaiveDate::from_ymd_opt(year, month, day)
+                .unwrap()
+                .and_hms_nano_opt(hour, minute, second, nanos)
+                .unwrap(),
+            Utc,
+        )
+    }
+
+    fn days_since_year_one(year: i32, month: u32, day: u32) -> u32 {
+        chrono::NaiveDate::from_ymd_opt(year, month, day)
+            .unwrap()
+            .signed_duration_since(chrono::NaiveDate::from_ymd_opt(1, 1, 1).unwrap())
+            .num_days() as u32
+    }
+
+    fn tiberius_dto(days: u32, ticks_100ns: u64, offset: i16) -> ColumnData<'static> {
+        ColumnData::DateTimeOffset(Some(DateTimeOffset::new(
+            DateTime2::new(Date::new(days), Time::new(ticks_100ns, 7)),
+            offset,
+        )))
+    }
+
+    fn ticks_scale7(hour: u64, minute: u64, second: u64, fraction_100ns: u64) -> u64 {
+        (hour * 3600 + minute * 60 + second) * 10_000_000 + fraction_100ns
+    }
+
+    #[test]
+    fn datetimeoffset_from_sql_keeps_wire_utc_instant() {
+        let day = days_since_year_one(2026, 10, 16);
+        let cases = [
+            (
+                tiberius_dto(day, ticks_scale7(9, 34, 56, 1_234_567), 180),
+                expected_utc(2026, 10, 16, 9, 34, 56, 123_456_700),
+            ),
+            (
+                tiberius_dto(day, ticks_scale7(16, 34, 56, 1_234_567), -240),
+                expected_utc(2026, 10, 16, 16, 34, 56, 123_456_700),
+            ),
+            (
+                tiberius_dto(day, ticks_scale7(7, 4, 56, 1_234_567), 330),
+                expected_utc(2026, 10, 16, 7, 4, 56, 123_456_700),
+            ),
+            (
+                tiberius_dto(day, ticks_scale7(9, 34, 56, 1_234_567), 0),
+                expected_utc(2026, 10, 16, 9, 34, 56, 123_456_700),
+            ),
+        ];
+        for (wire, expected) in cases {
+            let decoded = TiberiusDateTimeUtc::from_sql(&wire).unwrap().unwrap();
+            assert_eq!(decoded.0, expected);
+        }
+        let null = TiberiusDateTimeUtc::from_sql(&ColumnData::DateTimeOffset(None)).unwrap();
+        assert!(null.is_none());
+        for offset in [-14 * 60, 14 * 60] {
+            let decoded = TiberiusDateTimeUtc::from_sql(&tiberius_dto(0, 0, offset))
+                .unwrap()
+                .unwrap();
+            assert_eq!(decoded.0, expected_utc(1, 1, 1, 0, 0, 0, 0));
+        }
+        for offset in [-841, 841] {
+            assert!(TiberiusDateTimeUtc::from_sql(&tiberius_dto(0, 0, offset)).is_err());
+        }
+        assert!(TiberiusDateTimeUtc::from_sql(&ColumnData::I32(Some(1))).is_err());
     }
 }
