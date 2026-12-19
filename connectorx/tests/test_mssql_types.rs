@@ -187,7 +187,7 @@ fn test_mssql_types_matrix() {
 // Timestamp constants (microseconds since Unix epoch), computed with chrono from the same
 // wall-clock values in scripts/mssql.sql so the intent (which wall-clock time we expect) stays
 // readable, rather than hand-computed epoch arithmetic which is easy to get subtly wrong.
-const DTO_ROW0: i64 = 1611829830_000_000; // 2021-01-28T12:30:30+01:00 -> 2021-01-28T11:30:30Z
+const DTO_ROW0: i64 = 1611833430_000_000; // 2021-01-28T12:30:30+01:00 -> 2021-01-28T11:30:30Z
 const DTO_ROW2: i64 = 1609459199_000_000; // 2020-12-31T23:59:59+00:00
 const SMALLDT_ROW0: i64 = 3453231600_000_000; // 2079-06-05T23:00:00
 const SMALLDT_ROW1: i64 = 631188000_000_000; // 1990-01-01T10:00:00

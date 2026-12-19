@@ -995,13 +995,22 @@ fn sql_datetime_to_naive_datetime(dt: &SqlDateTime) -> NaiveDateTime {
 
 #[throws(MsSQLSourceError)]
 fn sql_datetimeoffset_to_datetime_utc(dto: &SqlDateTimeOffset) -> DateTime<Utc> {
-    // Confirmed against a live container (not the wire-format assumption
-    // originally documented here): the datetime2 component of a
-    // DATETIMEOFFSET value is transmitted as the original *local* wall-clock
-    // time, with `offset` (minutes, e.g. 60 for +01:00) recording how far
-    // ahead of UTC it is. UTC = local - offset.
-    let naive_local = sql_datetime2_to_naive_datetime(&dto.datetime2)?;
-    let naive_utc = naive_local - chrono::Duration::minutes(dto.offset as i64);
+    // The TDS wire DATETIMEOFFSET value stores the datetime2 component as a UTC
+    // instant and a separate offset in minutes from UTC (MS-TDS 2.2.5.5.1.8;
+    // Microsoft.Data.SqlClient reads it as UTC, local = UTC + offset). ConnectorX
+    // returns UTC, so keep the datetime2 component as-is instead of subtracting
+    // the offset a second time. Validate the offset and keep the checked date
+    // range conversion so malformed input returns an error rather than panicking.
+    if !(-super::typesystem::DATETIMEOFFSET_MAX_OFFSET_MINUTES
+        ..=super::typesystem::DATETIMEOFFSET_MAX_OFFSET_MINUTES)
+        .contains(&dto.offset)
+    {
+        throw!(anyhow!(
+            "MsSQL datetimeoffset offset out of range: {} minutes",
+            dto.offset
+        ));
+    }
+    let naive_utc = sql_datetime2_to_naive_datetime(&dto.datetime2)?;
     DateTime::<Utc>::from_naive_utc_and_offset(naive_utc, Utc)
 }
 
@@ -1310,5 +1319,101 @@ impl<'r> Produce<'r, Option<&'r [u8]>> for MsSQLSourceParser {
                 other
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod datetimeoffset_tests {
+    use super::*;
+    use mssql_tds::datatypes::column_values::{SqlDateTime2, SqlDateTimeOffset, SqlTime};
+
+    fn expected_utc(
+        year: i32,
+        month: u32,
+        day: u32,
+        hour: u32,
+        minute: u32,
+        second: u32,
+        nanos: u32,
+    ) -> DateTime<Utc> {
+        DateTime::<Utc>::from_naive_utc_and_offset(
+            NaiveDate::from_ymd_opt(year, month, day)
+                .unwrap()
+                .and_hms_nano_opt(hour, minute, second, nanos)
+                .unwrap(),
+            Utc,
+        )
+    }
+
+    fn days_since_year_one(year: i32, month: u32, day: u32) -> u32 {
+        NaiveDate::from_ymd_opt(year, month, day)
+            .unwrap()
+            .signed_duration_since(NaiveDate::from_ymd_opt(1, 1, 1).unwrap())
+            .num_days() as u32
+    }
+
+    fn tds_dto(days: u32, ticks_100ns: u64, offset: i16) -> SqlDateTimeOffset {
+        SqlDateTimeOffset {
+            datetime2: SqlDateTime2 {
+                days,
+                time: SqlTime {
+                    time_nanoseconds: ticks_100ns,
+                    scale: 7,
+                },
+            },
+            offset,
+        }
+    }
+
+    fn ticks_scale7(hour: u64, minute: u64, second: u64, fraction_100ns: u64) -> u64 {
+        (hour * 3600 + minute * 60 + second) * 10_000_000 + fraction_100ns
+    }
+
+    #[test]
+    fn datetimeoffset_preserves_wire_utc_instant_for_nonzero_offsets() {
+        let day = days_since_year_one(2026, 10, 16);
+        let cases = [
+            (
+                tds_dto(day, ticks_scale7(9, 34, 56, 1_234_567), 180), // local 12:34:56 +03:00
+                expected_utc(2026, 10, 16, 9, 34, 56, 123_456_700),
+            ),
+            (
+                tds_dto(day, ticks_scale7(16, 34, 56, 1_234_567), -240), // local 12:34:56 -04:00
+                expected_utc(2026, 10, 16, 16, 34, 56, 123_456_700),
+            ),
+            (
+                tds_dto(day, ticks_scale7(7, 4, 56, 1_234_567), 330), // local 12:34:56 +05:30
+                expected_utc(2026, 10, 16, 7, 4, 56, 123_456_700),
+            ),
+            (
+                tds_dto(day, ticks_scale7(9, 34, 56, 1_234_567), 0), // zero offset + 7 fractional digits
+                expected_utc(2026, 10, 16, 9, 34, 56, 123_456_700),
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                sql_datetimeoffset_to_datetime_utc(&input).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn datetimeoffset_keeps_earliest_year_boundary_in_year_one() {
+        for offset in [-14 * 60, 14 * 60] {
+            let input = tds_dto(0, 0, offset);
+            assert_eq!(
+                sql_datetimeoffset_to_datetime_utc(&input).unwrap(),
+                expected_utc(1, 1, 1, 0, 0, 0, 0)
+            );
+        }
+    }
+
+    #[test]
+    fn datetimeoffset_rejects_out_of_range_inputs() {
+        for offset in [-841, 841] {
+            assert!(sql_datetimeoffset_to_datetime_utc(&tds_dto(0, 0, offset)).is_err());
+        }
+        assert!(sql_datetimeoffset_to_datetime_utc(&tds_dto(u32::MAX, 0, 0)).is_err());
     }
 }
