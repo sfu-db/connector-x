@@ -58,10 +58,15 @@ const REPEATED_ID: &str =
 const REPEATED_WITH_RANGE: &str =
     "SELECT small, int4range(id, id) AS r, small FROM numeric_ps_cases ORDER BY id";
 
+/// Creates the fixture once per test process. Tests run on parallel threads by
+/// default, and `just coverage-integration` runs this target without
+/// `--test-threads=1`, so a per-test `DROP`/`CREATE` of the same table would race.
 fn setup_numeric_ps_cases(dburl: &str) {
-    let mut client = postgres::Client::connect(dburl, NoTls).unwrap();
-    client
-        .batch_execute(
+    static SETUP: std::sync::Once = std::sync::Once::new();
+    SETUP.call_once(|| {
+        let mut client = postgres::Client::connect(dburl, NoTls).unwrap();
+        client
+            .batch_execute(
             "DROP TABLE IF EXISTS numeric_ps_cases;
              CREATE TABLE numeric_ps_cases (
                  id int,
@@ -77,8 +82,9 @@ fn setup_numeric_ps_cases(dburl: &str) {
                  (3, 0, 0, 0, 0, 0),
                  (4, NULL, NULL, NULL, NULL, NULL),
                  (5, 123456789012345678.123456789012345678, 99999999.99, 99999999999999999999999999999999999999, 12345, 99.99);",
-        )
-        .unwrap();
+            )
+            .unwrap();
+    });
 }
 
 /// Loads `queries` through Arrow with the given protocol.
