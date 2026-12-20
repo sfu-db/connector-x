@@ -373,16 +373,23 @@ struct Connection {
 }
 
 impl Connection {
+    /// Takes a connection from the pool and runs the pre-execution queries on it.
     #[throws(MsSQLSourceError)]
-    fn get(rt: Arc<Runtime>, pool: &Pool<ConnectionManager>) -> Self {
+    fn get(rt: Arc<Runtime>, pool: &Pool<ConnectionManager>, pre_queries: &[String]) -> Self {
         let lease = rt.block_on(pool.get_owned()).map_err(|err| match err {
             bb8::RunError::User(err) => err,
             bb8::RunError::TimedOut => anyhow!("Timed out waiting for an MsSQL connection").into(),
         })?;
-        Self {
+        let mut conn = Self {
             rt,
             lease: Some(lease),
+        };
+        for pre_query in pre_queries {
+            let rt = conn.rt.clone();
+            rt.block_on(conn.execute(pre_query.clone(), ()))?;
+            conn.finish()?;
         }
+        conn
     }
 
     #[throws(MsSQLSourceError)]
@@ -443,10 +450,19 @@ fn first_row(rt: &Runtime, client: &mut TdsClient, sql: String) -> Option<Vec<Co
 }
 
 #[throws(MsSQLSourceError)]
-pub(crate) fn tds_get_partition_range(url: &Url, query: &str, col: &str) -> (i64, i64) {
+pub(crate) fn tds_get_partition_range(
+    url: &Url,
+    query: &str,
+    col: &str,
+    pre_execution_queries: Option<&[String]>,
+) -> (i64, i64) {
     let range_query = get_partition_range_query(query, col, &MsSqlDialect {})?;
     let rt = Runtime::new().map_err(anyhow::Error::from)?;
     let mut client = open_connection(&rt, url)?;
+    for pre_query in pre_execution_queries.unwrap_or_default() {
+        rt.block_on(client.execute(pre_query.clone(), ()))?;
+        rt.block_on(client.close_query())?;
+    }
     rt.block_on(client.execute(range_query, ()))?;
     let types: Vec<_> = client
         .get_metadata()
@@ -600,6 +616,7 @@ pub struct MsSQLSource {
     queries: Vec<CXQuery<String>>,
     names: Vec<String>,
     schema: Vec<MsSQLTypeSystem>,
+    pre_execution_queries: Vec<String>,
 }
 
 impl MsSQLSource {
@@ -618,6 +635,7 @@ impl MsSQLSource {
             queries: vec![],
             names: vec![],
             schema: vec![],
+            pre_execution_queries: vec![],
         }
     }
 }
@@ -646,12 +664,18 @@ where
         self.origin_query = query;
     }
 
+    fn set_pre_execution_queries(&mut self, pre_execution_queries: Option<&[String]>) {
+        self.pre_execution_queries = pre_execution_queries
+            .map(<[String]>::to_vec)
+            .unwrap_or_default();
+    }
+
     #[throws(MsSQLSourceError)]
     fn fetch_metadata(&mut self) {
         assert!(!self.queries.is_empty());
 
         let first_query = self.queries[0].clone();
-        let mut client = Connection::get(self.rt.clone(), &self.pool)?;
+        let mut client = Connection::get(self.rt.clone(), &self.pool, &self.pre_execution_queries)?;
         self.rt
             .block_on(client.execute(first_query.as_str().to_string(), ()))?;
 
@@ -679,7 +703,8 @@ where
             Some(q) => {
                 let cxq = CXQuery::Naked(q.clone());
                 let cquery = count_query(&cxq, &MsSqlDialect {})?;
-                let mut client = Connection::get(self.rt.clone(), &self.pool)?;
+                let mut client =
+                    Connection::get(self.rt.clone(), &self.pool, &self.pre_execution_queries)?;
                 let row = first_row(&self.rt, &mut client, cquery.as_str().to_string())?
                     .ok_or_else(|| anyhow!("MsSQL failed to get the count of query: {}", q))?;
                 client.finish()?;
@@ -708,6 +733,7 @@ where
                 &self.schema,
             );
             partition.pool = Some(self.pool.clone());
+            partition.pre_execution_queries = self.pre_execution_queries.clone();
             ret.push(partition);
         }
         ret
@@ -738,6 +764,7 @@ pub struct MsSQLSourcePartition {
     schema: Vec<MsSQLTypeSystem>,
     nrows: usize,
     ncols: usize,
+    pre_execution_queries: Vec<String>,
 }
 
 impl MsSQLSourcePartition {
@@ -756,6 +783,7 @@ impl MsSQLSourcePartition {
             schema: schema.to_vec(),
             nrows: 0,
             ncols: schema.len(),
+            pre_execution_queries: vec![],
         }
     }
 
@@ -765,7 +793,11 @@ impl MsSQLSourcePartition {
         if self.pool.is_none() {
             self.pool = Some(connection_pool(&self.rt, &self.conn_url, 1)?);
         }
-        Connection::get(self.rt.clone(), self.pool.as_ref().unwrap())?
+        Connection::get(
+            self.rt.clone(),
+            self.pool.as_ref().unwrap(),
+            &self.pre_execution_queries,
+        )?
     }
 }
 
