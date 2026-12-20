@@ -546,3 +546,16 @@ def test_mssql_decimal_pandas_unchanged(mssql_url: str) -> None:
     assert df['test_decimal'][0] == 1.0
     assert df['test_decimal'][1] == 2.0
     assert pd.isna(df['test_decimal'][2])
+
+def test_mssql_wide_decimal_with_trailing_zeros(mssql_url: str) -> None:
+    # decimal(38,20) values arrive with 20 decimal digits, past rust_decimal's 96-bit mantissa (#425).
+    import connectorx as cx
+
+    if cx.mssql_driver != "mssql-tds":
+        pytest.skip("only the mssql-tds driver normalises wide decimals")
+    query = "SELECT CAST(2800003753376.2 AS decimal(38,20)) AS test_decimal"
+    df = read_sql(mssql_url, query)
+    expected = pd.DataFrame(
+        data={"test_decimal": pd.Series([2800003753376.2], dtype="float64")}
+    )
+    assert_frame_equal(df, expected, check_names=True)

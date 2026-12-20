@@ -485,6 +485,55 @@ fn partition_range_value(value: &ColumnValues, ty: TdsDataType) -> i64 {
 }
 
 #[cfg(test)]
+mod decimal_tests {
+    use super::scaled_to_decimal;
+    use rust_decimal::Decimal;
+    use std::str::FromStr;
+
+    #[test]
+    fn fitting_values_are_unchanged() {
+        assert_eq!(
+            scaled_to_decimal(12345, 2).unwrap(),
+            Decimal::from_str("123.45").unwrap()
+        );
+        assert_eq!(
+            scaled_to_decimal(-12345, 2).unwrap(),
+            Decimal::from_str("-123.45").unwrap()
+        );
+        assert_eq!(scaled_to_decimal(0, 38).unwrap(), Decimal::ZERO);
+    }
+
+    #[test]
+    fn wide_columns_drop_trailing_zeros() {
+        // 2800003753376.2 in a decimal(38,20) column (#425).
+        let mantissa = 280_000_375_337_620_000_000_000_000_000_000_i128;
+        assert_eq!(
+            scaled_to_decimal(mantissa, 20).unwrap(),
+            Decimal::from_str("2800003753376.2").unwrap()
+        );
+        assert_eq!(
+            scaled_to_decimal(-mantissa, 20).unwrap(),
+            Decimal::from_str("-2800003753376.2").unwrap()
+        );
+        // Scale above 28 with zeros there: 0.5 in a decimal(38,30) column.
+        assert_eq!(
+            scaled_to_decimal(5 * 10_i128.pow(29), 30).unwrap(),
+            Decimal::from_str("0.5").unwrap()
+        );
+    }
+
+    #[test]
+    fn values_with_more_than_28_significant_digits_are_errors() {
+        // 31 significant digits.
+        assert!(scaled_to_decimal(1_234_567_890_123_456_789_012_345_678_901, 20).is_err());
+        // Nonzero digit at scale 30.
+        assert!(scaled_to_decimal(1, 30).is_err());
+        // Too large at scale 0, nothing to drop.
+        assert!(scaled_to_decimal(10_i128.pow(30), 0).is_err());
+    }
+}
+
+#[cfg(test)]
 mod partition_range_tests {
     use super::*;
 
@@ -890,9 +939,8 @@ fn column_value_to_cell(value: ColumnValues) -> TdsCell {
 /// Reassembles a `DecimalParts` value into a `rust_decimal::Decimal` using its
 /// public `magnitude()` accessor (already scaled by `10^scale`, unsigned).
 ///
-/// `rust_decimal::Decimal` caps out around a 96-bit mantissa (scale 0-28);
-/// this mirrors a limitation ConnectorX's existing Tiberius path already
-/// has today (see `utils::decimal_to_i128`), not a new one introduced here.
+/// `rust_decimal::Decimal` caps out at a 96-bit mantissa and scale 28; see
+/// [`scaled_to_decimal`] for how wider columns such as `decimal(38,20)` fit.
 #[throws(MsSQLSourceError)]
 fn decimal_parts_to_decimal(parts: &DecimalParts) -> Decimal {
     let magnitude = parts.magnitude();
@@ -903,7 +951,28 @@ fn decimal_parts_to_decimal(parts: &DecimalParts) -> Decimal {
     } else {
         -mantissa
     };
-    Decimal::try_from_i128_with_scale(mantissa, parts.scale as u32)
+    scaled_to_decimal(mantissa, parts.scale as u32)?
+}
+
+/// Builds `mantissa * 10^-scale` as a `Decimal`, dropping trailing zeros first when the value
+/// does not fit as given.
+///
+/// SQL Server sends a value in its column's scale, so `2800003753376.2` in a `decimal(38,20)`
+/// column arrives as a 33-digit mantissa with scale 20, past `Decimal`'s 96-bit mantissa even
+/// though the value has only 14 significant digits (#425). Dropping trailing zeros is lossless.
+/// A value that still does not fit has more than 28 significant digits, or a scale above 28
+/// with nonzero digits there, and stays an error rather than being rounded.
+#[throws(MsSQLSourceError)]
+fn scaled_to_decimal(mut mantissa: i128, mut scale: u32) -> Decimal {
+    const MAX_MANTISSA: u128 = (1 << 96) - 1;
+    while (scale > Decimal::MAX_SCALE || mantissa.unsigned_abs() > MAX_MANTISSA)
+        && scale > 0
+        && mantissa % 10 == 0
+    {
+        mantissa /= 10;
+        scale -= 1;
+    }
+    Decimal::try_from_i128_with_scale(mantissa, scale)
         .map_err(|e| anyhow!("MsSQL decimal/numeric value out of range: {}", e))?
 }
 
