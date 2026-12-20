@@ -1,6 +1,7 @@
 import pandas as pd
 import pytest
 from pandas.testing import assert_frame_equal
+import connectorx as cx
 from connectorx import ConnectionUrl
 
 from .. import read_sql
@@ -546,3 +547,58 @@ def test_mssql_decimal_pandas_unchanged(mssql_url: str) -> None:
     assert df['test_decimal'][0] == 1.0
     assert df['test_decimal'][1] == 2.0
     assert pd.isna(df['test_decimal'][2])
+
+MSSQL_ISOLATION_QUERY = (
+    "SELECT transaction_isolation_level AS level FROM sys.dm_exec_sessions WHERE session_id = @@SPID"
+)
+
+
+@pytest.mark.parametrize("driver", ["mssql-tds", "tiberius"])
+@pytest.mark.parametrize("return_type", ["pandas", "arrow", "arrow_stream"])
+def test_mssql_pre_execution_query(mssql_url: str, driver: str, return_type: str) -> None:
+    # pre_execution_query used to be ignored for MsSQL (#645).
+    # transaction_isolation_level 1 is READ UNCOMMITTED; the default, READ COMMITTED, is 2.
+    previous = cx.mssql_driver
+    cx.mssql_driver = driver
+    try:
+        result = read_sql(
+            mssql_url,
+            MSSQL_ISOLATION_QUERY,
+            pre_execution_query="SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED",
+            return_type=return_type,
+        )
+        default = read_sql(mssql_url, MSSQL_ISOLATION_QUERY, return_type="pandas")
+    finally:
+        cx.mssql_driver = previous
+    if return_type == "arrow":
+        result = result.to_pandas()
+    elif return_type == "arrow_stream":
+        result = result.read_all().to_pandas()
+    assert result["level"].tolist() == [1]
+    assert default["level"].tolist() == [2]
+
+
+@pytest.mark.parametrize("driver", ["mssql-tds", "tiberius"])
+def test_mssql_partitioned_pre_execution_queries(mssql_url: str, driver: str) -> None:
+    # Every partition's connection, and the partition-range query, run the pre-execution queries.
+    query = (
+        "SELECT test_int, (SELECT transaction_isolation_level FROM sys.dm_exec_sessions"
+        " WHERE session_id = @@SPID) AS level FROM test_table"
+    )
+    previous = cx.mssql_driver
+    cx.mssql_driver = driver
+    try:
+        df = read_sql(
+            mssql_url,
+            query,
+            partition_on="test_int",
+            partition_num=3,
+            pre_execution_query=[
+                "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED",
+                "SET NOCOUNT ON",
+            ],
+        )
+    finally:
+        cx.mssql_driver = previous
+    assert len(df) > 0
+    assert set(df["level"]) == {1}

@@ -221,12 +221,13 @@ pub fn get_arrow(
         SourceType::MsSQL => {
             let rt = Arc::new(tokio::runtime::Runtime::new().expect("Failed to create runtime"));
             let source = MsSQLSource::new(rt, &source_conn.conn[..], queries.len())?;
-            let dispatcher = Dispatcher::<_, _, MsSQLArrowTransport>::new(
+            let mut dispatcher = Dispatcher::<_, _, MsSQLArrowTransport>::new(
                 source,
                 &mut destination,
                 queries,
                 origin_query,
             );
+            dispatcher.set_pre_execution_queries(pre_execution_queries);
             dispatcher.run()?;
         }
         #[cfg(feature = "src_oracle")]
@@ -306,9 +307,13 @@ pub fn new_record_batch_iter(
     origin_query: Option<String>,
     queries: &[CXQuery<String>],
     batch_size: usize,
-    // Only the Postgres and MySQL record batch iterators run pre-execution queries.
+    // Only the Postgres, MySQL and MsSQL record batch iterators run pre-execution queries.
     #[cfg_attr(
-        not(any(feature = "src_postgres", feature = "src_mysql")),
+        not(any(
+            feature = "src_postgres",
+            feature = "src_mysql",
+            feature = "src_mssql_common"
+        )),
         allow(unused_variables)
     )]
     pre_execution_queries: Option<&[String]>,
@@ -337,9 +342,13 @@ pub fn new_record_batch_iter(
             sqlite_record_batch_iter(source_conn, origin_query, queries, batch_size)?
         }
         #[cfg(feature = "src_mssql_common")]
-        SourceType::MsSQL => {
-            mssql_record_batch_iter(source_conn, origin_query, queries, batch_size)?
-        }
+        SourceType::MsSQL => mssql_record_batch_iter(
+            source_conn,
+            origin_query,
+            queries,
+            batch_size,
+            pre_execution_queries,
+        )?,
         #[cfg(feature = "src_oracle")]
         SourceType::Oracle => {
             oracle_record_batch_iter(source_conn, origin_query, queries, batch_size)?
@@ -554,10 +563,12 @@ fn mssql_record_batch_iter(
     origin_query: Option<String>,
     queries: &[CXQuery<String>],
     batch_size: usize,
+    pre_execution_queries: Option<&[String]>,
 ) -> Box<dyn RecordBatchIterator> {
     let destination = ArrowStreamDestination::new_with_batch_size(batch_size);
     let rt = Arc::new(tokio::runtime::Runtime::new().expect("Failed to create runtime"));
-    let source = MsSQLSource::new(rt, &source_conn.conn[..], queries.len())?;
+    let mut source = MsSQLSource::new(rt, &source_conn.conn[..], queries.len())?;
+    source.set_pre_execution_queries(pre_execution_queries);
     let batch_iter = ArrowBatchIter::<_, MsSQLArrowStreamTransport>::new(
         source,
         destination,
