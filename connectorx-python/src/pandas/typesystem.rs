@@ -9,6 +9,7 @@ pub struct DateTimeWrapperMicro(pub DateTime<Utc>);
 pub enum PandasTypeSystem {
     F64(bool),
     I64(bool),
+    U64(bool),
     F64Array(bool),
     I64Array(bool),
     Bool(bool),
@@ -27,6 +28,7 @@ pub enum PandasTypeSystem {
 pub enum PandasBlockType {
     Boolean(bool), // bool indicates nullablity
     Int64(bool),
+    UInt64(bool),
     Float64,
     BooleanArray,
     Int64Array,
@@ -50,6 +52,7 @@ impl From<PandasBlockType> for PandasArrayType {
         match ty {
             PandasBlockType::Boolean(true) => PandasArrayType::BooleanArray,
             PandasBlockType::Int64(true) => PandasArrayType::IntegerArray,
+            PandasBlockType::UInt64(true) => PandasArrayType::IntegerArray,
             PandasBlockType::DateTime => PandasArrayType::DatetimeArray,
             PandasBlockType::DateTimeMicro => PandasArrayType::DatetimeArrayMicro,
             _ => PandasArrayType::NumpyArray,
@@ -62,6 +65,7 @@ impl From<PandasTypeSystem> for PandasBlockType {
         match ty {
             PandasTypeSystem::Bool(nullable) => PandasBlockType::Boolean(nullable),
             PandasTypeSystem::I64(nullable) => PandasBlockType::Int64(nullable),
+            PandasTypeSystem::U64(nullable) => PandasBlockType::UInt64(nullable),
             PandasTypeSystem::F64(_) => PandasBlockType::Float64,
             PandasTypeSystem::BoolArray(_) => PandasBlockType::BooleanArray,
             PandasTypeSystem::F64Array(_) => PandasBlockType::Float64Array,
@@ -82,6 +86,7 @@ impl_typesystem! {
     mappings = {
         { F64 => f64 }
         { I64 => i64 }
+        { U64 => u64 }
         { F64Array => Vec<f64> }
         { I64Array => Vec<i64> }
         { Bool => bool }
@@ -107,14 +112,16 @@ impl PandasDType for PandasBlockType {
     fn is_masked(&self) -> bool {
         matches!(
             *self,
-            PandasBlockType::Boolean(true) | PandasBlockType::Int64(true)
+            PandasBlockType::Boolean(true)
+                | PandasBlockType::Int64(true)
+                | PandasBlockType::UInt64(true)
         )
     }
 
     fn array_name(&self) -> &'static str {
         match *self {
             PandasBlockType::Boolean(true) => "BooleanArray",
-            PandasBlockType::Int64(true) => "IntegerArray",
+            PandasBlockType::Int64(true) | PandasBlockType::UInt64(true) => "IntegerArray",
             PandasBlockType::DateTime | PandasBlockType::DateTimeMicro => "DatetimeArray",
             _ => "",
         }
