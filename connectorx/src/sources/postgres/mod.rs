@@ -2,6 +2,7 @@
 
 mod connection;
 mod errors;
+mod pgpass;
 mod typesystem;
 
 pub use self::errors::PostgresSourceError;
