@@ -431,6 +431,33 @@ def test_mysql_types_text(mysql_url: str) -> None:
     assert_frame_equal(df, expected, check_names=True)
 
 
+@pytest.mark.parametrize("protocol", ["binary", "text"])
+@pytest.mark.parametrize("partition", [False, True])
+def test_mysql_bigint_unsigned_not_null(mysql_url: str, protocol: str, partition: bool) -> None:
+    # COALESCE with a non-NULL fallback makes MySQL report the column NOT NULL, so this
+    # takes the plain numpy uint64 path rather than the masked UInt64 one.
+    query = (
+        "SELECT test_int, CAST(18446744073709551615 - COALESCE(test_int, 0) AS UNSIGNED)"
+        " AS test_u64 FROM test_table"
+    )
+    kwargs = (
+        {"partition_on": "test_int", "partition_range": (0, 10), "partition_num": 3}
+        if partition
+        else {}
+    )
+    df = read_sql(mysql_url, query, protocol=protocol, **kwargs)
+    df.sort_values(by="test_int", inplace=True, ignore_index=True)
+    expected = pd.DataFrame(
+        data={
+            "test_int": pd.Series([1, 2, 3, 4, 5, 6], dtype="Int64"),
+            "test_u64": pd.Series(
+                [18446744073709551615 - i for i in range(1, 7)], dtype="uint64"
+            ),
+        },
+    )
+    assert_frame_equal(df, expected, check_names=True)
+
+
 def test_empty_result(mysql_url: str) -> None:
     query = "SELECT * FROM test_table where test_int < -100"
     df = read_sql(mysql_url, query)
