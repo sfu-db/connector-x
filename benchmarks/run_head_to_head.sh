@@ -60,6 +60,7 @@ EOF
 
 load-mysql)
   # DuckDB writes CSV to stdout, MySQL reads it with LOAD DATA LOCAL INFILE: no temporary files.
+  # Empty lines are dropped: MySQL would load one as an all-NULL row.
   sf=$2; db="sf${sf//./_}"
   docker exec "$MY" mysql -uroot -pbench -e "CREATE DATABASE IF NOT EXISTS $db; DROP TABLE IF EXISTS $db.lineitem;
     CREATE TABLE $db.lineitem (
@@ -71,7 +72,7 @@ load-mysql)
 import duckdb, sys
 con = duckdb.connect(); con.execute('INSTALL tpch; LOAD tpch; CALL dbgen(sf=$sf)')
 con.execute(\"COPY lineitem TO '/dev/stdout' (HEADER false, DELIMITER '|', QUOTE '', ESCAPE '')\")
-" | docker exec -i "$MY" mysql --local-infile=1 -uroot -pbench "$db" -e \
+" | sed '/^$/d' | docker exec -i "$MY" mysql --local-infile=1 -uroot -pbench "$db" -e \
     "LOAD DATA LOCAL INFILE '/dev/stdin' INTO TABLE lineitem FIELDS TERMINATED BY '|' ESCAPED BY ''; ANALYZE TABLE lineitem;" 2>/dev/null
   docker exec "$MY" mysql -uroot -pbench -N -e "SELECT '$db.lineitem:', count(*) FROM $db.lineitem" 2>/dev/null
   ;;
@@ -99,7 +100,7 @@ EOF2
 import duckdb
 con = duckdb.connect(); con.execute('INSTALL tpch; LOAD tpch; CALL dbgen(sf=$sf)')
 con.execute(\"COPY orders TO '/dev/stdout' (HEADER false, DELIMITER '|', QUOTE '', ESCAPE '')\")
-" | docker exec -i "$MY" mysql --local-infile=1 -uroot -pbench "$db" -e \
+" | sed '/^$/d' | docker exec -i "$MY" mysql --local-infile=1 -uroot -pbench "$db" -e \
     "LOAD DATA LOCAL INFILE '/dev/stdin' INTO TABLE orders FIELDS TERMINATED BY '|' ESCAPED BY ''; ANALYZE TABLE orders;" 2>/dev/null
   docker exec "$PG" psql -U postgres -d tpch -tAc "SELECT '$db.orders (pg): ' || count(*) FROM $db.orders"
   docker exec "$MY" mysql -uroot -pbench -N -e "SELECT '$db.orders (mysql):', count(*) FROM $db.orders" 2>/dev/null
