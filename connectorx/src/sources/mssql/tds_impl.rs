@@ -342,12 +342,23 @@ fn connection_pool(rt: &Runtime, url: &Url, nconn: usize) -> Pool<ConnectionMana
         .ok_or_else(|| anyhow!("MsSQL pool size must be between 1 and {}", u32::MAX))?;
     // Fail on unsupported URL options even before the first checkout.
     build_client_context(url)?;
-    rt.block_on(
-        Pool::builder()
+    let manager = ConnectionManager { url: url.clone() };
+    rt.block_on(async {
+        // Connect once before building the pool. The pool connects lazily, and a failing connect
+        // inside `get` is retried until bb8's 30 s timeout and then reported only as "timed out",
+        // which hides errors such as a failed login (#432). Connecting here returns the server's
+        // error at once; the connection is then handed to the pool instead of being wasted.
+        let first = manager.connect().await?;
+        let pool = Pool::builder()
             .max_size(max_size)
             .test_on_check_out(true)
-            .build(ConnectionManager { url: url.clone() }),
-    )?
+            .build(manager)
+            .await?;
+        // Only fails if the pool has no room, which `max_size >= 1` rules out, or if the
+        // connection broke meanwhile; either way the pool opens a new one on demand.
+        let _ = pool.add(first);
+        Ok::<_, MsSQLSourceError>(pool)
+    })?
 }
 
 /// Owns the lease and keeps its runtime alive through cleanup and pool return.
