@@ -13,9 +13,9 @@ pub enum TrinoSourceError {
     #[error(transparent)]
     ConnectorXError(#[from] crate::errors::ConnectorXError),
 
-    /// Error from the `prusto` client.
+    /// Error from the `trino-rust-client` client.
     #[error(transparent)]
-    PrustoError(prusto::error::Error),
+    PrustoError(trino_rust_client::error::Error),
 
     /// The connection string is not a valid URL.
     #[error(transparent)]
