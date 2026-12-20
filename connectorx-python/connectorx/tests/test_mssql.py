@@ -566,3 +566,17 @@ def test_mssql_wrong_password_reports_login_error(mssql_url: str) -> None:
     with pytest.raises(RuntimeError, match="(?i)login failed"):
         read_sql(bad_url, "SELECT 1 AS x")
     assert time.monotonic() - start < 20
+
+
+def test_mssql_wide_decimal_with_trailing_zeros(mssql_url: str) -> None:
+    # decimal(38,20) values arrive with 20 decimal digits, past rust_decimal's 96-bit mantissa (#425).
+    import connectorx as cx
+
+    if cx.mssql_driver != "mssql-tds":
+        pytest.skip("only the mssql-tds driver normalises wide decimals")
+    query = "SELECT CAST(2800003753376.2 AS decimal(38,20)) AS test_decimal"
+    df = read_sql(mssql_url, query)
+    expected = pd.DataFrame(
+        data={"test_decimal": pd.Series([2800003753376.2], dtype="float64")}
+    )
+    assert_frame_equal(df, expected, check_names=True)
