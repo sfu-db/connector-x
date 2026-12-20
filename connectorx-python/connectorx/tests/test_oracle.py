@@ -363,3 +363,9 @@ def test_oracle_round_function(oracle_url: str) -> None:
 
 def test_oralce_connection_url(oracle_url: str) -> None:
     test_oracle_round_function(ConnectionUrl(oracle_url))
+
+def test_oracle_nano_timestamp_out_of_pandas_range(oracle_url: str) -> None:
+    # TIMESTAMP(9) maps to datetime64[ns], which ends in 2262; this used to panic (#886).
+    query = "SELECT CAST(TIMESTAMP '2300-01-01 00:00:00.123456789' AS TIMESTAMP(9)) AS TEST_TS FROM dual"
+    with pytest.raises(RuntimeError, match=r"datetime64\[ns\]"):
+        read_sql(oracle_url, query)
