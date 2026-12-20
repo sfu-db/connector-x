@@ -764,21 +764,16 @@ fn trino_get_partition_range(conn: &Url, query: &str, col: &str) -> (i64, i64) {
     let range_query = get_partition_range_query(query, col, &TrinoDialect {})?;
     let query_result = rt.block_on(client.get_all::<TrinoPartitionQueryResult>(range_query));
 
-    let query_result = match query_result {
-        Ok(query_result) => Ok(query_result.into_vec()),
-        Err(e) => match e {
-            prusto::error::Error::EmptyData => {
-                Ok(vec![TrinoPartitionQueryResult { _col0: 0, _col1: 0 }])
-            }
-            _ => Err(anyhow!("Failed to get query result: {}", e)),
-        },
-    }?;
+    let query_result = query_result
+        .map(|data_set| data_set.into_vec())
+        .map_err(|e| anyhow!("Failed to get query result: {}", e))?;
 
-    let result = query_result
-        .first()
-        .unwrap_or(&TrinoPartitionQueryResult { _col0: 0, _col1: 0 });
-
-    (result._col0, result._col1)
+    // MIN/MAX over no rows gives one row of NULLs, so the columns are
+    // optional. That case, and an empty data set, map to (0, 0) as with prusto.
+    match query_result.first() {
+        Some(row) => (row._col0.unwrap_or(0), row._col1.unwrap_or(0)),
+        None => (0, 0),
+    }
 }
 
 #[cfg(feature = "src_clickhouse")]

@@ -1,9 +1,16 @@
 //! Destination implementation for Arrow and Polars.
 
+// Compile the shared sources here so each destination keeps its own types and errors.
+#[allow(clippy::duplicate_mod)]
+#[path = "../arrow_common/arrow_assoc.rs"]
 mod arrow_assoc;
 mod errors;
+#[allow(clippy::duplicate_mod)]
+#[path = "../arrow_common/funcs.rs"]
 mod funcs;
 /// Mapping between ConnectorX types and Arrow column types.
+#[allow(clippy::duplicate_mod)]
+#[path = "../arrow_common/typesystem.rs"]
 pub mod typesystem;
 
 pub use self::errors::{ArrowDestinationError, Result};
@@ -30,6 +37,8 @@ use {
     polars_arrow::ffi::{import_array_from_c, import_field_from_c},
     std::mem::transmute,
 };
+
+const DATETIME_OUT_OF_RANGE: &str = "out of range DateTime!";
 
 type Builder = Box<dyn Any + Send>;
 type Builders = Vec<Builder>;
