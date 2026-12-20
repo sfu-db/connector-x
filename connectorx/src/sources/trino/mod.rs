@@ -59,10 +59,10 @@ mod partition_query {
     /// Result row of the `MIN`/`MAX` query used for partitioning.
     #[derive(Trino, Debug, serde::Deserialize, serde::Serialize)]
     pub struct TrinoPartitionQueryResult {
-        /// Minimum of the partition column.
-        pub _col0: i64,
-        /// Maximum of the partition column.
-        pub _col1: i64,
+        /// Minimum of the partition column; `None` when the query has no rows.
+        pub _col0: Option<i64>,
+        /// Maximum of the partition column; `None` when the query has no rows.
+        pub _col1: Option<i64>,
     }
 }
 
