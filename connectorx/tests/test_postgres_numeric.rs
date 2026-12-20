@@ -58,13 +58,34 @@ const REPEATED_ID: &str =
 const REPEATED_WITH_RANGE: &str =
     "SELECT small, int4range(id, id) AS r, small FROM numeric_ps_cases ORDER BY id";
 
+/// Same helper as in `test_postgres.rs` (each test binary is its own crate, so it
+/// cannot be shared across files). The postgres testcontainer is reported ready
+/// on the first `database system is ready to accept connections` line, which the
+/// temporary instance from `initdb` prints; the entrypoint then stops that
+/// instance, runs the init scripts and starts the real one, and connections made
+/// in between are reset.
+fn connect_with_retry(dburl: &str) -> postgres::Client {
+    let mut attempts = 0;
+    loop {
+        match postgres::Client::connect(dburl, NoTls) {
+            Ok(client) => return client,
+            Err(e) if attempts < 60 => {
+                attempts += 1;
+                eprintln!("postgres not ready yet: {e}");
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            Err(e) => panic!("cannot connect to postgres: {e}"),
+        }
+    }
+}
+
 /// Creates the fixture once per test process. Tests run on parallel threads by
 /// default, and `just coverage-integration` runs this target without
 /// `--test-threads=1`, so a per-test `DROP`/`CREATE` of the same table would race.
 fn setup_numeric_ps_cases(dburl: &str) {
     static SETUP: std::sync::Once = std::sync::Once::new();
     SETUP.call_once(|| {
-        let mut client = postgres::Client::connect(dburl, NoTls).unwrap();
+        let mut client = connect_with_retry(dburl);
         client
             .batch_execute(
             "DROP TABLE IF EXISTS numeric_ps_cases;
