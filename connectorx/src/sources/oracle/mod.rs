@@ -88,9 +88,7 @@ impl OracleSource {
         let conn = Url::parse(conn)?;
         let connector = connect_oracle(&conn)?;
         let manager = OracleConnectionManager::from_connector(connector);
-        let pool = r2d2::Pool::builder()
-            .max_size(nconn as u32)
-            .build(manager)?;
+        let pool = crate::sources::pool::builder(nconn).build(manager)?;
 
         let params: HashMap<String, String> = conn.query_pairs().into_owned().collect();
         let current_schema = params.get("schema").cloned();
