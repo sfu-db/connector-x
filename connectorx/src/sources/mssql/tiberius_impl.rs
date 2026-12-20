@@ -75,7 +75,7 @@ pub fn mssql_config(url: &Url) -> Config {
     #[cfg(any(windows, feature = "integrated-auth-gssapi"))]
     match params.get("trusted_connection") {
         // pefer trusted_connection if set to true
-        Some(v) if v == "true" => {
+        Some(v) if super::is_trusted_connection(v) => {
             debug!("mssql auth through trusted connection!");
             config.authentication(AuthMethod::Integrated);
         }

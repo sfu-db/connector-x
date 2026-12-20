@@ -123,7 +123,10 @@ fn build_client_context(url: &Url) -> (String, ClientContext) {
     let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
 
     match params.get("trusted_connection") {
-        Some(v) if v == "true" && cfg!(any(windows, feature = "integrated-auth-gssapi")) => {
+        Some(v)
+            if super::is_trusted_connection(v)
+                && cfg!(any(windows, feature = "integrated-auth-gssapi")) =>
+        {
             debug!("mssql-tds auth through integrated (SSPI) authentication");
             context.tds_authentication_method = TdsAuthenticationMethod::SSPI;
         }
@@ -212,13 +215,15 @@ mod configuration_tests {
 
     #[test]
     fn integrated_auth_respects_tiberius_platform_and_feature_gates() {
-        for trusted in ["true", "false", "TrUe"] {
+        for trusted in ["true", "false", "TrUe", "yes", "1", "no"] {
             let url = Url::parse(&format!(
                 "mssql://test_user:test_password@localhost/db?trusted_connection={trusted}"
             ))
             .unwrap();
             let (_, context) = build_client_context(&url).unwrap();
-            if trusted == "true" && cfg!(any(windows, feature = "integrated-auth-gssapi")) {
+            if super::super::is_trusted_connection(trusted)
+                && cfg!(any(windows, feature = "integrated-auth-gssapi"))
+            {
                 assert!(matches!(
                     context.tds_authentication_method,
                     TdsAuthenticationMethod::SSPI
