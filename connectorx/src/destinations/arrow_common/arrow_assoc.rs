@@ -1,6 +1,7 @@
 use super::{
     errors::{ArrowDestinationError, Result},
     typesystem::{DateTimeWrapperMicro, NaiveDateTimeWrapperMicro, NaiveTimeWrapperMicro},
+    DATETIME_OUT_OF_RANGE,
 };
 use crate::{
     constants::{DEFAULT_ARROW_DECIMAL, DEFAULT_ARROW_DECIMAL_SCALE, SECONDS_IN_DAY},
@@ -191,6 +192,10 @@ impl ArrowAssoc for Option<String> {
     }
 }
 
+fn utc_nanos(value: DateTime<Utc>, message: &str) -> i64 {
+    value.timestamp_nanos_opt().expect(message)
+}
+
 impl ArrowAssoc for DateTime<Utc> {
     type Builder = TimestampNanosecondBuilder;
 
@@ -200,11 +205,7 @@ impl ArrowAssoc for DateTime<Utc> {
 
     #[throws(ArrowDestinationError)]
     fn append(builder: &mut Self::Builder, value: DateTime<Utc>) {
-        builder.append_value(
-            value
-                .timestamp_nanos_opt()
-                .unwrap_or_else(|| panic!("out of range DateTime!")),
-        )
+        builder.append_value(utc_nanos(value, DATETIME_OUT_OF_RANGE))
     }
 
     fn field(header: &str) -> Field {
@@ -225,10 +226,7 @@ impl ArrowAssoc for Option<DateTime<Utc>> {
 
     #[throws(ArrowDestinationError)]
     fn append(builder: &mut Self::Builder, value: Option<DateTime<Utc>>) {
-        builder.append_option(value.map(|x| {
-            x.timestamp_nanos_opt()
-                .unwrap_or_else(|| panic!("out of range DateTime!"))
-        }))
+        builder.append_option(value.map(|t| utc_nanos(t, DATETIME_OUT_OF_RANGE)))
     }
 
     fn field(header: &str) -> Field {
@@ -607,9 +605,12 @@ impl ArrowAssoc for Vec<Option<Decimal>> {
     fn field(header: &str) -> Field {
         Field::new(
             header,
+            // The items are Option<Decimal>, and the builder always makes
+            // nullable items, so the item field must be nullable too or
+            // RecordBatch::try_new rejects the column.
             ArrowDataType::LargeList(std::sync::Arc::new(Field::new_list_field(
                 DEFAULT_ARROW_DECIMAL,
-                false,
+                true,
             ))),
             false,
         )
@@ -672,3 +673,8 @@ impl_arrow_array_assoc!(Vec<Option<u32>>, ArrowDataType::UInt32, UInt32Builder);
 impl_arrow_array_assoc!(Vec<Option<u64>>, ArrowDataType::UInt64, UInt64Builder);
 impl_arrow_array_assoc!(Vec<Option<f32>>, ArrowDataType::Float32, Float32Builder);
 impl_arrow_array_assoc!(Vec<Option<f64>>, ArrowDataType::Float64, Float64Builder);
+
+#[cfg(test)]
+#[allow(clippy::duplicate_mod)]
+#[path = "../arrow_assoc_tests.rs"]
+mod tests;

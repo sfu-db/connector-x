@@ -1,4 +1,22 @@
+// Every helper below belongs to a source that supports partitioning. In a build
+// with none of them (e.g. `src_csv` or `src_dummy` alone), the shared imports and
+// the `query`/`col` parameters go unused and each `match` keeps only its error arm.
+#![cfg_attr(
+    not(any(
+        feature = "src_postgres",
+        feature = "src_sqlite",
+        feature = "src_mysql",
+        feature = "src_mssql_common",
+        feature = "src_oracle",
+        feature = "src_bigquery",
+        feature = "src_trino",
+        feature = "src_clickhouse",
+    )),
+    allow(unused_imports, unused_variables, unreachable_code)
+)]
+
 use std::convert::TryFrom;
+#[cfg(feature = "src_clickhouse")]
 use std::sync::Arc;
 
 use crate::errors::{ConnectorXOutError, OutResult};
@@ -17,9 +35,19 @@ use crate::sources::oracle::{OracleDialect, OracleSource};
 use crate::sources::postgres::{rewrite_tls_args, PostgresTypeSystem};
 #[cfg(feature = "src_trino")]
 use crate::sources::trino::TrinoDialect;
+#[cfg(any(
+    feature = "src_postgres",
+    feature = "src_mysql",
+    feature = "src_mssql_tiberius",
+    feature = "src_oracle",
+    feature = "src_bigquery",
+    feature = "src_trino",
+    feature = "src_clickhouse",
+))]
+use crate::sql::get_partition_range_query;
 #[cfg(feature = "src_sqlite")]
 use crate::sql::get_partition_range_query_sep;
-use crate::sql::{get_partition_range_query, single_col_partition_query, CXQuery};
+use crate::sql::{single_col_partition_query, CXQuery};
 use anyhow::anyhow;
 use fehler::{throw, throws};
 #[cfg(feature = "src_bigquery")]
@@ -58,17 +86,30 @@ use tokio::net::TcpStream;
 use tokio::runtime::Runtime;
 #[cfg(feature = "src_mssql_tiberius")]
 use tokio_util::compat::TokioAsyncWriteCompatExt;
+#[cfg(any(
+    feature = "src_postgres",
+    feature = "src_mysql",
+    feature = "src_mssql_tiberius",
+    feature = "src_oracle",
+    feature = "src_bigquery",
+    feature = "src_trino",
+    feature = "src_clickhouse",
+    feature = "src_sqlite",
+))]
 use url::Url;
 
+/// Request to split a query into `num` range partitions on an integer `column`.
 pub struct PartitionQuery {
     query: String,
     column: String,
     min: Option<i64>,
     max: Option<i64>,
     num: usize,
+    pre_execution_queries: Option<Vec<String>>,
 }
 
 impl PartitionQuery {
+    /// Create a partition request. When `min` or `max` is `None`, the range is queried from the database.
     pub fn new(query: &str, column: &str, min: Option<i64>, max: Option<i64>, num: usize) -> Self {
         Self {
             query: query.into(),
@@ -76,10 +117,18 @@ impl PartitionQuery {
             min,
             max,
             num,
+            pre_execution_queries: None,
         }
+    }
+
+    /// Queries to run before the partition range lookup. Only MySQL and Postgres use them.
+    pub fn with_pre_execution_queries(mut self, pre_execution_queries: Option<&[String]>) -> Self {
+        self.pre_execution_queries = pre_execution_queries.map(|s| s.to_vec());
+        self
     }
 }
 
+/// Split the query described by `part` into partition queries.
 pub fn partition(part: &PartitionQuery, source_conn: &SourceConn) -> OutResult<Vec<CXQuery>> {
     let mut queries = vec![];
 
@@ -95,7 +144,12 @@ pub fn partition(part: &PartitionQuery, source_conn: &SourceConn) -> OutResult<V
     })?;
 
     let (min, max) = match (part.min, part.max) {
-        (None, None) => get_col_range(source_conn, &part.query, &part.column)?,
+        (None, None) => get_col_range_with_pre_queries(
+            source_conn,
+            &part.query,
+            &part.column,
+            part.pre_execution_queries.as_deref(),
+        )?,
         (Some(min), Some(max)) => (min, max),
         _ => throw!(anyhow!(
             "partition_query range can not be partially specified",
@@ -163,14 +217,29 @@ pub fn partition(part: &PartitionQuery, source_conn: &SourceConn) -> OutResult<V
     Ok(queries)
 }
 
+/// Return the minimum and maximum of column `col` in the result of `query`.
 pub fn get_col_range(source_conn: &SourceConn, query: &str, col: &str) -> OutResult<(i64, i64)> {
+    get_col_range_with_pre_queries(source_conn, query, col, None)
+}
+
+/// Like `get_col_range`, but runs `pre_execution_queries` first (MySQL and Postgres only).
+pub fn get_col_range_with_pre_queries(
+    source_conn: &SourceConn,
+    query: &str,
+    col: &str,
+    #[allow(unused_variables)] pre_execution_queries: Option<&[String]>,
+) -> OutResult<(i64, i64)> {
     match source_conn.ty {
         #[cfg(feature = "src_postgres")]
-        SourceType::Postgres => pg_get_partition_range(&source_conn.conn, query, col),
+        SourceType::Postgres => {
+            pg_get_partition_range(&source_conn.conn, query, col, pre_execution_queries)
+        }
         #[cfg(feature = "src_sqlite")]
         SourceType::SQLite => sqlite_get_partition_range(&source_conn.conn, query, col),
         #[cfg(feature = "src_mysql")]
-        SourceType::MySQL => mysql_get_partition_range(&source_conn.conn, query, col),
+        SourceType::MySQL => {
+            mysql_get_partition_range(&source_conn.conn, query, col, pre_execution_queries)
+        }
         #[cfg(all(feature = "src_mssql_tiberius", not(feature = "src_mssql_tds")))]
         SourceType::MsSQL => mssql_get_partition_range(&source_conn.conn, query, col),
         #[cfg(all(feature = "src_mssql_tiberius", feature = "src_mssql_tds"))]
@@ -196,10 +265,14 @@ pub fn get_col_range(source_conn: &SourceConn, query: &str, col: &str) -> OutRes
         SourceType::Trino => trino_get_partition_range(&source_conn.conn, query, col),
         #[cfg(feature = "src_clickhouse")]
         SourceType::ClickHouse => clickhouse_get_partition_range(&source_conn.conn, query, col),
-        _ => unimplemented!("{:?} not implemented!", source_conn.ty),
+        _ => Err(ConnectorXOutError::SourceNotSupport(format!(
+            "{:?}",
+            source_conn.ty
+        ))),
     }
 }
 
+/// Return `query` restricted to rows where `col` is in `[lower, upper)`.
 #[throws(ConnectorXOutError)]
 pub fn get_part_query(
     source_conn: &SourceConn,
@@ -241,19 +314,30 @@ pub fn get_part_query(
         SourceType::ClickHouse => {
             single_col_partition_query(query, col, lower, upper, &ClickHouseDialect {})?
         }
-        _ => unimplemented!("{:?} not implemented!", source_conn.ty),
+        _ => throw!(ConnectorXOutError::SourceNotSupport(format!(
+            "{:?}",
+            source_conn.ty
+        ))),
     };
     CXQuery::Wrapped(query)
 }
 
 #[cfg(feature = "src_postgres")]
 #[throws(ConnectorXOutError)]
-fn pg_get_partition_range(conn: &Url, query: &str, col: &str) -> (i64, i64) {
+fn pg_get_partition_range(
+    conn: &Url,
+    query: &str,
+    col: &str,
+    pre_execution_queries: Option<&[String]>,
+) -> (i64, i64) {
     let (config, tls) = rewrite_tls_args(conn)?;
     let mut client = match tls {
         None => config.connect(postgres::NoTls)?,
         Some(tls_conn) => config.connect(tls_conn)?,
     };
+    for pre_query in pre_execution_queries.unwrap_or_default() {
+        client.query(pre_query.as_str(), &[])?;
+    }
     let range_query = get_partition_range_query(query, col, &PostgreSqlDialect {})?;
     let row = client.query_one(range_query.as_str(), &[])?;
 
@@ -303,8 +387,11 @@ fn pg_get_partition_range(conn: &Url, query: &str, col: &str) -> (i64, i64) {
 #[cfg(feature = "src_sqlite")]
 #[throws(ConnectorXOutError)]
 fn sqlite_get_partition_range(conn: &Url, query: &str, col: &str) -> (i64, i64) {
-    // remove the first "sqlite://" manually since url.path is not correct for windows and for relative path
-    let conn = Connection::open(&conn.as_str()[9..])?;
+    // remove the first "sqlite://" manually since url.path is not correct for windows and for relative path.
+    // The path is percent-encoded (as the Python ConnectionUrl helper does), so decode it the same way
+    // SQLiteSource::new does; otherwise e.g. `C%3A%5C...` on Windows opens the wrong file.
+    let path = urlencoding::decode(&conn.as_str()[9..]).map_err(|e| anyhow!(e))?;
+    let conn = Connection::open(path.as_ref())?;
     // SQLite only optimize min max queries when there is only one aggregation
     // https://www.sqlite.org/optoverview.html#minmax
     let (min_query, max_query) = get_partition_range_query_sep(query, col, &SQLiteDialect {})?;
@@ -354,9 +441,17 @@ fn sqlite_get_partition_range(conn: &Url, query: &str, col: &str) -> (i64, i64) 
 
 #[cfg(feature = "src_mysql")]
 #[throws(ConnectorXOutError)]
-fn mysql_get_partition_range(conn: &Url, query: &str, col: &str) -> (i64, i64) {
+fn mysql_get_partition_range(
+    conn: &Url,
+    query: &str,
+    col: &str,
+    pre_execution_queries: Option<&[String]>,
+) -> (i64, i64) {
     let pool = Pool::new(build_opts(conn.as_str())?)?;
     let mut conn = pool.get_conn()?;
+    for pre_query in pre_execution_queries.unwrap_or_default() {
+        conn.query_drop(pre_query)?;
+    }
     let range_query = get_partition_range_query(query, col, &MySqlDialect {})?;
     let row: Row = conn
         .query_first(range_query)?
@@ -673,6 +768,7 @@ mod tests {
     /// Builds a `SourceConn` backed by SQLite, which does not require a live
     /// database connection to generate partition queries (the SQL is
     /// generated purely from the parsed dialect).
+    #[cfg(feature = "src_sqlite")]
     fn sqlite_source_conn() -> SourceConn {
         SourceConn::new(
             SourceType::SQLite,
@@ -681,10 +777,12 @@ mod tests {
         )
     }
 
+    #[cfg(feature = "src_sqlite")]
     fn queries_as_strings(queries: &[CXQuery]) -> Vec<String> {
         queries.iter().map(|q| q.to_string()).collect()
     }
 
+    #[cfg(feature = "src_sqlite")]
     #[test]
     fn partitions_evenly_divisible_range() {
         let part = PartitionQuery::new("SELECT * FROM test", "id", Some(0), Some(9), 2);
@@ -697,6 +795,7 @@ mod tests {
         assert!(strings[1].contains("5 <=") && strings[1].contains("< 10"));
     }
 
+    #[cfg(feature = "src_sqlite")]
     #[test]
     fn partitions_range_not_evenly_divisible() {
         // Range [0, 10] has 11 values split across 3 partitions: sizes 3, 3, 3 with
@@ -713,6 +812,7 @@ mod tests {
         assert!(strings[2].contains("6 <=") && strings[2].contains("< 11"));
     }
 
+    #[cfg(feature = "src_sqlite")]
     #[test]
     fn single_partition_covers_whole_range() {
         let part = PartitionQuery::new("SELECT * FROM test", "id", Some(5), Some(15), 1);
@@ -724,6 +824,7 @@ mod tests {
         assert!(strings[0].contains("5 <=") && strings[0].contains("< 16"));
     }
 
+    #[cfg(feature = "src_sqlite")]
     #[test]
     fn min_equals_max_single_row_range() {
         let part = PartitionQuery::new("SELECT * FROM test", "id", Some(7), Some(7), 1);
@@ -735,6 +836,7 @@ mod tests {
         assert!(strings[0].contains("7 <=") && strings[0].contains("< 8"));
     }
 
+    #[cfg(feature = "src_sqlite")]
     #[test]
     fn negative_range_partitions_correctly() {
         let part = PartitionQuery::new("SELECT * FROM test", "id", Some(-10), Some(-1), 2);
@@ -747,6 +849,7 @@ mod tests {
         assert!(strings[1].contains("-5 <=") && strings[1].contains("< 0"));
     }
 
+    #[cfg(feature = "src_sqlite")]
     #[test]
     fn partially_specified_range_returns_error() {
         let part = PartitionQuery::new("SELECT * FROM test", "id", Some(0), None, 2);
@@ -756,6 +859,7 @@ mod tests {
         assert!(result.is_err());
     }
 
+    #[cfg(feature = "src_sqlite")]
     #[test]
     fn zero_partitions_returns_error_on_division_by_zero() {
         let part = PartitionQuery::new("SELECT * FROM test", "id", Some(0), Some(9), 0);
@@ -766,6 +870,7 @@ mod tests {
         assert!(err.contains("partition count (num) must be greater than zero"));
     }
 
+    #[cfg(feature = "src_sqlite")]
     #[test]
     fn inverted_range_returns_error() {
         let part = PartitionQuery::new("SELECT * FROM test", "id", Some(10), Some(0), 2);
@@ -780,6 +885,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "src_sqlite")]
     #[test]
     fn more_partitions_than_range_values_preserves_partition_count() {
         let part = PartitionQuery::new("SELECT * FROM test", "id", Some(0), Some(1), 4);
@@ -794,6 +900,7 @@ mod tests {
         assert!(strings[3].contains("0 <=") && strings[3].contains("< 2"));
     }
 
+    #[cfg(feature = "src_sqlite")]
     #[test]
     fn large_range_does_not_overflow_with_small_num() {
         // Sanity check that reasonably large but safe ranges partition correctly
@@ -814,6 +921,7 @@ mod tests {
         assert!(strings[3].contains("< 1000000000001"));
     }
 
+    #[cfg(feature = "src_sqlite")]
     #[test]
     fn many_small_partitions_produce_correct_count_and_bounds() {
         let part = PartitionQuery::new("SELECT * FROM test", "id", Some(1), Some(100), 10);
@@ -826,6 +934,7 @@ mod tests {
         assert!(strings[9].contains("91 <=") && strings[9].contains("< 101"));
     }
 
+    #[cfg(feature = "src_sqlite")]
     #[test]
     fn partition_range_overflow() {
         // (max - min + 1) overflows i64 when min is i64::MIN and max is i64::MAX
@@ -847,6 +956,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "src_sqlite")]
     #[test]
     fn partition_upper_overflow_at_i64_max() {
         // max is i64::MAX; range_len is 6 (does not overflow),
@@ -869,6 +979,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "src_sqlite")]
     #[test]
     fn partition_upper_overflow_multi_partition() {
         // Multi-partition where first partition succeeds but last partition overflows max + 1
@@ -888,5 +999,19 @@ mod tests {
             "unexpected error message: {}",
             err
         );
+    }
+
+    /// A source without partition support is an error, not a panic, both when
+    /// the range has to be queried and when it is given.
+    #[test]
+    fn unsupported_source_is_an_error() {
+        let conn = SourceConn::try_from("nosuchdb://127.0.0.1:1/db").unwrap();
+
+        let err = get_col_range(&conn, "SELECT * FROM t", "id").unwrap_err();
+        assert_eq!(err.to_string(), "Source Unknown not supported.");
+
+        let part = PartitionQuery::new("SELECT * FROM t", "id", Some(0), Some(9), 2);
+        let err = partition(&part, &conn).unwrap_err();
+        assert_eq!(err.to_string(), "Source Unknown not supported.");
     }
 }

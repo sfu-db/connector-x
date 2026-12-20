@@ -33,7 +33,9 @@ pub use typesystem::MySQLTypeSystem;
 
 type MysqlConn = PooledConnection<MySqlConnectionManager>;
 
+/// Marker type: fetch with the MySQL binary (prepared statement) protocol.
 pub enum BinaryProtocol {}
+/// Marker type: fetch with the MySQL text protocol.
 pub enum TextProtocol {}
 
 #[throws(MySQLSourceError)]
@@ -42,6 +44,22 @@ fn get_total_rows(conn: &mut MysqlConn, query: &CXQuery<String>) -> usize {
         .ok_or_else(|| anyhow!("mysql failed to get the count of query: {}", query))?
 }
 
+/// Takes a connection from the pool and runs the pre-execution queries on it.
+#[throws(MySQLSourceError)]
+fn pooled_conn(
+    pool: &Pool<MySqlConnectionManager>,
+    pre_execution_queries: &Option<Vec<String>>,
+) -> MysqlConn {
+    let mut conn = pool.get()?;
+    if let Some(pre_queries) = pre_execution_queries {
+        for pre_query in pre_queries {
+            conn.query_drop(pre_query)?;
+        }
+    }
+    conn
+}
+
+/// Source that reads from MySQL. `P` selects the protocol.
 pub struct MySQLSource<P> {
     pool: Pool<MySqlConnectionManager>,
     origin_query: Option<String>,
@@ -94,6 +112,7 @@ fn limit0_metadata(
 }
 
 impl<P> MySQLSource<P> {
+    /// Create a source with a pool of up to `nconn` connections.
     #[throws(MySQLSourceError)]
     pub fn new(conn: &str, nconn: usize) -> Self {
         let manager = MySqlConnectionManager::new(build_opts(conn)?);
@@ -147,7 +166,7 @@ where
     fn fetch_metadata(&mut self) {
         assert!(!self.queries.is_empty());
 
-        let mut conn = self.pool.get()?;
+        let mut conn = pooled_conn(&self.pool, &self.pre_execution_queries)?;
         let first_query = &self.queries[0];
 
         let (names, types) = match conn.prep(first_query) {
@@ -169,7 +188,7 @@ where
         match &self.origin_query {
             Some(q) => {
                 let cxq = CXQuery::Naked(q.clone());
-                let mut conn = self.pool.get()?;
+                let mut conn = pooled_conn(&self.pool, &self.pre_execution_queries)?;
                 let nrows = get_total_rows(&mut conn, &cxq)?;
                 Some(nrows)
             }
@@ -189,13 +208,7 @@ where
     fn partition(self) -> Vec<Self::Partition> {
         let mut ret = vec![];
         for query in self.queries {
-            let mut conn = self.pool.get()?;
-
-            if let Some(pre_queries) = &self.pre_execution_queries {
-                for pre_query in pre_queries {
-                    conn.query_drop(pre_query)?;
-                }
-            }
+            let conn = pooled_conn(&self.pool, &self.pre_execution_queries)?;
 
             ret.push(MySQLSourcePartition::new(conn, &query, &self.schema));
         }
@@ -203,6 +216,7 @@ where
     }
 }
 
+/// One partition of a [`MySQLSource`].
 pub struct MySQLSourcePartition<P> {
     conn: MysqlConn,
     query: CXQuery<String>,
@@ -213,6 +227,7 @@ pub struct MySQLSourcePartition<P> {
 }
 
 impl<P> MySQLSourcePartition<P> {
+    /// Create a partition that runs `query` on `conn`.
     pub fn new(conn: MysqlConn, query: &CXQuery<String>, schema: &[MySQLTypeSystem]) -> Self {
         Self {
             conn,
@@ -304,6 +319,7 @@ fn take_cell<T: FromValue, Produced>(
     }
 }
 
+/// Row parser for the binary protocol.
 pub struct MySQLBinarySourceParser<'a> {
     iter: QueryResult<'a, 'a, 'a, Binary>,
     rowbuf: Vec<Row>,
@@ -314,6 +330,7 @@ pub struct MySQLBinarySourceParser<'a> {
 }
 
 impl<'a> MySQLBinarySourceParser<'a> {
+    /// Wrap a binary protocol result set.
     pub fn new(iter: QueryResult<'a, 'a, 'a, Binary>, schema: &[MySQLTypeSystem]) -> Self {
         Self {
             iter,
@@ -413,6 +430,7 @@ impl_produce_binary!(
     Value,
 );
 
+/// Row parser for the text protocol.
 pub struct MySQLTextSourceParser<'a> {
     iter: QueryResult<'a, 'a, 'a, Text>,
     rowbuf: Vec<Row>,
@@ -423,6 +441,7 @@ pub struct MySQLTextSourceParser<'a> {
 }
 
 impl<'a> MySQLTextSourceParser<'a> {
+    /// Wrap a text protocol result set.
     pub fn new(iter: QueryResult<'a, 'a, 'a, Text>, schema: &[MySQLTypeSystem]) -> Self {
         Self {
             iter,
