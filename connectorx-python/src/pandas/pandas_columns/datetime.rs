@@ -68,14 +68,46 @@ impl PandasColumnObject for DateTimeColumn {
     }
 }
 
+/// Nanoseconds since the epoch, as a `datetime64[ns]` column stores them.
+///
+/// That covers only 1677-09-21 to 2262-04-11. A value outside it used to panic; it is now an
+/// error the caller can catch (#886).
+#[throws(ConnectorXPythonError)]
+fn to_nanos(val: DateTime<Utc>) -> i64 {
+    val.timestamp_nanos_opt().ok_or_else(|| {
+        anyhow!(
+            "datetime {val} is outside the range of pandas datetime64[ns] \
+             (1677-09-21 to 2262-04-11); return_type=\"arrow\" or \"polars\" keeps it"
+        )
+    })?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::to_nanos;
+    use chrono::{TimeZone, Utc};
+
+    #[test]
+    fn in_range_datetimes_convert() {
+        let t = Utc.with_ymd_and_hms(2021, 1, 28, 10, 30, 30).unwrap();
+        assert_eq!(to_nanos(t).unwrap(), 1_611_829_830_000_000_000);
+    }
+
+    #[test]
+    fn out_of_range_datetimes_are_errors() {
+        for year in [1, 1600, 2300, 9999] {
+            let t = Utc.with_ymd_and_hms(year, 1, 1, 0, 0, 0).unwrap();
+            let err = to_nanos(t).unwrap_err().to_string();
+            assert!(err.contains("datetime64[ns]"), "{err}");
+        }
+    }
+}
+
 impl PandasColumn<DateTime<Utc>> for DateTimeColumn {
     #[throws(ConnectorXPythonError)]
     fn write(&mut self, val: DateTime<Utc>, row: usize) {
-        unsafe {
-            *self.data.add(row) = val
-                .timestamp_nanos_opt()
-                .unwrap_or_else(|| panic!("out of range DateTime"))
-        };
+        let nanos = to_nanos(val)?;
+        unsafe { *self.data.add(row) = nanos };
     }
 }
 
@@ -83,14 +115,11 @@ impl PandasColumn<Option<DateTime<Utc>>> for DateTimeColumn {
     #[throws(ConnectorXPythonError)]
     fn write(&mut self, val: Option<DateTime<Utc>>, row: usize) {
         // numpy use i64::MIN as NaT
-        unsafe {
-            *self.data.add(row) = val
-                .map(|t| {
-                    t.timestamp_nanos_opt()
-                        .unwrap_or_else(|| panic!("out of range DateTime"))
-                })
-                .unwrap_or(i64::MIN);
+        let nanos = match val {
+            Some(t) => to_nanos(t)?,
+            None => i64::MIN,
         };
+        unsafe { *self.data.add(row) = nanos };
     }
 }
 
