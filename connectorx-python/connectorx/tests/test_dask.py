@@ -10,15 +10,20 @@ from .. import read_sql
     not os.environ.get("TEST_DASK"), reason="Test dask only when `TEST_DASK` is set"
 )
 def test_dask(postgres_url: str) -> None:
+    import dask
+
     query = "SELECT * FROM test_table"
-    df = read_sql(
-        postgres_url,
-        query,
-        partition_on="test_int",
-        partition_range=(0, 2000),
-        partition_num=3,
-        return_type="dask",
-    )
+    # dask >= 2023.7 turns object string columns into string[pyarrow] in
+    # from_pandas; keep the frame connectorx produced so the check is on it.
+    with dask.config.set({"dataframe.convert-string": False}):
+        df = read_sql(
+            postgres_url,
+            query,
+            partition_on="test_int",
+            partition_range=(0, 2000),
+            partition_num=3,
+            return_type="dask",
+        )
     expected = pd.DataFrame(
         index=range(6),
         data={

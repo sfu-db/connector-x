@@ -1,8 +1,8 @@
 use super::errors::TrinoSourceError;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use fehler::{throw, throws};
-use prusto::{PrestoFloat, PrestoInt, PrestoTy};
 use std::convert::TryFrom;
+use trino_rust_client::{TrinoFloat, TrinoInt, TrinoTy};
 
 // TODO: implement Tuple, Row, Array and Map
 /// Column types of the Trino source. The `bool` is `true` when the column is nullable.
@@ -52,42 +52,42 @@ impl_typesystem! {
     }
 }
 
-impl TryFrom<PrestoTy> for TrinoTypeSystem {
+impl TryFrom<TrinoTy> for TrinoTypeSystem {
     type Error = TrinoSourceError;
 
     #[throws(TrinoSourceError)]
-    fn try_from(ty: PrestoTy) -> Self {
+    fn try_from(ty: TrinoTy) -> Self {
         use TrinoTypeSystem::*;
         match ty {
-            PrestoTy::Date => Date(true),
-            PrestoTy::Time => Time(true),
-            PrestoTy::Timestamp => Timestamp(true),
-            PrestoTy::Boolean => Boolean(true),
-            PrestoTy::PrestoInt(PrestoInt::I64) => Bigint(true),
-            PrestoTy::PrestoInt(PrestoInt::I32) => Integer(true),
-            PrestoTy::PrestoInt(PrestoInt::I16) => Smallint(true),
-            PrestoTy::PrestoInt(PrestoInt::I8) => Tinyint(true),
-            PrestoTy::PrestoFloat(PrestoFloat::F64) => Double(true),
-            PrestoTy::PrestoFloat(PrestoFloat::F32) => Real(true),
-            PrestoTy::Varchar => Varchar(true),
-            PrestoTy::Char(_) => Char(true),
-            PrestoTy::Tuple(_) => Varchar(true),
-            PrestoTy::Row(_) => Varchar(true),
-            PrestoTy::Array(_) => Varchar(true),
-            PrestoTy::Map(_, _) => Varchar(true),
-            PrestoTy::Decimal(_, _) => Double(true),
-            PrestoTy::IpAddress => Varchar(true),
-            PrestoTy::Uuid => Varchar(true),
+            TrinoTy::Date => Date(true),
+            TrinoTy::Time => Time(true),
+            TrinoTy::Timestamp => Timestamp(true),
+            TrinoTy::Boolean => Boolean(true),
+            TrinoTy::TrinoInt(TrinoInt::I64) => Bigint(true),
+            TrinoTy::TrinoInt(TrinoInt::I32) => Integer(true),
+            TrinoTy::TrinoInt(TrinoInt::I16) => Smallint(true),
+            TrinoTy::TrinoInt(TrinoInt::I8) => Tinyint(true),
+            TrinoTy::TrinoFloat(TrinoFloat::F64) => Double(true),
+            TrinoTy::TrinoFloat(TrinoFloat::F32) => Real(true),
+            TrinoTy::Varchar => Varchar(true),
+            TrinoTy::Char(_) => Char(true),
+            TrinoTy::Tuple(_) => Varchar(true),
+            TrinoTy::Row(_) => Varchar(true),
+            TrinoTy::Array(_) => Varchar(true),
+            TrinoTy::Map(_, _) => Varchar(true),
+            TrinoTy::Decimal(_, _) => Double(true),
+            TrinoTy::IpAddress => Varchar(true),
+            TrinoTy::Uuid => Varchar(true),
             _ => throw!(TrinoSourceError::InferTypeFromNull),
         }
     }
 }
 
-impl TryFrom<(Option<&str>, PrestoTy)> for TrinoTypeSystem {
+impl TryFrom<(Option<&str>, TrinoTy)> for TrinoTypeSystem {
     type Error = TrinoSourceError;
 
     #[throws(TrinoSourceError)]
-    fn try_from(types: (Option<&str>, PrestoTy)) -> Self {
+    fn try_from(types: (Option<&str>, TrinoTy)) -> Self {
         use TrinoTypeSystem::*;
         match types {
             (Some(decl_type), ty) => {
@@ -125,138 +125,138 @@ impl TryFrom<(Option<&str>, PrestoTy)> for TrinoTypeSystem {
 #[cfg(test)]
 mod tests {
     use super::TrinoTypeSystem;
-    use prusto::{PrestoFloat, PrestoInt, PrestoTy};
     use std::convert::TryFrom;
+    use trino_rust_client::{TrinoFloat, TrinoInt, TrinoTy};
 
     #[test]
     fn maps_presto_types() {
         assert!(matches!(
-            TrinoTypeSystem::try_from(PrestoTy::Date).unwrap(),
+            TrinoTypeSystem::try_from(TrinoTy::Date).unwrap(),
             TrinoTypeSystem::Date(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from(PrestoTy::Time).unwrap(),
+            TrinoTypeSystem::try_from(TrinoTy::Time).unwrap(),
             TrinoTypeSystem::Time(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from(PrestoTy::Timestamp).unwrap(),
+            TrinoTypeSystem::try_from(TrinoTy::Timestamp).unwrap(),
             TrinoTypeSystem::Timestamp(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from(PrestoTy::Boolean).unwrap(),
+            TrinoTypeSystem::try_from(TrinoTy::Boolean).unwrap(),
             TrinoTypeSystem::Boolean(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from(PrestoTy::PrestoInt(PrestoInt::I64)).unwrap(),
+            TrinoTypeSystem::try_from(TrinoTy::TrinoInt(TrinoInt::I64)).unwrap(),
             TrinoTypeSystem::Bigint(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from(PrestoTy::PrestoInt(PrestoInt::I32)).unwrap(),
+            TrinoTypeSystem::try_from(TrinoTy::TrinoInt(TrinoInt::I32)).unwrap(),
             TrinoTypeSystem::Integer(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from(PrestoTy::PrestoInt(PrestoInt::I16)).unwrap(),
+            TrinoTypeSystem::try_from(TrinoTy::TrinoInt(TrinoInt::I16)).unwrap(),
             TrinoTypeSystem::Smallint(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from(PrestoTy::PrestoInt(PrestoInt::I8)).unwrap(),
+            TrinoTypeSystem::try_from(TrinoTy::TrinoInt(TrinoInt::I8)).unwrap(),
             TrinoTypeSystem::Tinyint(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from(PrestoTy::PrestoFloat(PrestoFloat::F64)).unwrap(),
+            TrinoTypeSystem::try_from(TrinoTy::TrinoFloat(TrinoFloat::F64)).unwrap(),
             TrinoTypeSystem::Double(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from(PrestoTy::PrestoFloat(PrestoFloat::F32)).unwrap(),
+            TrinoTypeSystem::try_from(TrinoTy::TrinoFloat(TrinoFloat::F32)).unwrap(),
             TrinoTypeSystem::Real(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from(PrestoTy::Varchar).unwrap(),
+            TrinoTypeSystem::try_from(TrinoTy::Varchar).unwrap(),
             TrinoTypeSystem::Varchar(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from(PrestoTy::Char(10)).unwrap(),
+            TrinoTypeSystem::try_from(TrinoTy::Char(10)).unwrap(),
             TrinoTypeSystem::Char(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from(PrestoTy::Tuple(vec![])).unwrap(),
+            TrinoTypeSystem::try_from(TrinoTy::Tuple(vec![])).unwrap(),
             TrinoTypeSystem::Varchar(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from(PrestoTy::Row(vec![])).unwrap(),
+            TrinoTypeSystem::try_from(TrinoTy::Row(vec![])).unwrap(),
             TrinoTypeSystem::Varchar(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from(PrestoTy::Array(Box::new(PrestoTy::Boolean))).unwrap(),
+            TrinoTypeSystem::try_from(TrinoTy::Array(Box::new(TrinoTy::Boolean))).unwrap(),
             TrinoTypeSystem::Varchar(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from(PrestoTy::Map(
-                Box::new(PrestoTy::Varchar),
-                Box::new(PrestoTy::Boolean),
+            TrinoTypeSystem::try_from(TrinoTy::Map(
+                Box::new(TrinoTy::Varchar),
+                Box::new(TrinoTy::Boolean),
             ))
             .unwrap(),
             TrinoTypeSystem::Varchar(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from(PrestoTy::Decimal(10, 2)).unwrap(),
+            TrinoTypeSystem::try_from(TrinoTy::Decimal(10, 2)).unwrap(),
             TrinoTypeSystem::Double(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from(PrestoTy::IpAddress).unwrap(),
+            TrinoTypeSystem::try_from(TrinoTy::IpAddress).unwrap(),
             TrinoTypeSystem::Varchar(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from(PrestoTy::Uuid).unwrap(),
+            TrinoTypeSystem::try_from(TrinoTy::Uuid).unwrap(),
             TrinoTypeSystem::Varchar(true)
         ));
-        assert!(TrinoTypeSystem::try_from(PrestoTy::Unknown).is_err());
+        assert!(TrinoTypeSystem::try_from(TrinoTy::Unknown).is_err());
     }
 
     #[test]
     fn maps_declared_type_names_and_falls_back_to_value_types() {
         assert!(matches!(
-            TrinoTypeSystem::try_from((Some("DATE"), PrestoTy::Boolean)).unwrap(),
+            TrinoTypeSystem::try_from((Some("DATE"), TrinoTy::Boolean)).unwrap(),
             TrinoTypeSystem::Date(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from((Some("time"), PrestoTy::Boolean)).unwrap(),
+            TrinoTypeSystem::try_from((Some("time"), TrinoTy::Boolean)).unwrap(),
             TrinoTypeSystem::Time(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from((Some("timestamp"), PrestoTy::Boolean)).unwrap(),
+            TrinoTypeSystem::try_from((Some("timestamp"), TrinoTy::Boolean)).unwrap(),
             TrinoTypeSystem::Timestamp(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from((Some("boolean"), PrestoTy::Boolean)).unwrap(),
+            TrinoTypeSystem::try_from((Some("boolean"), TrinoTy::Boolean)).unwrap(),
             TrinoTypeSystem::Boolean(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from((Some("bigint"), PrestoTy::Boolean)).unwrap(),
+            TrinoTypeSystem::try_from((Some("bigint"), TrinoTy::Boolean)).unwrap(),
             TrinoTypeSystem::Bigint(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from((Some("int"), PrestoTy::Boolean)).unwrap(),
+            TrinoTypeSystem::try_from((Some("int"), TrinoTy::Boolean)).unwrap(),
             TrinoTypeSystem::Integer(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from((Some("integer"), PrestoTy::Boolean)).unwrap(),
+            TrinoTypeSystem::try_from((Some("integer"), TrinoTy::Boolean)).unwrap(),
             TrinoTypeSystem::Integer(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from((Some("smallint"), PrestoTy::Boolean)).unwrap(),
+            TrinoTypeSystem::try_from((Some("smallint"), TrinoTy::Boolean)).unwrap(),
             TrinoTypeSystem::Smallint(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from((Some("tinyint"), PrestoTy::Boolean)).unwrap(),
+            TrinoTypeSystem::try_from((Some("tinyint"), TrinoTy::Boolean)).unwrap(),
             TrinoTypeSystem::Tinyint(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from((Some("double"), PrestoTy::Boolean)).unwrap(),
+            TrinoTypeSystem::try_from((Some("double"), TrinoTy::Boolean)).unwrap(),
             TrinoTypeSystem::Double(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from((Some("float"), PrestoTy::Boolean)).unwrap(),
+            TrinoTypeSystem::try_from((Some("float"), TrinoTy::Boolean)).unwrap(),
             TrinoTypeSystem::Real(true)
         ));
         for declared in [
@@ -271,24 +271,24 @@ mod tests {
             "uuid",
         ] {
             assert!(matches!(
-                TrinoTypeSystem::try_from((Some(declared), PrestoTy::Boolean)).unwrap(),
+                TrinoTypeSystem::try_from((Some(declared), TrinoTy::Boolean)).unwrap(),
                 TrinoTypeSystem::Varchar(true)
             ));
         }
         assert!(matches!(
-            TrinoTypeSystem::try_from((Some("char"), PrestoTy::Boolean)).unwrap(),
+            TrinoTypeSystem::try_from((Some("char"), TrinoTy::Boolean)).unwrap(),
             TrinoTypeSystem::Char(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from((Some("decimal"), PrestoTy::Boolean)).unwrap(),
+            TrinoTypeSystem::try_from((Some("decimal"), TrinoTy::Boolean)).unwrap(),
             TrinoTypeSystem::Double(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from((Some("unknown"), PrestoTy::Boolean)).unwrap(),
+            TrinoTypeSystem::try_from((Some("unknown"), TrinoTy::Boolean)).unwrap(),
             TrinoTypeSystem::Boolean(true)
         ));
         assert!(matches!(
-            TrinoTypeSystem::try_from((None, PrestoTy::PrestoInt(PrestoInt::I16))).unwrap(),
+            TrinoTypeSystem::try_from((None, TrinoTy::TrinoInt(TrinoInt::I16))).unwrap(),
             TrinoTypeSystem::Smallint(true)
         ));
     }
