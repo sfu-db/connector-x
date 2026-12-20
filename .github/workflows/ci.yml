@@ -237,17 +237,21 @@ jobs:
         with:
           enable-cache: false
 
+      # ImageOS (e.g. ubuntu24) is a runner shell variable, which `${{ env.* }}`
+      # can't see; copy it into the job env so the cache key can use it.
       - name: Point uv at a cacheable directory
-        run: echo "UV_CACHE_DIR=${{ runner.temp }}/uv-cache" >> "$GITHUB_ENV"
+        run: |
+          echo "UV_CACHE_DIR=${{ runner.temp }}/uv-cache" >> "$GITHUB_ENV"
+          echo "UV_CACHE_IMAGE=$ImageOS" >> "$GITHUB_ENV"
 
       - name: Restore uv cache
         id: uv-cache
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/uv-cache
-          key: uv-${{ runner.os }}-${{ env.ImageOS }}-${{ matrix.python-version }}-${{ hashFiles('connectorx-python/uv.lock') }}
+          key: uv-${{ runner.os }}-${{ env.UV_CACHE_IMAGE }}-${{ matrix.python-version }}-${{ hashFiles('connectorx-python/uv.lock') }}
           restore-keys: |
-            uv-${{ runner.os }}-${{ env.ImageOS }}-${{ matrix.python-version }}-
+            uv-${{ runner.os }}-${{ env.UV_CACHE_IMAGE }}-${{ matrix.python-version }}-
 
       - uses: taiki-e/install-action@just
 
