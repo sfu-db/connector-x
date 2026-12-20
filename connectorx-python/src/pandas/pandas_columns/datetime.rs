@@ -82,27 +82,6 @@ fn to_nanos(val: DateTime<Utc>) -> i64 {
     })?
 }
 
-#[cfg(test)]
-mod tests {
-    use super::to_nanos;
-    use chrono::{TimeZone, Utc};
-
-    #[test]
-    fn in_range_datetimes_convert() {
-        let t = Utc.with_ymd_and_hms(2021, 1, 28, 10, 30, 30).unwrap();
-        assert_eq!(to_nanos(t).unwrap(), 1_611_829_830_000_000_000);
-    }
-
-    #[test]
-    fn out_of_range_datetimes_are_errors() {
-        for year in [1, 1600, 2300, 9999] {
-            let t = Utc.with_ymd_and_hms(year, 1, 1, 0, 0, 0).unwrap();
-            let err = to_nanos(t).unwrap_err().to_string();
-            assert!(err.contains("datetime64[ns]"), "{err}");
-        }
-    }
-}
-
 impl PandasColumn<DateTime<Utc>> for DateTimeColumn {
     #[throws(ConnectorXPythonError)]
     fn write(&mut self, val: DateTime<Utc>, row: usize) {
@@ -166,5 +145,68 @@ impl DateTimeColumn {
         }
 
         partitions
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{to_nanos, DateTimeColumn};
+    use crate::pandas::pandas_columns::PandasColumn;
+    use crate::pandas::typesystem::DateTimeWrapperMicro;
+    use chrono::{DateTime, TimeZone, Utc};
+
+    #[test]
+    fn in_range_datetimes_convert() {
+        let t = Utc.with_ymd_and_hms(2021, 1, 28, 10, 30, 30).unwrap();
+        assert_eq!(to_nanos(t).unwrap(), 1_611_829_830_000_000_000);
+    }
+
+    #[test]
+    fn out_of_range_datetimes_are_errors() {
+        for year in [1, 1600, 2300, 9999] {
+            let t = Utc.with_ymd_and_hms(year, 1, 1, 0, 0, 0).unwrap();
+            let err = to_nanos(t).unwrap_err().to_string();
+            assert!(err.contains("datetime64[ns]"), "{err}");
+        }
+    }
+
+    /// Writes go through the same checks as `to_nanos`; a failed write leaves the slot untouched.
+    #[test]
+    fn writes_nanos_nat_and_rejects_out_of_range_values() {
+        let mut data = [0_i64; 4];
+        let mut col = DateTimeColumn {
+            data: data.as_mut_ptr(),
+        };
+        let t = Utc.with_ymd_and_hms(2021, 1, 28, 10, 30, 30).unwrap();
+        let far = Utc.with_ymd_and_hms(2300, 1, 1, 0, 0, 0).unwrap();
+
+        PandasColumn::<DateTime<Utc>>::write(&mut col, t, 0).unwrap();
+        PandasColumn::<Option<DateTime<Utc>>>::write(&mut col, None, 1).unwrap();
+        assert!(PandasColumn::<DateTime<Utc>>::write(&mut col, far, 2).is_err());
+        assert!(PandasColumn::<Option<DateTime<Utc>>>::write(&mut col, Some(far), 3).is_err());
+        assert_eq!(data, [1_611_829_830_000_000_000, i64::MIN, 0, 0]);
+    }
+
+    /// Microsecond writes (used for `datetime64[us]`) cover the whole chrono range.
+    #[test]
+    fn writes_micros_without_range_checks() {
+        let mut data = [0_i64; 3];
+        let mut col = DateTimeColumn {
+            data: data.as_mut_ptr(),
+        };
+        let far = Utc.with_ymd_and_hms(2300, 1, 1, 0, 0, 0).unwrap();
+        PandasColumn::<DateTimeWrapperMicro>::write(&mut col, DateTimeWrapperMicro(far), 0)
+            .unwrap();
+        PandasColumn::<Option<DateTimeWrapperMicro>>::write(&mut col, None, 1).unwrap();
+        PandasColumn::<Option<DateTimeWrapperMicro>>::write(
+            &mut col,
+            Some(DateTimeWrapperMicro(far)),
+            2,
+        )
+        .unwrap();
+        assert_eq!(
+            data,
+            [far.timestamp_micros(), i64::MIN, far.timestamp_micros()]
+        );
     }
 }
