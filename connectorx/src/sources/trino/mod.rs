@@ -2,11 +2,11 @@ use std::{collections::HashMap, marker::PhantomData, sync::Arc};
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use fehler::{throw, throws};
-use prusto::{auth::Auth, Client, ClientBuilder, DataSet, Presto, Row};
 use serde_json::Value;
 use sqlparser::dialect::{Dialect, GenericDialect};
 use std::convert::TryFrom;
 use tokio::runtime::Runtime;
+use trino_rust_client::{auth::Auth, Client, ClientBuilder, DataSet, Row, TlsVerification, Trino};
 
 use crate::{
     data_order::DataOrder,
@@ -54,10 +54,10 @@ pub use self::partition_query::TrinoPartitionQueryResult;
 // type, so the lint is silenced for this module only.
 #[allow(missing_docs)]
 mod partition_query {
-    use prusto::Presto;
+    use trino_rust_client::Trino;
 
     /// Result row of the `MIN`/`MAX` query used for partitioning.
-    #[derive(Presto, Debug)]
+    #[derive(Trino, Debug, serde::Deserialize, serde::Serialize)]
     pub struct TrinoPartitionQueryResult {
         /// Minimum of the partition column.
         pub _col0: i64,
@@ -124,7 +124,7 @@ fn host_from_url(url: &url::Url) -> &str {
     url.host_str().unwrap_or("localhost")
 }
 
-/// Build a prusto Client from a Trino connection URL, parsing all supported query parameters.
+/// Build a Trino Client from a Trino connection URL, parsing all supported query parameters.
 ///
 /// Supported URL params:
 ///   source, schema, client_tags (comma-separated), client_info, trace_token,
@@ -141,8 +141,11 @@ pub fn build_client_from_url(url: &url::Url) -> Client {
 
     let mut builder = ClientBuilder::new(&username, host_from_url(url).to_owned())
         .port(url.port().unwrap_or(8080))
-        .ssl(prusto::ssl::Ssl { root_cert: None })
-        .no_verify(no_verify)
+        .tls_verification(if no_verify {
+            TlsVerification::None
+        } else {
+            TlsVerification::Full
+        })
         .secure(url.scheme() == "trino+https")
         .catalog(&catalog);
 
@@ -382,9 +385,9 @@ impl<'a> TrinoSourcePartitionParser<'a> {
             .block_on(client.get::<Row>(query.to_string()))
             .map_err(TrinoSourceError::PrustoError)?;
 
-        let rows = match results.data_set {
-            Some(x) => x.into_vec(),
-            _ => vec![],
+        let rows = match results.data {
+            Some(x) => x.into_vec().map_err(TrinoSourceError::PrustoError)?,
+            None => vec![],
         };
 
         Self {
@@ -423,9 +426,9 @@ impl<'a> PartitionParser<'a> for TrinoSourcePartitionParser<'a> {
                     .block_on(self.client.get_next::<Row>(&uri))
                     .map_err(TrinoSourceError::PrustoError)?;
 
-                self.rows = match results.data_set {
-                    Some(x) => x.into_vec(),
-                    _ => vec![],
+                self.rows = match results.data {
+                    Some(x) => x.into_vec().map_err(TrinoSourceError::PrustoError)?,
+                    None => vec![],
                 };
 
                 self.current_row = 0;
