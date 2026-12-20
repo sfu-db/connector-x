@@ -18,9 +18,9 @@ dev = [
   "black>=21.4b0,<27",
   "clickhouse-sqlalchemy>=0.3.2,<0.4",
   "contexttimer>=0.3.3,<0.4",
-  "dask[dataframe]>=2021.7.0,<2022; python_version < '3.15'",
+  "dask[dataframe]>=2026.1.0; python_version < '3.15'",
   "docopt>=0.6.2,<0.7",
-  "ipython>=7.31.1,<9",
+  "ipython>=7.31.1,<10",
   "maturin>=1.0,<2.0",
   "modin[dask]>=0.10.1; python_version < '3.15'",
   "numpy>=2.3; python_version < '3.15'",
@@ -34,7 +34,7 @@ dev = [
   "pytest>=9,<10",
   "pytest-benchmark>=5.2,<6",
   "testcontainers[oracle-free,clickhouse]>=4.0,<5",
-  "twine>=3.4.1,<4",
+  "twine>=3.4.1,<8",
 ]
 
 [tool.uv]
@@ -42,12 +42,14 @@ dev = [
 package = false
 # 3.15 resolves separately from 3.11-3.14 (python_version markers in the dev
 # group and below), so the <3.15 versions stay as before. On 3.15 these are
-# the first releases with cp315 wheels. modin (pandas<2.4) and dask (<2022)
+# the first releases with cp315 wheels. modin (pandas<2.4) and dask
 # can't be installed alongside pandas 3; their tests are env-gated anyway.
 environments = ["python_version >= '3.11' and python_version < '3.16'"]
 constraint-dependencies = [
   # zstd 1.5.7.3 (via clickhouse-sqlalchemy -> asynch) was yanked as "not thread safe".
   "zstd!=1.5.7.3",
+  # distributed < 2026.1.0: RCE via Jupyter proxy and dashboard (GHSA-c336-7962-wfj2).
+  "distributed>=2026.1.0",
   "oracledb>=26; python_version >= '3.15'",
   "psycopg2-binary>=2.9.13; python_version >= '3.15'",
   "cffi>=2.1.1; python_version >= '3.15'",

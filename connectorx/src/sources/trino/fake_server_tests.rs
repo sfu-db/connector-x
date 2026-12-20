@@ -235,6 +235,24 @@ fn partitions_on_the_range_reported_by_the_server() {
     );
 }
 
+/// MIN/MAX over no rows is one row of NULLs. It must decode and give the
+/// (0, 0) range, as `test_empty_result_on_partition` expects end to end.
+#[test]
+fn partitions_an_empty_result() {
+    let mut table = every_type_table();
+    table.rows.clear();
+    let server = FakeTrino::start(table, 10);
+
+    let part = PartitionQuery::new("SELECT * FROM t", "id", None, None, 3);
+    let queries = partition(&part, &conn(&server)).unwrap();
+    assert_eq!(queries.len(), 3);
+    let sql: Vec<String> = queries.iter().map(|q| q.to_string()).collect();
+    assert!(
+        sql[0].contains("0 <= CXTMPTAB_PART.id AND CXTMPTAB_PART.id < 0"),
+        "{sql:?}"
+    );
+}
+
 /// The Arrow destinations never ask for row counts, so this drives the
 /// `Source` API directly, as a destination that preallocates would.
 #[test]
