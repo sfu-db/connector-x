@@ -17,56 +17,35 @@ updates:
         patterns: ['*']
         update-types: ['minor', 'patch']
 
-  # copy over from https://github.com/pola-rs/polars/blob/main/.github/dependabot.yml
-  # Rust Polars
+  # Rust. The root workspace and connectorx-python are separate Cargo
+  # workspaces with separate Cargo.lock files, but connectorx-python builds the
+  # connectorx crate from this tree. A bump in connectorx/Cargo.toml that only
+  # updates one lockfile breaks the other workspace's `--locked` build (see
+  # #1189/#1193). One entry for both directories lets Dependabot update both
+  # lockfiles in the same PR.
   - package-ecosystem: cargo
-    directory: '/'
+    directories: ['/', '/connectorx-python']
     schedule:
       interval: weekly
-    #ignore:
-    #  - dependency-name: '*'
-    #    update-types: ['version-update:semver-patch']
     commit-message:
       prefix: build(rust)
       prefix-development: chore(rust)
-    #labels: ['skip changelog']
     groups:
       # polars depends on polars-arrow at its own exact version, so bumping
       # either crate alone leaves two incompatible polars-arrow copies in the
       # build. Always update them in one PR.
       polars:
         patterns: ['polars', 'polars-*']
-      # Everything else that is a minor or patch bump goes into one PR per
-      # ecosystem/directory instead of one PR per crate. Majors still come
-      # as separate PRs so breaking changes can be reviewed on their own.
+      # Minor and patch bumps go into one PR instead of one per crate.
       # Dependabot puts an update in the first group it matches, so polars
       # above keeps its own PR.
       minor-and-patch:
         patterns: ['*']
         update-types: ['minor', 'patch']
-
-  # connectorx-python is its own Cargo workspace with its own Cargo.lock, so
-  # the root entry above never touches it.
-  - package-ecosystem: cargo
-    directory: '/connectorx-python'
-    schedule:
-      interval: weekly
-    commit-message:
-      prefix: build(rust)
-      prefix-development: chore(rust)
-    groups:
-      # Same reason as above: keep polars and polars-arrow in one PR, and
-      # aligned with the root workspace.
-      polars:
-        patterns: ['polars', 'polars-*']
-      # Everything else that is a minor or patch bump goes into one PR per
-      # ecosystem/directory instead of one PR per crate. Majors still come
-      # as separate PRs so breaking changes can be reviewed on their own.
-      # Dependabot puts an update in the first group it matches, so polars
-      # above keeps its own PR.
-      minor-and-patch:
-        patterns: ['*']
-        update-types: ['minor', 'patch']
+      # Everything left (major bumps): one PR per crate, covering every
+      # directory that uses it, so both lockfiles move together.
+      majors-across-workspaces:
+        group-by: dependency-name
 
   # Python dependencies of connectorx-python (pyproject.toml / uv.lock).
   - package-ecosystem: uv
