@@ -363,3 +363,31 @@ def test_oracle_round_function(oracle_url: str) -> None:
 
 def test_oralce_connection_url(oracle_url: str) -> None:
     test_oracle_round_function(ConnectionUrl(oracle_url))
+
+ORACLE_PRE_QUERY = "BEGIN DBMS_SESSION.SET_IDENTIFIER('cx-pre-query'); END;"
+
+
+@pytest.mark.parametrize("return_type", ["pandas", "arrow"])
+def test_oracle_pre_execution_query(oracle_url: str, return_type: str) -> None:
+    # pre_execution_query used to be ignored for Oracle (#908).
+    query = "SELECT SYS_CONTEXT('USERENV', 'CLIENT_IDENTIFIER') AS CLIENT_ID FROM dual"
+    result = read_sql(
+        oracle_url, query, pre_execution_query=ORACLE_PRE_QUERY, return_type=return_type
+    )
+    if return_type == "arrow":
+        result = result.to_pandas()
+    assert result["CLIENT_ID"].tolist() == ["cx-pre-query"]
+
+
+def test_oracle_partitioned_pre_execution_queries(oracle_url: str) -> None:
+    # Every partition's connection, and the partition-range query, run the pre-execution queries.
+    query = "SELECT test_int, SYS_CONTEXT('USERENV', 'CLIENT_IDENTIFIER') AS client_id FROM test_table"
+    df = read_sql(
+        oracle_url,
+        query,
+        partition_on="test_int",
+        partition_num=3,
+        pre_execution_query=[ORACLE_PRE_QUERY],
+    )
+    assert len(df) > 0
+    assert set(df["CLIENT_ID"]) == {"cx-pre-query"}

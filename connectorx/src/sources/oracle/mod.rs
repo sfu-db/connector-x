@@ -54,6 +54,7 @@ pub struct OracleSource {
     names: Vec<String>,
     schema: Vec<OracleTypeSystem>,
     current_schema: Option<String>,
+    pre_execution_queries: Option<Vec<String>>,
 }
 
 /// Build an Oracle connector from an `oracle://` URL. Uses external authentication when no user and password are given.
@@ -102,13 +103,18 @@ impl OracleSource {
             names: vec![],
             schema: vec![],
             current_schema,
+            pre_execution_queries: None,
         }
     }
-    /// Get a pooled connection, switched to the `schema` from the connection string if one was given.
+    /// Get a pooled connection, switched to the `schema` from the connection string if one was
+    /// given, after running the pre-execution queries on it.
     pub fn get_conn(&self) -> Result<OracleConn, OracleSourceError> {
         let conn = self.pool.get()?;
         if let Some(schema) = &self.current_schema {
             conn.set_current_schema(schema)?;
+        }
+        for pre_query in self.pre_execution_queries.iter().flatten() {
+            conn.execute(pre_query, &[])?;
         }
         Ok(conn)
     }
@@ -165,6 +171,10 @@ where
 
     fn set_origin_query(&mut self, query: Option<String>) {
         self.origin_query = query;
+    }
+
+    fn set_pre_execution_queries(&mut self, pre_execution_queries: Option<&[String]>) {
+        self.pre_execution_queries = pre_execution_queries.map(|s| s.to_vec());
     }
 
     #[throws(OracleSourceError)]
