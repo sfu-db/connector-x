@@ -2,6 +2,7 @@ use super::{
     pandas_columns::{
         ArrayBlock, BooleanBlock, BytesBlock, DateTimeBlock, ExtractBlockFromBound, Float64Block,
         HasPandasColumn, Int64Block, PandasColumn, PandasColumnObject, PyBytes, StringBlock,
+        UInt64Block,
     },
     pystring::PyString,
     typesystem::{PandasArrayType, PandasBlockType, PandasTypeSystem},
@@ -160,6 +161,12 @@ impl<'py> PandasDestination<'py> {
                 PandasBlockType::Int64(false) => {
                     self.allocate_array::<i64>(py, dt, placement)?;
                 }
+                PandasBlockType::UInt64(true) => {
+                    self.allocate_masked_array::<u64>(py, dt, placement)?;
+                }
+                PandasBlockType::UInt64(false) => {
+                    self.allocate_array::<u64>(py, dt, placement)?;
+                }
                 PandasBlockType::Float64 => {
                     self.allocate_array::<f64>(py, dt, placement)?;
                 }
@@ -280,6 +287,17 @@ impl<'py> Destination for PandasDestination<'py> {
                 }
                 PandasBlockType::Int64(_) => {
                     let ublock = Int64Block::extract_block(buf)?;
+                    let ucols = ublock.split()?;
+                    for (&cid, ucol) in block.cids.iter().zip_eq(ucols) {
+                        partitioned_columns[cid] = ucol
+                            .partition(counts)
+                            .into_iter()
+                            .map(|c| Box::new(c) as _)
+                            .collect()
+                    }
+                }
+                PandasBlockType::UInt64(_) => {
+                    let ublock = UInt64Block::extract_block(buf)?;
                     let ucols = ublock.split()?;
                     for (&cid, ucol) in block.cids.iter().zip_eq(ucols) {
                         partitioned_columns[cid] = ucol
