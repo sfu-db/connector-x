@@ -2,7 +2,7 @@
 // its transports and the Trino branches of `get_arrow` and `partition` can be
 // exercised by `cargo test --lib` without Docker.
 //
-// It speaks just enough of the client protocol that prusto uses: the SQL is
+// It speaks just enough of the client protocol that trino-rust-client uses: the SQL is
 // POSTed to `/v1/statement`, and the client follows `nextUri` with GETs until
 // a response has none. As with a real coordinator, the first response is a
 // queued page without data, data arrives in the pages after it, and the last
