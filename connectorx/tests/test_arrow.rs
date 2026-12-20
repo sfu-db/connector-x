@@ -503,3 +503,28 @@ fn test_postgres_intarray_arrow() {
             .eq(&val));
     }
 }
+
+/// A small result must not pin builder buffers sized for a full `RECORD_BATCH_SIZE` batch (#196).
+#[test]
+fn small_result_does_not_pin_full_batch_buffers() {
+    let schema = [DummyTypeSystem::I64(true), DummyTypeSystem::String(true)];
+    let queries = [CXQuery::naked(format!("1,{}", schema.len()))];
+    let mut destination = ArrowDestination::new();
+    let dispatcher = Dispatcher::<_, _, DummyArrowTransport>::new(
+        DummySource::new(&["a", "b"], &schema),
+        &mut destination,
+        &queries,
+        None,
+    );
+    dispatcher.run().expect("run dispatcher");
+
+    let records: Vec<RecordBatch> = destination.arrow().unwrap();
+    let rows: usize = records.iter().map(|r| r.num_rows()).sum();
+    assert_eq!(rows, 1);
+    let bytes: usize = records.iter().map(|r| r.get_array_memory_size()).sum();
+    // A full batch of i64 alone is RECORD_BATCH_SIZE * 8 bytes.
+    assert!(
+        bytes < RECORD_BATCH_SIZE,
+        "a 1-row result holds {bytes} bytes of Arrow buffers"
+    );
+}
