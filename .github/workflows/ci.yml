@@ -228,14 +228,26 @@ jobs:
           docker ps
 
       # On 3.14t, packages without free-threaded wheels (polars-runtime-32
-      # above all) are built from source, which takes ~20 minutes. The uv
-      # cache keeps those built wheels, so it must survive: saved only on main.
+      # and oracledb above all) are built from source, which takes ~11
+      # minutes. The uv cache keeps those built wheels. setup-uv's own cache
+      # is keyed on the exact uv.lock hash with no fallback, so any lock
+      # change rebuilt everything; actions/cache with restore-keys falls back
+      # to the last cache for this Python, and uv rebuilds only what changed.
       - uses: astral-sh/setup-uv@v10.4.2
         with:
-          enable-cache: true
-          cache-dependency-glob: connectorx-python/uv.lock
-          cache-suffix: ${{ matrix.python-version }}
-          save-cache: ${{ env.SAVE_CACHE }}
+          enable-cache: false
+
+      - name: Point uv at a cacheable directory
+        run: echo "UV_CACHE_DIR=${{ runner.temp }}/uv-cache" >> "$GITHUB_ENV"
+
+      - name: Restore uv cache
+        id: uv-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ env.ImageOS }}-${{ matrix.python-version }}-${{ hashFiles('connectorx-python/uv.lock') }}
+          restore-keys: |
+            uv-${{ runner.os }}-${{ env.ImageOS }}-${{ matrix.python-version }}-
 
       - uses: taiki-e/install-action@just
 
@@ -264,6 +276,20 @@ jobs:
       # `just test-python` builds it once via maturin develop.
       - name: Install python dependencies
         run: just bootstrap-python
+
+      # Saved right after the install, so a failing test run still keeps the
+      # built wheels. `prune --ci` drops wheels downloaded from PyPI (quick to
+      # fetch again) and keeps the ones built from source. Only main saves.
+      - name: Prune uv cache
+        if: env.SAVE_CACHE == 'true' && steps.uv-cache.outputs.cache-hit != 'true'
+        run: uv cache prune --ci
+
+      - name: Save uv cache
+        if: env.SAVE_CACHE == 'true' && steps.uv-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/uv-cache
+          key: ${{ steps.uv-cache.outputs.cache-primary-key }}
 
       # connectorx-python is its own Cargo workspace, so rust-lint's clippy
       # never sees it. --all-targets builds its benches/examples too, and
