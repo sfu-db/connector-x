@@ -352,6 +352,7 @@ impl<'py> Destination for PandasDestination<'py> {
                 columns,
                 &self.schema[..],
                 Arc::clone(&glob_row),
+                self.nrow,
             ));
         }
 
@@ -368,6 +369,8 @@ pub struct PandasPartitionDestination<'py> {
     seq: usize,
     glob_row: Arc<AtomicUsize>,
     cur_row: usize,
+    /// Rows allocated in the pandas arrays, shared by all partitions.
+    nrow: usize,
 }
 
 impl<'py> PandasPartitionDestination<'py> {
@@ -375,6 +378,7 @@ impl<'py> PandasPartitionDestination<'py> {
         columns: Vec<Box<dyn PandasColumnObject + 'py>>,
         schema: &'py [PandasTypeSystem],
         glob_row: Arc<AtomicUsize>,
+        nrow: usize,
     ) -> Self {
         Self {
             columns,
@@ -382,6 +386,7 @@ impl<'py> PandasPartitionDestination<'py> {
             seq: 0,
             glob_row,
             cur_row: 0,
+            nrow,
         }
     }
 
@@ -392,6 +397,21 @@ impl<'py> PandasPartitionDestination<'py> {
         );
         self.seq += 1;
         (row, col)
+    }
+}
+
+/// Checks that rows `start..start + n` fit in the `nrow` rows allocated from the count query.
+///
+/// The pandas arrays are sized up front, so a source that returns more rows than it counted (the
+/// data changed between the count and the fetch, or the count query is wrong) would otherwise
+/// write past the end of the numpy buffers (#1116).
+#[throws(ConnectorXPythonError)]
+fn check_rows_fit(start: usize, n: usize, nrow: usize) {
+    if start.checked_add(n).is_none_or(|end| end > nrow) {
+        throw!(anyhow!(
+            "the source returned more rows than its count query reported ({nrow}); \
+             the data may have changed while it was read"
+        ));
     }
 }
 
@@ -415,7 +435,9 @@ impl<'py> DestinationPartition<'py> for PandasPartitionDestination<'py> {
         if n == 0 {
             return self.cur_row;
         }
-        self.cur_row = self.glob_row.fetch_add(n, Ordering::Relaxed);
+        let start = self.glob_row.fetch_add(n, Ordering::Relaxed);
+        check_rows_fit(start, n, self.nrow)?;
+        self.cur_row = start;
         self.seq = 0;
         self.cur_row
     }
@@ -437,5 +459,24 @@ where
         let (column, _): (&mut T::PandasColumn<'py>, *const ()) =
             unsafe { transmute(&*self.columns[col]) };
         column.write(value, row)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_rows_fit;
+
+    #[test]
+    fn rows_within_the_count_fit() {
+        assert!(check_rows_fit(0, 2, 2).is_ok());
+        assert!(check_rows_fit(1, 1, 2).is_ok());
+        assert!(check_rows_fit(2, 0, 2).is_ok());
+    }
+
+    #[test]
+    fn rows_past_the_count_are_an_error() {
+        assert!(check_rows_fit(2, 1, 2).is_err());
+        assert!(check_rows_fit(0, 3, 2).is_err());
+        assert!(check_rows_fit(usize::MAX, 1, 2).is_err());
     }
 }
