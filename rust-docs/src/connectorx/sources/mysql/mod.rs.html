@@ -170,7 +170,7 @@
 <a href=#170 id=170 data-nosnippet>170</a>        <span class="kw">let </span>first_query = <span class="kw-2">&amp;</span><span class="self">self</span>.queries[<span class="number">0</span>];
 <a href=#171 id=171 data-nosnippet>171</a>
 <a href=#172 id=172 data-nosnippet>172</a>        <span class="kw">let </span>(names, types) = <span class="kw">match </span>conn.prep(first_query) {
-<a href=#173 id=173 data-nosnippet>173</a>            <span class="prelude-val">Ok</span>(stmt) =&gt; column_metadata(stmt.columns()),
+<a href=#173 id=173 data-nosnippet>173</a>            <span class="prelude-val">Ok</span>(stmt) =&gt; column_metadata(<span class="kw-2">&amp;</span>stmt.columns()),
 <a href=#174 id=174 data-nosnippet>174</a>            <span class="prelude-val">Err</span>(e) =&gt; {
 <a href=#175 id=175 data-nosnippet>175</a>                <span class="macro">warn!</span>(
 <a href=#176 id=176 data-nosnippet>176</a>                    <span class="string">"mysql prepared statement error: {:?}, switch to limit 0 method"</span>,
