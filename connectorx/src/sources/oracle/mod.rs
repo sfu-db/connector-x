@@ -114,9 +114,27 @@ impl OracleSource {
             conn.set_current_schema(schema)?;
         }
         for pre_query in self.pre_execution_queries.iter().flatten() {
-            conn.execute(pre_query, &[])?;
+            conn.execute(&oracle_statement(pre_query), &[])?;
         }
         Ok(conn)
+    }
+}
+
+/// Prepares a pre-execution query for Oracle. A PL/SQL block (`BEGIN …` or `DECLARE …`) needs
+/// its terminating `;`, which the Python `read_sql` strips from every query; a plain SQL statement
+/// must not end with one (ORA-00911), so only blocks get it back.
+fn oracle_statement(query: &str) -> std::borrow::Cow<'_, str> {
+    let trimmed = query.trim();
+    let first_word = trimmed
+        .split(|c: char| c.is_whitespace() || c == ';')
+        .next()
+        .unwrap_or_default();
+    let is_block =
+        first_word.eq_ignore_ascii_case("begin") || first_word.eq_ignore_ascii_case("declare");
+    if is_block && !trimmed.ends_with(';') {
+        format!("{trimmed};").into()
+    } else {
+        query.into()
     }
 }
 
@@ -471,6 +489,30 @@ impl<'r, 'a> Produce<'r, Option<Decimal>> for OracleTextSourceParser<'a> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pl_sql_blocks_get_their_terminating_semicolon_back() {
+        assert_eq!(
+            oracle_statement("BEGIN DBMS_SESSION.SET_IDENTIFIER('x'); END"),
+            "BEGIN DBMS_SESSION.SET_IDENTIFIER('x'); END;"
+        );
+        assert_eq!(
+            oracle_statement("  declare v number; begin null; end  "),
+            "declare v number; begin null; end;"
+        );
+        assert_eq!(oracle_statement("BEGIN NULL; END;"), "BEGIN NULL; END;");
+    }
+
+    #[test]
+    fn plain_statements_are_left_alone() {
+        for q in [
+            "ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD'",
+            "BEGINNING_TABLE_UPDATE", // not the BEGIN keyword
+            "",
+        ] {
+            assert_eq!(oracle_statement(q), q);
+        }
+    }
+
     use super::*;
 
     #[test]
