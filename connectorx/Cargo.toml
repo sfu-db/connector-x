@@ -54,6 +54,10 @@ mysql_common = { version = "0.37", features = ["chrono", "rust_decimal"], option
 r2d2 = { version = "0.8", optional = true }
 r2d2-oracle = { version = "0.7", features = ["chrono"], optional = true }
 r2d2_mysql = { version = "28", optional = true }
+# r2d2_mysql 28 pulls in mysql with default-features = false ("minimal"), which
+# has no TLS backend: an ssl-mode connection panics in the pool worker. mysql
+# 25 had native-tls in its defaults; enable it explicitly to keep TLS working.
+mysql = { version = "28", default-features = false, features = ["minimal", "native-tls"], optional = true }
 r2d2_postgres = { version = "0.18", optional = true }
 r2d2_sqlite = { version = "0.31", optional = true }
 redshift-iam = { version = "0.3", optional = true }
@@ -157,7 +161,7 @@ src_mssql_tds = [
   "uuid",
   "bb8",
 ]
-src_mysql = ["r2d2_mysql", "mysql_common", "rust_decimal", "num-traits", "r2d2"]
+src_mysql = ["r2d2_mysql", "mysql", "mysql_common", "rust_decimal", "num-traits", "r2d2"]
 src_oracle = ["oracle", "r2d2-oracle", "r2d2", "urlencoding", "rust_decimal"]
 src_postgres = [
   "postgres",
