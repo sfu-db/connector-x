@@ -12,7 +12,7 @@ connectorx.read_sql(conn: Union[str, Dict[str, str]], query: Union[List[str], st
 - `query: Union[str, List[str]]`: SQL query or list of partitioned SQL queries for fetching data.
 - `return_type: str = "pandas"`: The return type of this function. It can be `arrow`, `arrow_stream`, `pandas`, `modin`, `dask` or `polars`.
 - `protocol: str = "binary"`: The protocol used to fetch data from source, default is `binary`. Check out [here](./databases.md) to see more details.
-- `partition_on: Optional[str]`: The column to partition the result.
+- `partition_on: Optional[str]`: The column to partition the result. On PostgreSQL, see [Partitioning](databases/postgres.md#partitioning) for `partition_on="ctid"` and how ranges are chosen.
 - `partition_range: Optional[Tuple[int, int]]`: The value range of the partition column.
 - `partition_num: Optional[int]`: The number of partitions to generate.
 - `index_col: Optional[str]`: The index column to set for the result dataframe. Only applicable when `return_type` is `pandas`, `modin` or `dask`. 

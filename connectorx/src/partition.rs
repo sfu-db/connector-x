@@ -32,7 +32,10 @@ use crate::sources::mysql::{build_opts, MySQLTypeSystem};
 #[cfg(feature = "src_oracle")]
 use crate::sources::oracle::{OracleDialect, OracleSource};
 #[cfg(feature = "src_postgres")]
-use crate::sources::postgres::{rewrite_tls_args, PostgresTypeSystem};
+use crate::sources::postgres::{
+    plan::{ColumnStats, PlainTableScan},
+    rewrite_tls_args, PostgresTypeSystem,
+};
 #[cfg(feature = "src_trino")]
 use crate::sources::trino::TrinoDialect;
 #[cfg(any(
@@ -49,6 +52,8 @@ use crate::sql::get_partition_range_query;
 use crate::sql::get_partition_range_query_sep;
 use crate::sql::{single_col_partition_query, CXQuery};
 use anyhow::anyhow;
+#[cfg(feature = "src_postgres")]
+use log::debug;
 use fehler::{throw, throws};
 #[cfg(feature = "src_bigquery")]
 use gcp_bigquery_client;
@@ -129,33 +134,66 @@ impl PartitionQuery {
 }
 
 /// Split the query described by `part` into partition queries.
+///
+/// On Postgres, `column = "ctid"` splits a single-table query by heap page ranges instead of by
+/// a column's values (#1235), and value ranges are placed using the column's `pg_stats`
+/// histogram when there is one, so the partitions hold about the same number of rows (#1239).
 pub fn partition(part: &PartitionQuery, source_conn: &SourceConn) -> OutResult<Vec<CXQuery>> {
-    let mut queries = vec![];
-
     if part.num == 0 {
         throw!(anyhow!("partition count (num) must be greater than zero"));
     }
 
-    let num = i64::try_from(part.num).map_err(|_| {
-        anyhow!(
-            "partition count (num) is too large to represent safely: {}",
-            part.num
-        )
-    })?;
-
-    let (min, max) = match (part.min, part.max) {
-        (None, None) => get_col_range_with_pre_queries(
-            source_conn,
+    #[cfg(feature = "src_postgres")]
+    if matches!(source_conn.ty, SourceType::Postgres) && part.column.eq_ignore_ascii_case("ctid") {
+        if part.min.is_some() || part.max.is_some() {
+            throw!(anyhow!(
+                "partition_range can't be used with partition_on=\"ctid\": the ranges are pages, found from the table's size"
+            ));
+        }
+        return pg_ctid_partition(
+            &source_conn.conn,
             &part.query,
-            &part.column,
+            part.num,
             part.pre_execution_queries.as_deref(),
+        );
+    }
+
+    let (min, max, balanced) = match source_conn.ty {
+        #[cfg(feature = "src_postgres")]
+        SourceType::Postgres => pg_range_and_bounds(
+            &source_conn.conn,
+            part,
         )?,
-        (Some(min), Some(max)) => (min, max),
-        _ => throw!(anyhow!(
-            "partition_query range can not be partially specified",
-        )),
+        _ => {
+            let (min, max) = match (part.min, part.max) {
+                (None, None) => get_col_range_with_pre_queries(
+                    source_conn,
+                    &part.query,
+                    &part.column,
+                    part.pre_execution_queries.as_deref(),
+                )?,
+                (Some(min), Some(max)) => (min, max),
+                _ => throw!(anyhow!(
+                    "partition_query range can not be partially specified",
+                )),
+            };
+            (min, max, None)
+        }
     };
 
+    let bounds = match balanced {
+        Some(bounds) => bounds,
+        None => equal_width_bounds(min, max, part.num)?,
+    };
+    bounds
+        .windows(2)
+        .map(|w| get_part_query(source_conn, &part.query, &part.column, w[0], w[1]))
+        .collect()
+}
+
+/// Check that `[min, max]` is a valid partition range.
+#[throws(ConnectorXOutError)]
+fn check_range(min: i64, max: i64) {
     if max < min {
         throw!(anyhow!(
             "partition range is invalid: max ({}) must be greater than or equal to min ({})",
@@ -163,6 +201,20 @@ pub fn partition(part: &PartitionQuery, source_conn: &SourceConn) -> OutResult<V
             min
         ));
     }
+}
+
+/// Split `[min, max]` into `num` ranges of equal width: `num + 1` bounds from `min` to
+/// `max + 1`, the last range taking the remainder.
+#[throws(ConnectorXOutError)]
+fn equal_width_bounds(min: i64, max: i64, num: usize) -> Vec<i64> {
+    let num = i64::try_from(num).map_err(|_| {
+        anyhow!(
+            "partition count (num) is too large to represent safely: {}",
+            num
+        )
+    })?;
+
+    check_range(min, max)?;
 
     let range_len = max
         .checked_sub(min)
@@ -184,37 +236,25 @@ pub fn partition(part: &PartitionQuery, source_conn: &SourceConn) -> OutResult<V
         )
     })?;
 
-    for i in 0i64..num {
-        let lower = i
-            .checked_mul(partition_size)
-            .and_then(|offset| min.checked_add(offset))
-            .ok_or_else(|| {
-                anyhow!(
-                    "partition lower bound overflow: min={}, step={}, partition_size={}",
-                    min,
-                    i,
-                    partition_size
-                )
-            })?;
-        let upper = if i == num - 1 {
+    let mut bounds = vec![min];
+    for i in 1i64..=num {
+        let bound = if i == num {
             final_upper
         } else {
-            (i + 1)
-                .checked_mul(partition_size)
+            i.checked_mul(partition_size)
                 .and_then(|offset| min.checked_add(offset))
                 .ok_or_else(|| {
                     anyhow!(
                         "partition upper bound overflow: min={}, step={}, partition_size={}",
                         min,
-                        i + 1,
+                        i,
                         partition_size
                     )
                 })?
         };
-        let partition_query = get_part_query(source_conn, &part.query, &part.column, lower, upper)?;
-        queries.push(partition_query);
+        bounds.push(bound);
     }
-    Ok(queries)
+    bounds
 }
 
 /// Return the minimum and maximum of column `col` in the result of `query`.
@@ -332,14 +372,10 @@ pub fn get_part_query(
     CXQuery::Wrapped(query)
 }
 
+/// Connect to Postgres and run the pre-execution queries.
 #[cfg(feature = "src_postgres")]
 #[throws(ConnectorXOutError)]
-fn pg_get_partition_range(
-    conn: &Url,
-    query: &str,
-    col: &str,
-    pre_execution_queries: Option<&[String]>,
-) -> (i64, i64) {
+fn pg_connect(conn: &Url, pre_execution_queries: Option<&[String]>) -> postgres::Client {
     let (config, tls) = rewrite_tls_args(conn)?;
     let mut client = match tls {
         None => config.connect(postgres::NoTls)?,
@@ -348,6 +384,161 @@ fn pg_get_partition_range(
     for pre_query in pre_execution_queries.unwrap_or_default() {
         client.query(pre_query.as_str(), &[])?;
     }
+    client
+}
+
+#[cfg(feature = "src_postgres")]
+#[throws(ConnectorXOutError)]
+fn pg_get_partition_range(
+    conn: &Url,
+    query: &str,
+    col: &str,
+    pre_execution_queries: Option<&[String]>,
+) -> (i64, i64) {
+    let mut client = pg_connect(conn, pre_execution_queries)?;
+    pg_query_range(&mut client, query, col)?
+}
+
+/// The partition range of `part`, and, when the column's statistics describe it, bounds that
+/// give each partition about the same number of rows. One connection serves both lookups, and
+/// none is opened when the range is given and the query has no statistics to consult.
+#[cfg(feature = "src_postgres")]
+#[throws(ConnectorXOutError)]
+fn pg_range_and_bounds(conn: &Url, part: &PartitionQuery) -> (i64, i64, Option<Vec<i64>>) {
+    let given = match (part.min, part.max) {
+        (None, None) => None,
+        (Some(min), Some(max)) => {
+            check_range(min, max)?;
+            Some((min, max))
+        }
+        _ => throw!(anyhow!(
+            "partition_query range can not be partially specified",
+        )),
+    };
+    let stats_target = (part.num > 1)
+        .then(|| PlainTableScan::parse(&part.query))
+        .flatten()
+        .and_then(|scan| {
+            let column = scan.source_column(&part.column)?;
+            Some((scan.table, column))
+        });
+    if let (Some((min, max)), None) = (given, &stats_target) {
+        return (min, max, None);
+    }
+
+    let mut client = pg_connect(conn, part.pre_execution_queries.as_deref())?;
+    let (min, max) = match given {
+        Some(range) => range,
+        None => pg_query_range(&mut client, &part.query, &part.column)?,
+    };
+    check_range(min, max)?;
+    let bounds = stats_target.and_then(|(table, column)| {
+        match pg_column_stats(&mut client, &table, &column) {
+            Ok(stats) => stats?.balanced_bounds(min, max, part.num),
+            Err(e) => {
+                debug!("cannot read pg_stats for {table}.{column}: {e}");
+                None
+            }
+        }
+    });
+    (min, max, bounds)
+}
+
+/// What `pg_stats` knows about `column` of `table`; `None` when it has no usable statistics
+/// (never analyzed, or not numeric).
+#[cfg(feature = "src_postgres")]
+fn pg_column_stats(
+    client: &mut postgres::Client,
+    table: &str,
+    column: &str,
+) -> Result<Option<ColumnStats>, postgres::Error> {
+    // `inherited` rows describe a table together with its children or partitions, which is
+    // what a query on the parent reads.
+    let row = client.query_opt(
+        "SELECT s.null_frac, s.most_common_vals::text, s.most_common_freqs, \
+                s.histogram_bounds::text \
+         FROM pg_stats s \
+         JOIN pg_namespace n ON n.nspname = s.schemaname \
+         JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = s.tablename \
+         WHERE c.oid = to_regclass($1) AND s.attname = $2 \
+         ORDER BY s.inherited DESC LIMIT 1",
+        &[&table, &column],
+    )?;
+    Ok(row.and_then(|row| {
+        let freqs: Option<Vec<f32>> = row.get(2);
+        ColumnStats::from_pg_stats(
+            row.get(0),
+            row.get::<_, Option<String>>(1).as_deref(),
+            freqs.as_deref(),
+            row.get::<_, Option<String>>(3).as_deref(),
+        )
+    }))
+}
+
+/// Split a single-table `query` into `num` queries over ranges of the table's heap pages
+/// (#1235). Needs Postgres 14 or later, where such a range is read as a TID Range Scan.
+#[cfg(feature = "src_postgres")]
+#[throws(ConnectorXOutError)]
+fn pg_ctid_partition(
+    conn: &Url,
+    query: &str,
+    num: usize,
+    pre_execution_queries: Option<&[String]>,
+) -> Vec<CXQuery> {
+    let scan = PlainTableScan::parse(query).ok_or_else(|| {
+        anyhow!(
+            "partition_on=\"ctid\" needs a query that reads one table row by row: no joins, \
+             subqueries in FROM, DISTINCT, GROUP BY, aggregates, window functions, LIMIT or \
+             OFFSET. Partition on a column instead. Query: {query}"
+        )
+    })?;
+    let mut client = pg_connect(conn, pre_execution_queries)?;
+    let version: i32 = client
+        .query_one("SELECT current_setting('server_version_num')::int", &[])?
+        .get(0);
+    if version < 140000 {
+        throw!(anyhow!(
+            "partition_on=\"ctid\" needs PostgreSQL 14 or later (server_version_num is {version}); \
+             older servers would scan the whole table once per partition"
+        ));
+    }
+    let row = client.query_opt(
+        "SELECT c.relkind::text, \
+                pg_relation_size(c.oid) / current_setting('block_size')::bigint \
+         FROM pg_class c WHERE c.oid = to_regclass($1)",
+        &[&scan.table],
+    )?;
+    let Some(row) = row else {
+        throw!(anyhow!(
+            "partition_on=\"ctid\": table {} not found",
+            scan.table
+        ));
+    };
+    let relkind: String = row.get(0);
+    let pages: i64 = row.get(1);
+    match relkind.as_str() {
+        "r" | "m" => {}
+        "p" => throw!(anyhow!(
+            "partition_on=\"ctid\": {} is a partitioned table, which has no pages of its own. \
+             Read its partitions, or partition on a column",
+            scan.table
+        )),
+        _ => throw!(anyhow!(
+            "partition_on=\"ctid\" needs a table or materialized view, and {} is not one \
+             (a view or foreign table, for example). Partition on a column instead",
+            scan.table
+        )),
+    }
+    scan.page_range_queries(pages.max(0) as u64, num)
+        .into_iter()
+        .map(CXQuery::Naked)
+        .collect()
+}
+
+/// Run the MIN/MAX range query for `col` on `client`.
+#[cfg(feature = "src_postgres")]
+#[throws(ConnectorXOutError)]
+fn pg_query_range(client: &mut postgres::Client, query: &str, col: &str) -> (i64, i64) {
     let range_query = get_partition_range_query(query, col, &PostgreSqlDialect {})?;
     let row = client.query_one(range_query.as_str(), &[])?;
 

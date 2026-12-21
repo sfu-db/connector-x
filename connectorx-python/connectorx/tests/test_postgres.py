@@ -1320,3 +1320,73 @@ def test_postgres_password_from_pgpass(postgres_url: str, tmp_path, monkeypatch)
 
     df = read_sql(url_without_password, "SELECT 1 AS x")
     assert df["x"].tolist() == [1]
+
+
+@pytest.mark.parametrize("return_type", ["pandas", "arrow"])
+def test_postgres_partition_on_ctid(postgres_url: str, return_type: str) -> None:
+    query = "SELECT s.id, s.label FROM test_partition_skew s WHERE s.id % 2 = 0 OR s.id > 999"
+    expected = read_sql(postgres_url, query, return_type=return_type)
+    got = read_sql(
+        postgres_url, query, partition_on="ctid", partition_num=3, return_type=return_type
+    )
+    if return_type == "arrow":
+        expected, got = expected.to_pandas(), got.to_pandas()
+    sort = lambda df: df.sort_values(["id", "label"]).reset_index(drop=True)
+    assert len(got) == 600
+    assert_frame_equal(sort(got), sort(expected), check_names=True)
+
+
+def test_postgres_partition_on_ctid_small_table(postgres_url: str) -> None:
+    # One page, more partitions than pages: the extra partitions are empty.
+    query = "SELECT * FROM test_table"
+    expected = read_sql(postgres_url, query).sort_values("test_int").reset_index(drop=True)
+    got = read_sql(postgres_url, query, partition_on="ctid", partition_num=4)
+    assert_frame_equal(got.sort_values("test_int").reset_index(drop=True), expected)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT count(*) FROM test_table",
+        "SELECT DISTINCT test_int FROM test_table",
+        "SELECT * FROM test_table LIMIT 3",
+        "SELECT * FROM test_table a JOIN test_table b ON a.test_int = b.test_int",
+    ],
+)
+def test_postgres_partition_on_ctid_rejects_other_queries(postgres_url: str, query: str) -> None:
+    with pytest.raises(RuntimeError, match="reads one table row by row"):
+        read_sql(postgres_url, query, partition_on="ctid", partition_num=2)
+
+
+def test_postgres_partition_on_ctid_rejects_views_and_ranges(postgres_url: str) -> None:
+    with pytest.raises(RuntimeError, match="table or materialized view"):
+        read_sql(
+            postgres_url,
+            "SELECT * FROM pg_catalog.pg_stats",
+            partition_on="ctid",
+            partition_num=2,
+        )
+    with pytest.raises(RuntimeError, match="partition_range"):
+        read_sql(
+            postgres_url,
+            "SELECT * FROM test_table",
+            partition_on="ctid",
+            partition_num=2,
+            partition_range=(0, 10),
+        )
+
+
+@pytest.mark.parametrize("return_type", ["pandas", "arrow"])
+def test_postgres_partitions_share_one_snapshot(postgres_url: str, return_type: str) -> None:
+    # Partitions import one exported snapshot, so each runs in a REPEATABLE READ transaction
+    # (#1236). A single query keeps the default isolation level.
+    query = "SELECT test_int, current_setting('transaction_isolation') AS iso FROM test_table"
+    df = read_sql(
+        postgres_url, query, partition_on="test_int", partition_num=3, return_type=return_type
+    )
+    iso = df["iso"] if return_type == "pandas" else df.column("iso").to_pylist()
+    assert set(iso) == {"repeatable read"}
+
+    df = read_sql(postgres_url, query, return_type=return_type)
+    iso = df["iso"] if return_type == "pandas" else df.column("iso").to_pylist()
+    assert set(iso) == {"read committed"}

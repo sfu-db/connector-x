@@ -3,6 +3,7 @@
 mod connection;
 mod errors;
 mod pgpass;
+pub mod plan;
 mod typesystem;
 
 pub use self::errors::PostgresSourceError;
@@ -23,6 +24,7 @@ use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use csv::{ReaderBuilder, StringRecord, StringRecordsIntoIter};
 use fehler::{throw, throws};
 use hex::decode;
+use log::debug;
 use postgres::{
     binary_copy::{BinaryCopyOutIter, BinaryCopyOutRow},
     fallible_iterator::FallibleIterator,
@@ -249,7 +251,47 @@ where
     schema: Vec<PostgresTypeSystem>,
     pg_schema: Vec<postgres::types::Type>,
     pre_execution_queries: Option<Vec<String>>,
+    snapshot: Option<Snapshot<C>>,
     _protocol: PhantomData<P>,
+}
+
+/// A transaction whose snapshot every partition imports, so that the partitions, the schema
+/// lookup and the row count all see the database in the same state (#1236). Its connection must
+/// stay open until every partition has imported the snapshot.
+struct Snapshot<C>
+where
+    C: MakeTlsConnect<Socket> + Clone + 'static + Sync + Send,
+    C::TlsConnect: Send,
+    C::Stream: Send,
+    <C::TlsConnect as TlsConnect<Socket>>::Future: Send,
+{
+    conn: PgConn<C>,
+    id: String,
+}
+
+/// Start a `REPEATABLE READ` transaction on `conn` and export its snapshot. Returns `None`, with
+/// `conn` back outside any transaction, when the server can't do this (Redshift and other
+/// Postgres-compatible servers, or a pooler in statement mode); the partitions then run in
+/// independent transactions, as before.
+fn export_snapshot<C>(conn: &mut PgConn<C>) -> Option<String>
+where
+    C: MakeTlsConnect<Socket> + Clone + 'static + Sync + Send,
+    C::TlsConnect: Send,
+    C::Stream: Send,
+    <C::TlsConnect as TlsConnect<Socket>>::Future: Send,
+{
+    let exported = conn
+        .batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+        .and_then(|_| conn.query_one("SELECT pg_export_snapshot()", &[]))
+        .and_then(|row| row.try_get::<_, String>(0));
+    match exported {
+        Ok(id) => Some(id),
+        Err(e) => {
+            debug!("cannot export a snapshot, partitions will use separate transactions: {e}");
+            let _ = conn.batch_execute("ROLLBACK");
+            None
+        }
+    }
 }
 
 /// Takes a connection from the pool and runs the pre-execution queries on it.
@@ -284,7 +326,11 @@ where
     #[throws(PostgresSourceError)]
     pub fn new(config: Config, tls: C, nconn: usize) -> Self {
         let manager = PostgresConnectionManager::new(config, tls);
-        let pool = crate::sources::pool::builder(nconn).build(manager)?;
+        // One connection more than the partitions, for the transaction that exports the shared
+        // snapshot. It is opened only when there is more than one partition.
+        let pool = crate::sources::pool::builder(nconn + 1)
+            .min_idle(Some(nconn as u32))
+            .build(manager)?;
 
         Self {
             pool,
@@ -294,6 +340,7 @@ where
             schema: vec![],
             pg_schema: vec![],
             pre_execution_queries: None,
+            snapshot: None,
             _protocol: PhantomData,
         }
     }
@@ -337,7 +384,22 @@ where
     fn fetch_metadata(&mut self) {
         assert!(!self.queries.is_empty());
 
-        let mut conn = pooled_conn(&self.pool, &self.pre_execution_queries)?;
+        // With more than one partition, export a snapshot first and look up the schema inside it.
+        let mut own = None;
+        if self.snapshot.is_none() {
+            let mut conn = pooled_conn(&self.pool, &self.pre_execution_queries)?;
+            match (self.queries.len() > 1)
+                .then(|| export_snapshot(&mut conn))
+                .flatten()
+            {
+                Some(id) => self.snapshot = Some(Snapshot { conn, id }),
+                None => own = Some(conn),
+            }
+        }
+        let conn = match own.as_mut() {
+            Some(conn) => conn,
+            None => &mut self.snapshot.as_mut().expect("set above").conn,
+        };
         let first_query = &self.queries[0];
 
         let stmt = conn.prepare(first_query.as_str())?;
@@ -363,8 +425,13 @@ where
         match &self.origin_query {
             Some(q) => {
                 let cxq = CXQuery::Naked(q.clone());
-                let mut conn = pooled_conn(&self.pool, &self.pre_execution_queries)?;
-                let nrows = get_total_rows(&mut conn, &cxq)?;
+                let nrows = match self.snapshot.as_mut() {
+                    Some(snapshot) => get_total_rows(&mut snapshot.conn, &cxq)?,
+                    None => {
+                        let mut conn = pooled_conn(&self.pool, &self.pre_execution_queries)?;
+                        get_total_rows(&mut conn, &cxq)?
+                    }
+                };
                 Some(nrows)
             }
             None => None,
@@ -382,8 +449,16 @@ where
     #[throws(PostgresSourceError)]
     fn partition(self) -> Vec<Self::Partition> {
         let mut ret = vec![];
+        let snapshot = self.snapshot;
         for query in self.queries {
-            let conn = pooled_conn(&self.pool, &self.pre_execution_queries)?;
+            let mut conn = pooled_conn(&self.pool, &self.pre_execution_queries)?;
+            if let Some(snapshot) = &snapshot {
+                // The exporting transaction is still open, so the import can't miss it.
+                conn.batch_execute(&format!(
+                    "BEGIN ISOLATION LEVEL REPEATABLE READ; SET TRANSACTION SNAPSHOT '{}'",
+                    snapshot.id.replace('\'', "''")
+                ))?;
+            }
             let rewritten = maybe_rewrite_text_query(&query, &self.names, &self.schema);
 
             ret.push(PostgresSourcePartition::<P, C>::new(
@@ -392,6 +467,10 @@ where
                 &self.schema,
                 &self.pg_schema,
             ));
+        }
+        if let Some(mut snapshot) = snapshot {
+            // Every partition holds the snapshot now; the exporting transaction can end.
+            snapshot.conn.batch_execute("COMMIT")?;
         }
         ret
     }

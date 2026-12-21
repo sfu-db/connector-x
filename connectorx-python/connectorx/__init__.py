@@ -115,7 +115,8 @@ def partition_sql(
     query
       a SQL query or a list of SQL queries.
     partition_on
-      the column on which to partition the result.
+      the column on which to partition the result. On PostgreSQL 14+, "ctid" splits a query
+      that reads one table by its pages instead, with no partition column needed.
     partition_num
       how many partitions to generate.
     partition_range
@@ -301,7 +302,8 @@ def read_sql(
       backend-specific transfer protocol directive; defaults to 'binary' (except for redshift
       connection strings, where 'cursor' will be used instead).
     partition_on
-      the column on which to partition the result.
+      the column on which to partition the result. On PostgreSQL 14+, "ctid" splits a query
+      that reads one table by its pages instead, with no partition column needed.
     partition_range
       the value range of the partition column.
     partition_num
