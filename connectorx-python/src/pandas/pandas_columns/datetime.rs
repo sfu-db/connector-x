@@ -82,7 +82,8 @@ fn to_nanos(val: DateTime<Utc>) -> i64 {
     val.timestamp_nanos_opt().ok_or_else(|| {
         anyhow!(
             "datetime {val} is outside the range of pandas datetime64[ns] \
-             (1677-09-21 to 2262-04-11); return_type=\"arrow\" or \"polars\" keeps it"
+             (1677-09-21 to 2262-04-11); read it with microsecond precision instead, \
+             e.g. CAST(col AS TIMESTAMP(6)) on Oracle"
         )
     })?
 }
