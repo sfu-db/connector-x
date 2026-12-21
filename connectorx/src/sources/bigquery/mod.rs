@@ -103,25 +103,40 @@ pub struct BigQuerySource {
 }
 
 impl BigQuerySource {
-    /// Connect using the service account key file named by the path of the `bigquery://` URL.
+    /// Connect to BigQuery.
+    ///
+    /// - `bigquery:///path/to/key.json`: the service account key file named by the
+    ///   path; the project is the key's `project_id`.
+    /// - `bigquery://?project_id=my-project`, or `bigquery://` with
+    ///   `GOOGLE_CLOUD_PROJECT` set: application default credentials, i.e. the
+    ///   file named by `GOOGLE_APPLICATION_CREDENTIALS`, or the metadata server on
+    ///   Google Cloud (#499).
     #[throws(BigQuerySourceError)]
     pub fn new(rt: Arc<Runtime>, conn: &str) -> Self {
         let url = Url::parse(conn)?;
         let sa_key_path = url.path();
-        let client = Arc::new(rt.block_on(
-            gcp_bigquery_client::Client::from_service_account_key_file(sa_key_path),
-        )?);
-        let auth_data = std::fs::read_to_string(sa_key_path)?;
-        let auth_json: serde_json::Value = serde_json::from_str(&auth_data)?;
-        let project_id = auth_json
-            .get("project_id")
-            .ok_or_else(|| anyhow!("Cannot get project_id from auth file"))?
-            .as_str()
-            .ok_or_else(|| anyhow!("Cannot get project_id as string from auth file"))?
-            .to_string();
+        let (client, project_id) = if sa_key_path.is_empty() {
+            let project_id = adc_project_id(&url, std::env::var("GOOGLE_CLOUD_PROJECT").ok())?;
+            let client =
+                rt.block_on(gcp_bigquery_client::Client::from_application_default_credentials())?;
+            (client, project_id)
+        } else {
+            let client = rt.block_on(
+                gcp_bigquery_client::Client::from_service_account_key_file(sa_key_path),
+            )?;
+            let auth_data = std::fs::read_to_string(sa_key_path)?;
+            let auth_json: serde_json::Value = serde_json::from_str(&auth_data)?;
+            let project_id = auth_json
+                .get("project_id")
+                .ok_or_else(|| anyhow!("Cannot get project_id from auth file"))?
+                .as_str()
+                .ok_or_else(|| anyhow!("Cannot get project_id as string from auth file"))?
+                .to_string();
+            (client, project_id)
+        };
         Self {
             rt,
-            client,
+            client: Arc::new(client),
             project_id,
             origin_query: None,
             queries: vec![],
@@ -129,6 +144,23 @@ impl BigQuerySource {
             schema: vec![],
         }
     }
+}
+
+/// The project to bill queries to when connecting with application default
+/// credentials: the URL's `project_id` parameter, else `GOOGLE_CLOUD_PROJECT`.
+fn adc_project_id(url: &Url, env_project: Option<String>) -> Result<String, BigQuerySourceError> {
+    url.query_pairs()
+        .find(|(k, _)| k == "project_id")
+        .map(|(_, v)| v.into_owned())
+        .or(env_project)
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| {
+            anyhow!(
+                "a bigquery:// URL without a key file uses application default credentials \
+                 and needs a project: add ?project_id=<project> or set GOOGLE_CLOUD_PROJECT"
+            )
+            .into()
+        })
 }
 
 impl Source for BigQuerySource
@@ -1557,6 +1589,41 @@ mod tests {
             }
         });
         (base, seen)
+    }
+
+    #[test]
+    fn adc_project_comes_from_the_url_then_the_environment() {
+        let env = || Some("from-env".to_string());
+        let url = |s: &str| Url::parse(s).unwrap();
+        assert_eq!(
+            adc_project_id(&url("bigquery://?project_id=from-url"), env()).unwrap(),
+            "from-url"
+        );
+        assert_eq!(
+            adc_project_id(&url("bigquery://"), env()).unwrap(),
+            "from-env"
+        );
+        for (conn, env) in [("bigquery://", None), ("bigquery://?project_id=", None)] {
+            let err = adc_project_id(&url(conn), env).unwrap_err().to_string();
+            assert!(err.contains("GOOGLE_CLOUD_PROJECT"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_url_without_a_path_has_no_key_file() {
+        for conn in ["bigquery://", "bigquery://?project_id=p"] {
+            assert_eq!(Url::parse(conn).unwrap().path(), "", "{conn}");
+        }
+        assert_eq!(
+            Url::parse("bigquery:///tmp/key.json").unwrap().path(),
+            "/tmp/key.json"
+        );
+        // The router hands the source the URL with `project_id` still in it.
+        let routed =
+            crate::source_router::SourceConn::try_from("bigquery://?project_id=p&cxprotocol=x")
+                .unwrap();
+        assert_eq!(routed.conn.path(), "");
+        assert_eq!(adc_project_id(&routed.conn, None).unwrap(), "p");
     }
 
     /// `jobs.query` gave up waiting: no schema yet, only the job to poll.
