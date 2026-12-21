@@ -97,7 +97,9 @@ pub fn rewrite_tls_args(
     };
 
     let stripped_url = strip_bad_opts(conn);
-    let pg_config: Config = stripped_url.as_str().parse()?;
+    let mut pg_config: Config = stripped_url.as_str().parse()?;
+    // Like libpq, fall back to the password file when the URL has no password.
+    super::pgpass::apply(&mut pg_config);
 
     let tls_config = TlsConfig {
         pg_config: pg_config.clone(),
