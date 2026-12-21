@@ -63,3 +63,36 @@ pub(crate) use self::tds_impl::tds_get_partition_range;
 
 #[cfg(feature = "src_mssql_tds")]
 pub use self::tds_impl::set_user_agent_info;
+
+/// Whether a `trusted_connection` URL parameter asks for integrated (Windows/Kerberos)
+/// authentication.
+///
+/// Accepts `true`, `yes` and `1` in any case: ODBC connection strings and SQLAlchemy
+/// `mssql+pyodbc` URLs write `Trusted_Connection=yes`, which used to fall back to SQL Server
+/// authentication without a word (#233).
+#[cfg_attr(
+    all(
+        not(feature = "src_mssql_tds"),
+        not(windows),
+        not(feature = "integrated-auth-gssapi")
+    ),
+    allow(dead_code)
+)]
+pub(crate) fn is_trusted_connection(value: &str) -> bool {
+    matches!(value.to_ascii_lowercase().as_str(), "true" | "yes" | "1")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_trusted_connection;
+
+    #[test]
+    fn trusted_connection_accepts_odbc_spellings() {
+        for v in ["true", "TRUE", "TrUe", "yes", "Yes", "1"] {
+            assert!(is_trusted_connection(v), "{v}");
+        }
+        for v in ["false", "no", "0", "", "y", "on"] {
+            assert!(!is_trusted_connection(v), "{v}");
+        }
+    }
+}

@@ -214,22 +214,24 @@ pub fn write_pandas<'a, 'py: 'a>(
         SourceType::MsSQL => {
             let rt = Arc::new(tokio::runtime::Runtime::new().expect("Failed to create runtime"));
             let source = MsSQLSource::new(rt, &source_conn.conn[..], queries.len())?;
-            let dispatcher = PandasDispatcher::<_, MsSQLPandasTransport>::new(
+            let mut dispatcher = PandasDispatcher::<_, MsSQLPandasTransport>::new(
                 source,
                 destination,
                 queries,
                 origin_query,
             );
+            dispatcher.set_pre_execution_queries(pre_execution_queries);
             dispatcher.run(py)?
         }
         SourceType::Oracle => {
             let source = OracleSource::new(&source_conn.conn[..], queries.len())?;
-            let dispatcher = PandasDispatcher::<_, OraclePandasTransport>::new(
+            let mut dispatcher = PandasDispatcher::<_, OraclePandasTransport>::new(
                 source,
                 destination,
                 queries,
                 origin_query,
             );
+            dispatcher.set_pre_execution_queries(pre_execution_queries);
             dispatcher.run(py)?
         }
         SourceType::BigQuery => {

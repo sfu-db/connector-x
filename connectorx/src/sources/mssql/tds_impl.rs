@@ -123,7 +123,10 @@ fn build_client_context(url: &Url) -> (String, ClientContext) {
     let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
 
     match params.get("trusted_connection") {
-        Some(v) if v == "true" && cfg!(any(windows, feature = "integrated-auth-gssapi")) => {
+        Some(v)
+            if super::is_trusted_connection(v)
+                && cfg!(any(windows, feature = "integrated-auth-gssapi")) =>
+        {
             debug!("mssql-tds auth through integrated (SSPI) authentication");
             context.tds_authentication_method = TdsAuthenticationMethod::SSPI;
         }
@@ -212,13 +215,15 @@ mod configuration_tests {
 
     #[test]
     fn integrated_auth_respects_tiberius_platform_and_feature_gates() {
-        for trusted in ["true", "false", "TrUe"] {
+        for trusted in ["true", "false", "TrUe", "yes", "1", "no"] {
             let url = Url::parse(&format!(
                 "mssql://test_user:test_password@localhost/db?trusted_connection={trusted}"
             ))
             .unwrap();
             let (_, context) = build_client_context(&url).unwrap();
-            if trusted == "true" && cfg!(any(windows, feature = "integrated-auth-gssapi")) {
+            if super::super::is_trusted_connection(trusted)
+                && cfg!(any(windows, feature = "integrated-auth-gssapi"))
+            {
                 assert!(matches!(
                     context.tds_authentication_method,
                     TdsAuthenticationMethod::SSPI
@@ -342,12 +347,23 @@ fn connection_pool(rt: &Runtime, url: &Url, nconn: usize) -> Pool<ConnectionMana
         .ok_or_else(|| anyhow!("MsSQL pool size must be between 1 and {}", u32::MAX))?;
     // Fail on unsupported URL options even before the first checkout.
     build_client_context(url)?;
-    rt.block_on(
-        Pool::builder()
+    let manager = ConnectionManager { url: url.clone() };
+    rt.block_on(async {
+        // Connect once before building the pool. The pool connects lazily, and a failing connect
+        // inside `get` is retried until bb8's 30 s timeout and then reported only as "timed out",
+        // which hides errors such as a failed login (#432). Connecting here returns the server's
+        // error at once; the connection is then handed to the pool instead of being wasted.
+        let first = manager.connect().await?;
+        let pool = Pool::builder()
             .max_size(max_size)
             .test_on_check_out(true)
-            .build(ConnectionManager { url: url.clone() }),
-    )?
+            .build(manager)
+            .await?;
+        // Only fails if the pool has no room, which `max_size >= 1` rules out, or if the
+        // connection broke meanwhile; either way the pool opens a new one on demand.
+        let _ = pool.add(first);
+        Ok::<_, MsSQLSourceError>(pool)
+    })?
 }
 
 /// Owns the lease and keeps its runtime alive through cleanup and pool return.
@@ -357,16 +373,23 @@ struct Connection {
 }
 
 impl Connection {
+    /// Takes a connection from the pool and runs the pre-execution queries on it.
     #[throws(MsSQLSourceError)]
-    fn get(rt: Arc<Runtime>, pool: &Pool<ConnectionManager>) -> Self {
+    fn get(rt: Arc<Runtime>, pool: &Pool<ConnectionManager>, pre_queries: &[String]) -> Self {
         let lease = rt.block_on(pool.get_owned()).map_err(|err| match err {
             bb8::RunError::User(err) => err,
             bb8::RunError::TimedOut => anyhow!("Timed out waiting for an MsSQL connection").into(),
         })?;
-        Self {
+        let mut conn = Self {
             rt,
             lease: Some(lease),
+        };
+        for pre_query in pre_queries {
+            let rt = conn.rt.clone();
+            rt.block_on(conn.execute(pre_query.clone(), ()))?;
+            conn.finish()?;
         }
+        conn
     }
 
     #[throws(MsSQLSourceError)]
@@ -427,10 +450,19 @@ fn first_row(rt: &Runtime, client: &mut TdsClient, sql: String) -> Option<Vec<Co
 }
 
 #[throws(MsSQLSourceError)]
-pub(crate) fn tds_get_partition_range(url: &Url, query: &str, col: &str) -> (i64, i64) {
+pub(crate) fn tds_get_partition_range(
+    url: &Url,
+    query: &str,
+    col: &str,
+    pre_execution_queries: Option<&[String]>,
+) -> (i64, i64) {
     let range_query = get_partition_range_query(query, col, &MsSqlDialect {})?;
     let rt = Runtime::new().map_err(anyhow::Error::from)?;
     let mut client = open_connection(&rt, url)?;
+    for pre_query in pre_execution_queries.unwrap_or_default() {
+        rt.block_on(client.execute(pre_query.clone(), ()))?;
+        rt.block_on(client.close_query())?;
+    }
     rt.block_on(client.execute(range_query, ()))?;
     let types: Vec<_> = client
         .get_metadata()
@@ -485,6 +517,55 @@ fn partition_range_value(value: &ColumnValues, ty: TdsDataType) -> i64 {
 }
 
 #[cfg(test)]
+mod decimal_tests {
+    use super::scaled_to_decimal;
+    use rust_decimal::Decimal;
+    use std::str::FromStr;
+
+    #[test]
+    fn fitting_values_are_unchanged() {
+        assert_eq!(
+            scaled_to_decimal(12345, 2).unwrap(),
+            Decimal::from_str("123.45").unwrap()
+        );
+        assert_eq!(
+            scaled_to_decimal(-12345, 2).unwrap(),
+            Decimal::from_str("-123.45").unwrap()
+        );
+        assert_eq!(scaled_to_decimal(0, 38).unwrap(), Decimal::ZERO);
+    }
+
+    #[test]
+    fn wide_columns_drop_trailing_zeros() {
+        // 2800003753376.2 in a decimal(38,20) column (#425).
+        let mantissa = 280_000_375_337_620_000_000_000_000_000_000_i128;
+        assert_eq!(
+            scaled_to_decimal(mantissa, 20).unwrap(),
+            Decimal::from_str("2800003753376.2").unwrap()
+        );
+        assert_eq!(
+            scaled_to_decimal(-mantissa, 20).unwrap(),
+            Decimal::from_str("-2800003753376.2").unwrap()
+        );
+        // Scale above 28 with zeros there: 0.5 in a decimal(38,30) column.
+        assert_eq!(
+            scaled_to_decimal(5 * 10_i128.pow(29), 30).unwrap(),
+            Decimal::from_str("0.5").unwrap()
+        );
+    }
+
+    #[test]
+    fn values_with_more_than_28_significant_digits_are_errors() {
+        // 31 significant digits.
+        assert!(scaled_to_decimal(1_234_567_890_123_456_789_012_345_678_901, 20).is_err());
+        // Nonzero digit at scale 30.
+        assert!(scaled_to_decimal(1, 30).is_err());
+        // Too large at scale 0, nothing to drop.
+        assert!(scaled_to_decimal(10_i128.pow(30), 0).is_err());
+    }
+}
+
+#[cfg(test)]
 mod partition_range_tests {
     use super::*;
 
@@ -535,6 +616,7 @@ pub struct MsSQLSource {
     queries: Vec<CXQuery<String>>,
     names: Vec<String>,
     schema: Vec<MsSQLTypeSystem>,
+    pre_execution_queries: Vec<String>,
 }
 
 impl MsSQLSource {
@@ -553,6 +635,7 @@ impl MsSQLSource {
             queries: vec![],
             names: vec![],
             schema: vec![],
+            pre_execution_queries: vec![],
         }
     }
 }
@@ -581,12 +664,18 @@ where
         self.origin_query = query;
     }
 
+    fn set_pre_execution_queries(&mut self, pre_execution_queries: Option<&[String]>) {
+        self.pre_execution_queries = pre_execution_queries
+            .map(<[String]>::to_vec)
+            .unwrap_or_default();
+    }
+
     #[throws(MsSQLSourceError)]
     fn fetch_metadata(&mut self) {
         assert!(!self.queries.is_empty());
 
         let first_query = self.queries[0].clone();
-        let mut client = Connection::get(self.rt.clone(), &self.pool)?;
+        let mut client = Connection::get(self.rt.clone(), &self.pool, &self.pre_execution_queries)?;
         self.rt
             .block_on(client.execute(first_query.as_str().to_string(), ()))?;
 
@@ -614,7 +703,8 @@ where
             Some(q) => {
                 let cxq = CXQuery::Naked(q.clone());
                 let cquery = count_query(&cxq, &MsSqlDialect {})?;
-                let mut client = Connection::get(self.rt.clone(), &self.pool)?;
+                let mut client =
+                    Connection::get(self.rt.clone(), &self.pool, &self.pre_execution_queries)?;
                 let row = first_row(&self.rt, &mut client, cquery.as_str().to_string())?
                     .ok_or_else(|| anyhow!("MsSQL failed to get the count of query: {}", q))?;
                 client.finish()?;
@@ -643,6 +733,7 @@ where
                 &self.schema,
             );
             partition.pool = Some(self.pool.clone());
+            partition.pre_execution_queries = self.pre_execution_queries.clone();
             ret.push(partition);
         }
         ret
@@ -673,6 +764,7 @@ pub struct MsSQLSourcePartition {
     schema: Vec<MsSQLTypeSystem>,
     nrows: usize,
     ncols: usize,
+    pre_execution_queries: Vec<String>,
 }
 
 impl MsSQLSourcePartition {
@@ -691,6 +783,7 @@ impl MsSQLSourcePartition {
             schema: schema.to_vec(),
             nrows: 0,
             ncols: schema.len(),
+            pre_execution_queries: vec![],
         }
     }
 
@@ -700,7 +793,11 @@ impl MsSQLSourcePartition {
         if self.pool.is_none() {
             self.pool = Some(connection_pool(&self.rt, &self.conn_url, 1)?);
         }
-        Connection::get(self.rt.clone(), self.pool.as_ref().unwrap())?
+        Connection::get(
+            self.rt.clone(),
+            self.pool.as_ref().unwrap(),
+            &self.pre_execution_queries,
+        )?
     }
 }
 
@@ -890,9 +987,8 @@ fn column_value_to_cell(value: ColumnValues) -> TdsCell {
 /// Reassembles a `DecimalParts` value into a `rust_decimal::Decimal` using its
 /// public `magnitude()` accessor (already scaled by `10^scale`, unsigned).
 ///
-/// `rust_decimal::Decimal` caps out around a 96-bit mantissa (scale 0-28);
-/// this mirrors a limitation ConnectorX's existing Tiberius path already
-/// has today (see `utils::decimal_to_i128`), not a new one introduced here.
+/// `rust_decimal::Decimal` caps out at a 96-bit mantissa and scale 28; see
+/// [`scaled_to_decimal`] for how wider columns such as `decimal(38,20)` fit.
 #[throws(MsSQLSourceError)]
 fn decimal_parts_to_decimal(parts: &DecimalParts) -> Decimal {
     let magnitude = parts.magnitude();
@@ -903,7 +999,28 @@ fn decimal_parts_to_decimal(parts: &DecimalParts) -> Decimal {
     } else {
         -mantissa
     };
-    Decimal::try_from_i128_with_scale(mantissa, parts.scale as u32)
+    scaled_to_decimal(mantissa, parts.scale as u32)?
+}
+
+/// Builds `mantissa * 10^-scale` as a `Decimal`, dropping trailing zeros first when the value
+/// does not fit as given.
+///
+/// SQL Server sends a value in its column's scale, so `2800003753376.2` in a `decimal(38,20)`
+/// column arrives as a 33-digit mantissa with scale 20, past `Decimal`'s 96-bit mantissa even
+/// though the value has only 14 significant digits (#425). Dropping trailing zeros is lossless.
+/// A value that still does not fit has more than 28 significant digits, or a scale above 28
+/// with nonzero digits there, and stays an error rather than being rounded.
+#[throws(MsSQLSourceError)]
+fn scaled_to_decimal(mut mantissa: i128, mut scale: u32) -> Decimal {
+    const MAX_MANTISSA: u128 = (1 << 96) - 1;
+    while (scale > Decimal::MAX_SCALE || mantissa.unsigned_abs() > MAX_MANTISSA)
+        && scale > 0
+        && mantissa % 10 == 0
+    {
+        mantissa /= 10;
+        scale -= 1;
+    }
+    Decimal::try_from_i128_with_scale(mantissa, scale)
         .map_err(|e| anyhow!("MsSQL decimal/numeric value out of range: {}", e))?
 }
 
@@ -995,13 +1112,22 @@ fn sql_datetime_to_naive_datetime(dt: &SqlDateTime) -> NaiveDateTime {
 
 #[throws(MsSQLSourceError)]
 fn sql_datetimeoffset_to_datetime_utc(dto: &SqlDateTimeOffset) -> DateTime<Utc> {
-    // Confirmed against a live container (not the wire-format assumption
-    // originally documented here): the datetime2 component of a
-    // DATETIMEOFFSET value is transmitted as the original *local* wall-clock
-    // time, with `offset` (minutes, e.g. 60 for +01:00) recording how far
-    // ahead of UTC it is. UTC = local - offset.
-    let naive_local = sql_datetime2_to_naive_datetime(&dto.datetime2)?;
-    let naive_utc = naive_local - chrono::Duration::minutes(dto.offset as i64);
+    // The TDS wire DATETIMEOFFSET value stores the datetime2 component as a UTC
+    // instant and a separate offset in minutes from UTC (MS-TDS 2.2.5.5.1.8;
+    // Microsoft.Data.SqlClient reads it as UTC, local = UTC + offset). ConnectorX
+    // returns UTC, so keep the datetime2 component as-is instead of subtracting
+    // the offset a second time. Validate the offset and keep the checked date
+    // range conversion so malformed input returns an error rather than panicking.
+    if !(-super::typesystem::DATETIMEOFFSET_MAX_OFFSET_MINUTES
+        ..=super::typesystem::DATETIMEOFFSET_MAX_OFFSET_MINUTES)
+        .contains(&dto.offset)
+    {
+        throw!(anyhow!(
+            "MsSQL datetimeoffset offset out of range: {} minutes",
+            dto.offset
+        ));
+    }
+    let naive_utc = sql_datetime2_to_naive_datetime(&dto.datetime2)?;
     DateTime::<Utc>::from_naive_utc_and_offset(naive_utc, Utc)
 }
 
@@ -1310,5 +1436,101 @@ impl<'r> Produce<'r, Option<&'r [u8]>> for MsSQLSourceParser {
                 other
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod datetimeoffset_tests {
+    use super::*;
+    use mssql_tds::datatypes::column_values::{SqlDateTime2, SqlDateTimeOffset, SqlTime};
+
+    fn expected_utc(
+        year: i32,
+        month: u32,
+        day: u32,
+        hour: u32,
+        minute: u32,
+        second: u32,
+        nanos: u32,
+    ) -> DateTime<Utc> {
+        DateTime::<Utc>::from_naive_utc_and_offset(
+            NaiveDate::from_ymd_opt(year, month, day)
+                .unwrap()
+                .and_hms_nano_opt(hour, minute, second, nanos)
+                .unwrap(),
+            Utc,
+        )
+    }
+
+    fn days_since_year_one(year: i32, month: u32, day: u32) -> u32 {
+        NaiveDate::from_ymd_opt(year, month, day)
+            .unwrap()
+            .signed_duration_since(NaiveDate::from_ymd_opt(1, 1, 1).unwrap())
+            .num_days() as u32
+    }
+
+    fn tds_dto(days: u32, ticks_100ns: u64, offset: i16) -> SqlDateTimeOffset {
+        SqlDateTimeOffset {
+            datetime2: SqlDateTime2 {
+                days,
+                time: SqlTime {
+                    time_nanoseconds: ticks_100ns,
+                    scale: 7,
+                },
+            },
+            offset,
+        }
+    }
+
+    fn ticks_scale7(hour: u64, minute: u64, second: u64, fraction_100ns: u64) -> u64 {
+        (hour * 3600 + minute * 60 + second) * 10_000_000 + fraction_100ns
+    }
+
+    #[test]
+    fn datetimeoffset_preserves_wire_utc_instant_for_nonzero_offsets() {
+        let day = days_since_year_one(2026, 10, 16);
+        let cases = [
+            (
+                tds_dto(day, ticks_scale7(9, 34, 56, 1_234_567), 180), // local 12:34:56 +03:00
+                expected_utc(2026, 10, 16, 9, 34, 56, 123_456_700),
+            ),
+            (
+                tds_dto(day, ticks_scale7(16, 34, 56, 1_234_567), -240), // local 12:34:56 -04:00
+                expected_utc(2026, 10, 16, 16, 34, 56, 123_456_700),
+            ),
+            (
+                tds_dto(day, ticks_scale7(7, 4, 56, 1_234_567), 330), // local 12:34:56 +05:30
+                expected_utc(2026, 10, 16, 7, 4, 56, 123_456_700),
+            ),
+            (
+                tds_dto(day, ticks_scale7(9, 34, 56, 1_234_567), 0), // zero offset + 7 fractional digits
+                expected_utc(2026, 10, 16, 9, 34, 56, 123_456_700),
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                sql_datetimeoffset_to_datetime_utc(&input).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn datetimeoffset_keeps_earliest_year_boundary_in_year_one() {
+        for offset in [-14 * 60, 14 * 60] {
+            let input = tds_dto(0, 0, offset);
+            assert_eq!(
+                sql_datetimeoffset_to_datetime_utc(&input).unwrap(),
+                expected_utc(1, 1, 1, 0, 0, 0, 0)
+            );
+        }
+    }
+
+    #[test]
+    fn datetimeoffset_rejects_out_of_range_inputs() {
+        for offset in [-841, 841] {
+            assert!(sql_datetimeoffset_to_datetime_utc(&tds_dto(0, 0, offset)).is_err());
+        }
+        assert!(sql_datetimeoffset_to_datetime_utc(&tds_dto(u32::MAX, 0, 0)).is_err());
     }
 }
