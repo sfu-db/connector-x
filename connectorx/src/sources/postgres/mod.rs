@@ -229,7 +229,8 @@ where
     let dialect = PostgreSqlDialect {};
 
     let row = conn.query_one(count_query(query, &dialect)?.as_str(), &[])?;
-    let col_type = PostgresTypeSystem::from(row.columns()[0].type_());
+    let col = &row.columns()[0];
+    let col_type = PostgresTypeSystem::for_column(col.name(), col.type_())?;
     match col_type {
         PostgresTypeSystem::Int2(_) => convert_row::<i16>(&row) as usize,
         PostgresTypeSystem::Int4(_) => convert_row::<i32>(&row) as usize,
@@ -474,8 +475,12 @@ where
             .map(|col| (col.name().to_string(), col.type_().clone()))
             .unzip();
 
+        self.schema = names
+            .iter()
+            .zip(&pg_types)
+            .map(|(name, ty)| PostgresTypeSystem::for_column(name, ty))
+            .collect::<Result<_, _>>()?;
         self.names = names;
-        self.schema = pg_types.iter().map(PostgresTypeSystem::from).collect();
         self.pg_schema = self
             .schema
             .iter()

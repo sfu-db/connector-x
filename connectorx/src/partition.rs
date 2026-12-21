@@ -602,7 +602,7 @@ fn pg_query_range(client: &mut postgres::Client, query: &str, col: &str) -> (i64
     let range_query = get_partition_range_query(query, col, &PostgreSqlDialect {})?;
     let row = client.query_one(range_query.as_str(), &[])?;
 
-    let col_type = PostgresTypeSystem::from(row.columns()[0].type_());
+    let col_type = PostgresTypeSystem::for_column(col, row.columns()[0].type_())?;
     let (min_v, max_v) = match col_type {
         PostgresTypeSystem::Int2(_) => {
             let min_v: Option<i16> = row.get(0);
