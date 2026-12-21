@@ -1300,3 +1300,23 @@ def test_postgres_vector_types(postgres_url: str) -> None:
         },
     )
     assert_frame_equal(df[['binary_vector', 'sparse_vector']], expected[['binary_vector', 'sparse_vector']], check_names=True)
+
+
+def test_postgres_password_from_pgpass(postgres_url: str, tmp_path, monkeypatch) -> None:
+    # A URL without a password falls back to the libpq password file (#567).
+    import os
+    from urllib.parse import urlsplit, urlunsplit
+
+    parts = urlsplit(postgres_url)
+    netloc = f"{parts.username}@{parts.hostname}" + (f":{parts.port}" if parts.port else "")
+    url_without_password = urlunsplit(parts._replace(netloc=netloc))
+
+    pgpass = tmp_path / "pgpass"
+    pgpass.write_text(
+        f"{parts.hostname}:{parts.port or 5432}:*:{parts.username}:{parts.password}\n"
+    )
+    os.chmod(pgpass, 0o600)
+    monkeypatch.setenv("PGPASSFILE", str(pgpass))
+
+    df = read_sql(url_without_password, "SELECT 1 AS x")
+    assert df["x"].tolist() == [1]
