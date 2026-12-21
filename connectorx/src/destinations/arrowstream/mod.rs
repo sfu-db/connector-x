@@ -305,7 +305,7 @@ impl<'a> DestinationPartition<'a> for ArrowPartitionWriter {
 
 impl<'a, T> Consume<T> for ArrowPartitionWriter
 where
-    T: TypeAssoc<<Self as DestinationPartition<'a>>::TypeSystem> + ArrowAssoc + 'static,
+    T: TypeAssoc<<Self as DestinationPartition<'a>>::TypeSystem> + ArrowAssoc,
 {
     type Error = ArrowDestinationError;
 
