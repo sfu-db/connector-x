@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["install","set_num_threads"]};
