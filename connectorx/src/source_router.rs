@@ -48,7 +48,8 @@ impl TryFrom<&str> for SourceConn {
     type Error = ConnectorXError;
 
     fn try_from(conn: &str) -> Result<SourceConn> {
-        let old_url = Url::parse(conn).map_err(|e| anyhow!("parse error: {}", e))?;
+        let conn = protect_sqlite_dot_segments(conn);
+        let old_url = Url::parse(&conn).map_err(|e| anyhow!("parse error: {}", e))?;
 
         // parse connectorx protocol
         let proto = match old_url.query_pairs().find(|p| p.0 == CONNECTORX_PROTOCOL) {
@@ -103,10 +104,82 @@ pub fn parse_source(conn: &str, protocol: Option<&str>) -> SourceConn {
     source_conn
 }
 
+/// A SQLite URL holds a file path, but parsing it as a URL removes `.` and `..` path segments
+/// together with the segment before them: `sqlite://../../app/db.sqlite` became
+/// `sqlite://../app/db.sqlite` (#671). Encoding the `/` after such a segment as `%2F` leaves no dot
+/// segment for the parser to remove. The SQLite source percent-decodes the path before opening
+/// it, so the file name is unchanged.
+fn protect_sqlite_dot_segments(conn: &str) -> std::borrow::Cow<'_, str> {
+    const PREFIX: &str = "sqlite://";
+    if !conn.starts_with(PREFIX) {
+        return conn.into();
+    }
+    let rest = &conn[PREFIX.len()..];
+    // The query string and fragment are not part of the path.
+    let end = rest.find(['?', '#']).unwrap_or(rest.len());
+    let (path, tail) = rest.split_at(end);
+    let mut out = String::with_capacity(conn.len() + 8);
+    out.push_str(PREFIX);
+    let mut segments = path.split('/').peekable();
+    while let Some(segment) = segments.next() {
+        out.push_str(segment);
+        if segments.peek().is_some() {
+            out.push_str(if segment == "." || segment == ".." {
+                "%2F"
+            } else {
+                "/"
+            });
+        }
+    }
+    out.push_str(tail);
+    out.into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::SourceConn;
     use std::convert::TryFrom;
+
+    /// The path the SQLite source opens: everything after `sqlite://`, percent-decoded.
+    fn sqlite_path(conn: &str) -> String {
+        let source_conn = SourceConn::try_from(conn).unwrap();
+        urlencoding::decode(&source_conn.conn.as_str()[9..])
+            .unwrap()
+            .into_owned()
+    }
+
+    /// Relative paths keep every `..` (#671), and other paths are unchanged.
+    #[test]
+    fn sqlite_paths_keep_dot_segments() {
+        for path in [
+            "../../app/db.sqlite",
+            "../app/db.sqlite",
+            "./db.sqlite",
+            "./../a/./b/../db.sqlite",
+            "db.sqlite",
+            "dir/db.sqlite",
+            "/abs/dir/db.sqlite",
+            "/abs/../dir/db.sqlite",
+        ] {
+            assert_eq!(sqlite_path(&format!("sqlite://{path}")), path);
+        }
+        // A percent-encoded path, as the Python `ConnectionUrl` helper writes it, still decodes.
+        assert_eq!(
+            sqlite_path("sqlite://C%3A%5Cdata%5Cdb.sqlite"),
+            "C:\\data\\db.sqlite"
+        );
+    }
+
+    /// The protocol parameter is still found and removed after the path is protected.
+    #[test]
+    fn sqlite_relative_path_with_protocol() {
+        let source_conn = SourceConn::try_from("sqlite://../../db.sqlite?cxprotocol=text").unwrap();
+        assert_eq!(source_conn.proto, "text");
+        assert_eq!(
+            sqlite_path("sqlite://../../db.sqlite?cxprotocol=text"),
+            "../../db.sqlite"
+        );
+    }
 
     /// Removing the connectorx protocol must not re-encode the remaining parameters:
     /// sources that percent-decode the query would otherwise receive a literal `+`
