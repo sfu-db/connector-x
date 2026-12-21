@@ -408,3 +408,36 @@ def test_oracle_raw(oracle_url: str) -> None:
         data={"TEST_RAW": pd.Series([b"\x39\xaf"], dtype="object")}
     )
     assert_frame_equal(df, expected, check_names=True)
+
+
+def test_oracle_dates_outside_nanosecond_range(oracle_url: str) -> None:
+    """Dates outside 1677-2262 (#886).
+
+    DATE and TIMESTAMP(0-6) are read at microsecond precision, which reaches years 1-9999.
+    TIMESTAMP(7-9) keeps nanoseconds, which only reach 1677-09-21 to 2262-04-11: outside that
+    range it's an error (it used to panic), and casting to TIMESTAMP(6) reads it.
+    """
+    import datetime
+
+    import polars as pl
+
+    query = (
+        "SELECT DATE '1000-01-01' AS d, CAST(TIMESTAMP '9999-12-31 23:59:59' AS TIMESTAMP(6)) AS ts"
+        " FROM dual"
+    )
+    expected = [datetime.datetime(1000, 1, 1), datetime.datetime(9999, 12, 31, 23, 59, 59)]
+    table = read_sql(oracle_url, query, return_type="arrow")
+    assert [table.column(c)[0].as_py() for c in ("D", "TS")] == expected
+    df = read_sql(oracle_url, query, return_type="polars")
+    assert df.row(0) == tuple(expected)
+    df = read_sql(oracle_url, query)
+    assert [df[c][0].to_pydatetime() for c in ("D", "TS")] == expected
+
+    ts9 = "SELECT CAST(TIMESTAMP '2999-12-31 23:59:59' AS TIMESTAMP(9)) AS ts FROM dual"
+    for return_type in ("arrow", "polars", "pandas"):
+        with pytest.raises(RuntimeError, match="1677-09-21 to 2262-04-11"):
+            read_sql(oracle_url, ts9, return_type=return_type)
+    cast = f"SELECT CAST(ts AS TIMESTAMP(6)) AS ts FROM ({ts9})"
+    df = read_sql(oracle_url, cast, return_type="polars")
+    assert df.schema["TS"] == pl.Datetime("us")
+    assert df["TS"][0] == datetime.datetime(2999, 12, 31, 23, 59, 59)

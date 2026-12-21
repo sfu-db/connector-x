@@ -34,8 +34,6 @@ use std::{
     },
 };
 
-const DATETIME_OUT_OF_RANGE: &str = "out of range DateTime";
-
 type Builder = Box<dyn Any + Send>;
 type Builders = Vec<Builder>;
 

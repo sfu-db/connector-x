@@ -1,7 +1,6 @@
 use super::{
     errors::{ArrowDestinationError, Result},
     typesystem::{DateTimeWrapperMicro, NaiveDateTimeWrapperMicro, NaiveTimeWrapperMicro},
-    DATETIME_OUT_OF_RANGE,
 };
 use crate::{
     constants::{DEFAULT_ARROW_DECIMAL, DEFAULT_ARROW_DECIMAL_SCALE, SECONDS_IN_DAY},
@@ -192,8 +191,22 @@ impl ArrowAssoc for Option<String> {
     }
 }
 
-fn utc_nanos(value: DateTime<Utc>, message: &str) -> i64 {
-    value.timestamp_nanos_opt().expect(message)
+/// Nanoseconds since the epoch, as `Timestamp(Nanosecond)` stores them. An `i64` of nanoseconds
+/// only reaches 1677-09-21 to 2262-04-11; a value outside that range used to panic and is now an
+/// error (#886). Microsecond columns, which most date and time types use, reach far wider.
+fn nanos_or_error(nanos: Option<i64>, value: impl std::fmt::Display) -> Result<i64> {
+    nanos.ok_or_else(|| {
+        anyhow::anyhow!(
+            "timestamp {value} is outside the range of a nanosecond timestamp \
+             (1677-09-21 to 2262-04-11); read it with microsecond precision instead, \
+             e.g. CAST(col AS TIMESTAMP(6)) on Oracle"
+        )
+        .into()
+    })
+}
+
+fn utc_nanos(value: DateTime<Utc>) -> Result<i64> {
+    nanos_or_error(value.timestamp_nanos_opt(), value)
 }
 
 impl ArrowAssoc for DateTime<Utc> {
@@ -205,7 +218,7 @@ impl ArrowAssoc for DateTime<Utc> {
 
     #[throws(ArrowDestinationError)]
     fn append(builder: &mut Self::Builder, value: DateTime<Utc>) {
-        builder.append_value(utc_nanos(value, DATETIME_OUT_OF_RANGE))
+        builder.append_value(utc_nanos(value)?)
     }
 
     fn field(header: &str) -> Field {
@@ -226,7 +239,7 @@ impl ArrowAssoc for Option<DateTime<Utc>> {
 
     #[throws(ArrowDestinationError)]
     fn append(builder: &mut Self::Builder, value: Option<DateTime<Utc>>) {
-        builder.append_option(value.map(|t| utc_nanos(t, DATETIME_OUT_OF_RANGE)))
+        builder.append_option(value.map(utc_nanos).transpose()?)
     }
 
     fn field(header: &str) -> Field {
@@ -287,10 +300,8 @@ fn naive_date_to_arrow(nd: NaiveDate) -> i32 {
     }
 }
 
-fn naive_datetime_to_arrow(nd: NaiveDateTime) -> i64 {
-    nd.and_utc()
-        .timestamp_nanos_opt()
-        .unwrap_or_else(|| panic!("out of range DateTime"))
+fn naive_datetime_to_arrow(nd: NaiveDateTime) -> Result<i64> {
+    nanos_or_error(nd.and_utc().timestamp_nanos_opt(), nd)
 }
 
 impl ArrowAssoc for Option<NaiveDate> {
@@ -335,7 +346,7 @@ impl ArrowAssoc for Option<NaiveDateTime> {
     }
 
     fn append(builder: &mut Self::Builder, value: Option<NaiveDateTime>) -> Result<()> {
-        builder.append_option(value.map(naive_datetime_to_arrow));
+        builder.append_option(value.map(naive_datetime_to_arrow).transpose()?);
         Ok(())
     }
 
@@ -356,7 +367,7 @@ impl ArrowAssoc for NaiveDateTime {
     }
 
     fn append(builder: &mut Self::Builder, value: NaiveDateTime) -> Result<()> {
-        builder.append_value(naive_datetime_to_arrow(value));
+        builder.append_value(naive_datetime_to_arrow(value)?);
         Ok(())
     }
 
