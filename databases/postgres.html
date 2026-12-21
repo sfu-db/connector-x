@@ -427,6 +427,7 @@
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#protocols">Protocols</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#postgres-connection">Postgres Connection</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#partitioning">Partitioning</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#postgres-pandas-type-mapping">Postgres-Pandas Type Mapping</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#performance-db-m6g-4xlarge-rds">Performance (db.m6g.4xlarge RDS)</a></li>
 </ul>
@@ -468,6 +469,19 @@
 <div class="highlight-py notranslate"><div class="highlight"><pre><span></span><span class="n">cx</span><span class="o">.</span><span class="n">read_sql</span><span class="p">(</span><span class="s1">'postgresql://username@server:port/database'</span><span class="p">,</span> <span class="n">query</span><span class="p">)</span>  <span class="c1"># password from ~/.pgpass</span>
 </pre></div>
 </div>
+</section>
+<section id="partitioning">
+<h2>Partitioning<a class="headerlink" href="#partitioning" title="Link to this heading">#</a></h2>
+<ul>
+<li><p><strong>Without a partition column:</strong> <code class="docutils literal notranslate"><span class="pre">partition_on=&quot;ctid&quot;</span></code> splits a query that reads one table by ranges of the table’s pages, so each connection reads its own share of the heap. No numeric column, no index and no MIN/MAX query is needed. It needs PostgreSQL 14 or later and a query of the form <code class="docutils literal notranslate"><span class="pre">SELECT</span> <span class="pre">...</span> <span class="pre">FROM</span> <span class="pre">table</span> <span class="pre">[WHERE</span> <span class="pre">...]</span></code>: no joins, subqueries in <code class="docutils literal notranslate"><span class="pre">FROM</span></code>, <code class="docutils literal notranslate"><span class="pre">DISTINCT</span></code>, <code class="docutils literal notranslate"><span class="pre">GROUP</span> <span class="pre">BY</span></code>, aggregates, window functions, <code class="docutils literal notranslate"><span class="pre">LIMIT</span></code> or <code class="docutils literal notranslate"><span class="pre">OFFSET</span></code>. It works on tables and materialized views; for a partitioned table, read its partitions.</p>
+<div class="highlight-py notranslate"><div class="highlight"><pre><span></span><span class="n">cx</span><span class="o">.</span><span class="n">read_sql</span><span class="p">(</span><span class="n">postgres_url</span><span class="p">,</span> <span class="s2">"SELECT * FROM lineitem"</span><span class="p">,</span> <span class="n">partition_on</span><span class="o">=</span><span class="s2">"ctid"</span><span class="p">,</span> <span class="n">partition_num</span><span class="o">=</span><span class="mi">8</span><span class="p">)</span>
+</pre></div>
+</div>
+</li>
+<li><p><strong>Balanced ranges:</strong> when the query reads one table and <code class="docutils literal notranslate"><span class="pre">partition_on</span></code> is one of its columns, the ranges are placed using the column’s statistics in <code class="docutils literal notranslate"><span class="pre">pg_stats</span></code> (its histogram and most common values), so the partitions hold about the same number of rows even when the values are skewed or have gaps. Without statistics (run <code class="docutils literal notranslate"><span class="pre">ANALYZE</span></code>), or when they don’t cover the column’s current range, the range is split into equal widths.</p></li>
+<li><p><strong>No range query when the statistics suffice:</strong> without <code class="docutils literal notranslate"><span class="pre">partition_range</span></code>, ConnectorX normally runs <code class="docutils literal notranslate"><span class="pre">MIN</span></code>/<code class="docutils literal notranslate"><span class="pre">MAX</span></code> of the partition column over the whole query first, which for a join executes it once more. When the partition column is a column of one of the query’s tables (joins included) and the query has no <code class="docutils literal notranslate"><span class="pre">WHERE</span></code>, <code class="docutils literal notranslate"><span class="pre">HAVING</span></code> or <code class="docutils literal notranslate"><span class="pre">LIMIT</span></code>, the range is estimated from <code class="docutils literal notranslate"><span class="pre">pg_stats</span></code> instead, at no cost. With a <code class="docutils literal notranslate"><span class="pre">WHERE</span></code> clause the range is looked up, since the filter may narrow it. Either way, the first and last partitions are open-ended (<code class="docutils literal notranslate"><span class="pre">col</span> <span class="pre">&lt;</span> <span class="pre">b1</span></code>, <code class="docutils literal notranslate"><span class="pre">col</span> <span class="pre">&gt;=</span> <span class="pre">bn</span></code>), so rows outside the range seen or estimated are still read. Rows where the partition column is NULL are not read, as before. A <code class="docutils literal notranslate"><span class="pre">partition_range</span></code> you give is applied as given.</p></li>
+<li><p><strong>One consistent snapshot:</strong> with more than one partition, every partition, and the queries for the schema and the row count, read from the same exported snapshot (<code class="docutils literal notranslate"><span class="pre">pg_export_snapshot()</span></code>). The combined result is the table as of one moment, even while it is being written to. On servers that can’t export a snapshot, such as Redshift, the partitions run in separate transactions as before.</p></li>
+</ul>
 </section>
 <section id="postgres-pandas-type-mapping">
 <h2>Postgres-Pandas Type Mapping<a class="headerlink" href="#postgres-pandas-type-mapping" title="Link to this heading">#</a></h2>
@@ -718,6 +732,7 @@ that distinction. <code class="docutils literal notranslate"><span class="pre">T
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#protocols">Protocols</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#postgres-connection">Postgres Connection</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#partitioning">Partitioning</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#postgres-pandas-type-mapping">Postgres-Pandas Type Mapping</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#performance-db-m6g-4xlarge-rds">Performance (db.m6g.4xlarge RDS)</a></li>
 </ul>

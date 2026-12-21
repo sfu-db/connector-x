@@ -119,4 +119,30 @@
 <a href=#119 id=119 data-nosnippet>119</a>        { DecimalArray    =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;Decimal&gt;&gt;      }
 <a href=#120 id=120 data-nosnippet>120</a>    }
 <a href=#121 id=121 data-nosnippet>121</a>}
+<a href=#122 id=122 data-nosnippet>122</a>
+<a href=#123 id=123 data-nosnippet>123</a><span class="doccomment">/// Text can also be written borrowed, so a source that hands out `&amp;str` (Postgres' binary
+<a href=#124 id=124 data-nosnippet>124</a>/// protocol does) doesn't allocate a `String` per value only to copy it into the builder (#1247).
+<a href=#125 id=125 data-nosnippet>125</a></span><span class="kw">impl </span><span class="kw">crate</span>::typesystem::TypeAssoc&lt;ArrowTypeSystem&gt; <span class="kw">for </span><span class="kw-2">&amp;</span>str {
+<a href=#126 id=126 data-nosnippet>126</a>    <span class="kw">fn </span>check(ts: ArrowTypeSystem) -&gt; <span class="kw">crate</span>::errors::Result&lt;()&gt; {
+<a href=#127 id=127 data-nosnippet>127</a>        <span class="kw">match </span>ts {
+<a href=#128 id=128 data-nosnippet>128</a>            ArrowTypeSystem::LargeUtf8(<span class="bool-val">false</span>) =&gt; <span class="prelude-val">Ok</span>(()),
+<a href=#129 id=129 data-nosnippet>129</a>            <span class="kw">_ </span>=&gt; <span class="macro">fehler::throw!</span>(<span class="kw">crate</span>::errors::ConnectorXError::TypeCheckFailed(
+<a href=#130 id=130 data-nosnippet>130</a>                <span class="macro">format!</span>(<span class="string">"{:?}"</span>, ts),
+<a href=#131 id=131 data-nosnippet>131</a>                std::any::type_name::&lt;<span class="kw-2">&amp;</span>str&gt;()
+<a href=#132 id=132 data-nosnippet>132</a>            )),
+<a href=#133 id=133 data-nosnippet>133</a>        }
+<a href=#134 id=134 data-nosnippet>134</a>    }
+<a href=#135 id=135 data-nosnippet>135</a>}
+<a href=#136 id=136 data-nosnippet>136</a>
+<a href=#137 id=137 data-nosnippet>137</a><span class="kw">impl </span><span class="kw">crate</span>::typesystem::TypeAssoc&lt;ArrowTypeSystem&gt; <span class="kw">for </span><span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt; {
+<a href=#138 id=138 data-nosnippet>138</a>    <span class="kw">fn </span>check(ts: ArrowTypeSystem) -&gt; <span class="kw">crate</span>::errors::Result&lt;()&gt; {
+<a href=#139 id=139 data-nosnippet>139</a>        <span class="kw">match </span>ts {
+<a href=#140 id=140 data-nosnippet>140</a>            ArrowTypeSystem::LargeUtf8(<span class="bool-val">true</span>) =&gt; <span class="prelude-val">Ok</span>(()),
+<a href=#141 id=141 data-nosnippet>141</a>            <span class="kw">_ </span>=&gt; <span class="macro">fehler::throw!</span>(<span class="kw">crate</span>::errors::ConnectorXError::TypeCheckFailed(
+<a href=#142 id=142 data-nosnippet>142</a>                <span class="macro">format!</span>(<span class="string">"{:?}"</span>, ts),
+<a href=#143 id=143 data-nosnippet>143</a>                std::any::type_name::&lt;<span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;&gt;()
+<a href=#144 id=144 data-nosnippet>144</a>            )),
+<a href=#145 id=145 data-nosnippet>145</a>        }
+<a href=#146 id=146 data-nosnippet>146</a>    }
+<a href=#147 id=147 data-nosnippet>147</a>}
 </code></pre></div></section></main></body></html>
