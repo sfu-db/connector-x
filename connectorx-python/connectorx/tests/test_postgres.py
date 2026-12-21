@@ -1390,3 +1390,16 @@ def test_postgres_partitions_share_one_snapshot(postgres_url: str, return_type: 
     df = read_sql(postgres_url, query, return_type=return_type)
     iso = df["iso"] if return_type == "pandas" else df.column("iso").to_pylist()
     assert set(iso) == {"read committed"}
+
+
+def test_postgres_partitioned_pandas_counts_each_partition(postgres_url: str) -> None:
+    # Partitioned pandas reads size their arrays from per-partition counts (#1238).
+    query = (
+        "SELECT a.id, b.label FROM test_partition_skew a "
+        "JOIN test_partition_skew b ON a.label = b.label"
+    )
+    sort = lambda df: df.sort_values(["id", "label"]).reset_index(drop=True)
+    expected = read_sql(postgres_url, query)
+    got = read_sql(postgres_url, query, partition_on="id", partition_num=4)
+    assert len(got) == 1100
+    assert_frame_equal(sort(got), sort(expected))

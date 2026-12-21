@@ -18,6 +18,7 @@
 use std::convert::TryFrom;
 #[cfg(feature = "src_clickhouse")]
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::errors::{ConnectorXOutError, OutResult};
 use crate::source_router::{SourceConn, SourceType};
@@ -33,7 +34,7 @@ use crate::sources::mysql::{build_opts, MySQLTypeSystem};
 use crate::sources::oracle::{OracleDialect, OracleSource};
 #[cfg(feature = "src_postgres")]
 use crate::sources::postgres::{
-    plan::{ColumnStats, PlainTableScan},
+    plan::{ColumnOrigin, ColumnStats, PlainTableScan},
     rewrite_tls_args, PostgresTypeSystem,
 };
 #[cfg(feature = "src_trino")]
@@ -50,7 +51,7 @@ use crate::sources::trino::TrinoDialect;
 use crate::sql::get_partition_range_query;
 #[cfg(feature = "src_sqlite")]
 use crate::sql::get_partition_range_query_sep;
-use crate::sql::{single_col_partition_query, CXQuery};
+use crate::sql::{single_col_partition_query_bounds, CXQuery};
 use anyhow::anyhow;
 use fehler::{throw, throws};
 #[cfg(feature = "src_bigquery")]
@@ -163,12 +164,14 @@ pub fn partition(part: &PartitionQuery, source_conn: &SourceConn) -> OutResult<V
         SourceType::Postgres => pg_range_and_bounds(&source_conn.conn, part)?,
         _ => {
             let (min, max) = match (part.min, part.max) {
-                (None, None) => get_col_range_with_pre_queries(
-                    source_conn,
-                    &part.query,
-                    &part.column,
-                    part.pre_execution_queries.as_deref(),
-                )?,
+                (None, None) => timed_range_query(|| {
+                    get_col_range_with_pre_queries(
+                        source_conn,
+                        &part.query,
+                        &part.column,
+                        part.pre_execution_queries.as_deref(),
+                    )
+                })?,
                 (Some(min), Some(max)) => (min, max),
                 _ => throw!(anyhow!(
                     "partition_query range can not be partially specified",
@@ -182,10 +185,39 @@ pub fn partition(part: &PartitionQuery, source_conn: &SourceConn) -> OutResult<V
         Some(bounds) => bounds,
         None => equal_width_bounds(min, max, part.num)?,
     };
+    // When ConnectorX found the range itself (or estimated it, #1237), the first and last
+    // partitions are open-ended: the result is the same for values inside the range, and values
+    // outside it, from rows written since or missed by an estimate, are still read. NULLs stay
+    // excluded, as before. A range the caller gave is applied as given.
+    let open = part.min.is_none() && part.num > 1;
+    let last = bounds.len() - 2;
     bounds
         .windows(2)
-        .map(|w| get_part_query(source_conn, &part.query, &part.column, w[0], w[1]))
+        .enumerate()
+        .map(|(i, w)| {
+            let lower = (!(open && i == 0)).then_some(w[0]);
+            let upper = (!(open && i == last)).then_some(w[1]);
+            get_part_query_bounds(source_conn, &part.query, &part.column, lower, upper)
+        })
         .collect()
+}
+
+/// Run a partition range query, saying how long it took. It runs the whole query once more
+/// before any data is read, which for a join or an aggregation can take as long as the read
+/// itself (#1237).
+fn timed_range_query<T>(run: impl FnOnce() -> OutResult<T>) -> OutResult<T> {
+    let start = Instant::now();
+    let result = run();
+    let elapsed = start.elapsed();
+    if elapsed >= Duration::from_secs(1) {
+        log::info!(
+            "the partition range query (MIN/MAX of the partition column over the whole query) \
+             took {elapsed:.1?}; pass partition_range=(min, max) to skip it"
+        );
+    } else {
+        log::debug!("the partition range query took {elapsed:.1?}");
+    }
+    result
 }
 
 /// Check that `[min, max]` is a valid partition range.
@@ -328,38 +360,50 @@ pub fn get_part_query(
     lower: i64,
     upper: i64,
 ) -> CXQuery<String> {
+    get_part_query_bounds(source_conn, query, col, Some(lower), Some(upper))?
+}
+
+/// Like [`get_part_query`], with either side of the range left open when its bound is `None`.
+#[throws(ConnectorXOutError)]
+pub fn get_part_query_bounds(
+    source_conn: &SourceConn,
+    query: &str,
+    col: &str,
+    lower: Option<i64>,
+    upper: Option<i64>,
+) -> CXQuery<String> {
     let query = match source_conn.ty {
         #[cfg(feature = "src_postgres")]
         SourceType::Postgres => {
-            single_col_partition_query(query, col, lower, upper, &PostgreSqlDialect {})?
+            single_col_partition_query_bounds(query, col, lower, upper, &PostgreSqlDialect {})?
         }
         #[cfg(feature = "src_sqlite")]
         SourceType::SQLite => {
-            single_col_partition_query(query, col, lower, upper, &SQLiteDialect {})?
+            single_col_partition_query_bounds(query, col, lower, upper, &SQLiteDialect {})?
         }
         #[cfg(feature = "src_mysql")]
         SourceType::MySQL => {
-            single_col_partition_query(query, col, lower, upper, &MySqlDialect {})?
+            single_col_partition_query_bounds(query, col, lower, upper, &MySqlDialect {})?
         }
         #[cfg(feature = "src_mssql_common")]
         SourceType::MsSQL => {
-            single_col_partition_query(query, col, lower, upper, &MsSqlDialect {})?
+            single_col_partition_query_bounds(query, col, lower, upper, &MsSqlDialect {})?
         }
         #[cfg(feature = "src_oracle")]
         SourceType::Oracle => {
-            single_col_partition_query(query, col, lower, upper, &OracleDialect {})?
+            single_col_partition_query_bounds(query, col, lower, upper, &OracleDialect {})?
         }
         #[cfg(feature = "src_bigquery")]
         SourceType::BigQuery => {
-            single_col_partition_query(query, col, lower, upper, &BigQueryDialect {})?
+            single_col_partition_query_bounds(query, col, lower, upper, &BigQueryDialect {})?
         }
         #[cfg(feature = "src_trino")]
         SourceType::Trino => {
-            single_col_partition_query(query, col, lower, upper, &TrinoDialect {})?
+            single_col_partition_query_bounds(query, col, lower, upper, &TrinoDialect {})?
         }
         #[cfg(feature = "src_clickhouse")]
         SourceType::ClickHouse => {
-            single_col_partition_query(query, col, lower, upper, &ClickHouseDialect {})?
+            single_col_partition_query_bounds(query, col, lower, upper, &ClickHouseDialect {})?
         }
         _ => throw!(ConnectorXOutError::SourceNotSupport(format!(
             "{:?}",
@@ -397,8 +441,10 @@ fn pg_get_partition_range(
 }
 
 /// The partition range of `part`, and, when the column's statistics describe it, bounds that
-/// give each partition about the same number of rows. One connection serves both lookups, and
-/// none is opened when the range is given and the query has no statistics to consult.
+/// give each partition about the same number of rows (#1239). When the query doesn't filter
+/// the column's table, the range itself is estimated from the statistics, so no MIN/MAX query
+/// re-runs the whole query (#1237). One connection serves all lookups, and none is opened when
+/// the range is given and there are no statistics to consult.
 #[cfg(feature = "src_postgres")]
 #[throws(ConnectorXOutError)]
 fn pg_range_and_bounds(conn: &Url, part: &PartitionQuery) -> (i64, i64, Option<Vec<i64>>) {
@@ -412,33 +458,50 @@ fn pg_range_and_bounds(conn: &Url, part: &PartitionQuery) -> (i64, i64, Option<V
             "partition_query range can not be partially specified",
         )),
     };
-    let stats_target = (part.num > 1)
-        .then(|| PlainTableScan::parse(&part.query))
-        .flatten()
-        .and_then(|scan| {
-            let column = scan.source_column(&part.column)?;
-            Some((scan.table, column))
-        });
-    if let (Some((min, max)), None) = (given, &stats_target) {
+    let origin = (part.num > 1)
+        .then(|| ColumnOrigin::resolve(&part.query, &part.column))
+        .flatten();
+    if let (Some((min, max)), None) = (given, &origin) {
         return (min, max, None);
     }
 
     let mut client = pg_connect(conn, part.pre_execution_queries.as_deref())?;
-    let (min, max) = match given {
-        Some(range) => range,
-        None => pg_query_range(&mut client, &part.query, &part.column)?,
+    let stats = origin
+        .as_ref()
+        .and_then(|origin| pg_origin_stats(&mut client, origin));
+    let estimate = origin
+        .as_ref()
+        .filter(|origin| origin.unfiltered)
+        .and(stats.as_ref())
+        .and_then(ColumnStats::estimated_range);
+    let (min, max) = match (given, estimate) {
+        (Some(range), _) => range,
+        (None, Some(range)) => {
+            debug!("partition range {range:?} estimated from pg_stats");
+            range
+        }
+        (None, None) => {
+            timed_range_query(|| pg_query_range(&mut client, &part.query, &part.column))?
+        }
     };
     check_range(min, max)?;
-    let bounds = stats_target.and_then(|(table, column)| {
-        match pg_column_stats(&mut client, &table, &column) {
-            Ok(stats) => stats?.balanced_bounds(min, max, part.num),
-            Err(e) => {
-                debug!("cannot read pg_stats for {table}.{column}: {e}");
-                None
-            }
-        }
-    });
+    let bounds = stats.and_then(|stats| stats.balanced_bounds(min, max, part.num));
     (min, max, bounds)
+}
+
+/// The statistics of the column `origin` points to, when exactly one of its candidate tables
+/// has the column and statistics for it.
+#[cfg(feature = "src_postgres")]
+fn pg_origin_stats(client: &mut postgres::Client, origin: &ColumnOrigin) -> Option<ColumnStats> {
+    let mut found = vec![];
+    for table in &origin.tables {
+        match pg_column_stats(client, table, &origin.column) {
+            Ok(Some(stats)) => found.push(stats),
+            Ok(None) => {}
+            Err(e) => debug!("cannot read pg_stats for {table}.{}: {e}", origin.column),
+        }
+    }
+    (found.len() == 1).then(|| found.remove(0))
 }
 
 /// What `pg_stats` knows about `column` of `table`; `None` when it has no usable statistics

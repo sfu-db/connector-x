@@ -418,6 +418,38 @@ pub fn single_col_partition_query<T: Dialect>(
     upper: i64,
     dialect: &T,
 ) -> String {
+    single_col_partition_query_bounds(sql, col, Some(lower), Some(upper), dialect)?
+}
+
+/// The text of a partition condition: `lower <= alias.col AND alias.col < upper`, leaving out a
+/// missing bound. `None` when both are missing.
+fn bounds_condition(
+    alias: &str,
+    col: &str,
+    lower: Option<i64>,
+    upper: Option<i64>,
+) -> Option<String> {
+    let parts: Vec<String> = [
+        lower.map(|l| format!("{l} <= {alias}.{col}")),
+        upper.map(|u| format!("{alias}.{col} < {u}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(" AND "))
+}
+
+/// Like [`single_col_partition_query`], but either bound may be `None`, leaving that side of the
+/// range open. The first and last partitions of a range ConnectorX looked up itself are open, so
+/// values outside the range it saw (or estimated) are still read.
+#[throws(ConnectorXError)]
+pub fn single_col_partition_query_bounds<T: Dialect>(
+    sql: &str,
+    col: &str,
+    lower: Option<i64>,
+    upper: Option<i64>,
+    dialect: &T,
+) -> String {
     trace!("Incoming query: {}", sql);
     const PART_TMP_TAB_NAME: &str = "CXTMPTAB_PART";
 
@@ -432,7 +464,10 @@ pub fn single_col_partition_query<T: Dialect>(
     // HACK: Some dialect (e.g. Oracle) does not support "AS" for alias
     #[cfg(feature = "src_oracle")]
     if dialect.type_id() == (OracleDialect {}.type_id()) {
-        return format!("SELECT * FROM ({}) CXTMPTAB_PART WHERE CXTMPTAB_PART.{} >= {} AND CXTMPTAB_PART.{} < {}", sql, col, lower, col, upper);
+        return match bounds_condition(PART_TMP_TAB_NAME, col, lower, upper) {
+            Some(cond) => format!("SELECT * FROM ({}) CXTMPTAB_PART WHERE {}", sql, cond),
+            None => format!("SELECT * FROM ({}) CXTMPTAB_PART", sql),
+        };
         // table_alias = "";
         // cid = Box::new(Expr::Identifier(Ident {
         //     value: col.to_string(),
@@ -456,22 +491,25 @@ pub fn single_col_partition_query<T: Dialect>(
                 .ok_or_else(|| ConnectorXError::SqlQueryNotSupported(sql.to_string()))?
                 .clone();
 
-            let lb = Expr::BinaryOp {
+            let lb = lower.map(|lower| Expr::BinaryOp {
                 left: Box::new(number(lower)),
                 op: BinaryOperator::LtEq,
                 right: cid.clone(),
-            };
+            });
 
-            let ub = Expr::BinaryOp {
+            let ub = upper.map(|upper| Expr::BinaryOp {
                 left: cid,
                 op: BinaryOperator::Lt,
                 right: Box::new(number(upper)),
-            };
+            });
 
-            let selection = Expr::BinaryOp {
-                left: Box::new(lb),
-                op: BinaryOperator::And,
-                right: Box::new(ub),
+            let selection = match (lb, ub) {
+                (Some(lb), Some(ub)) => Some(Expr::BinaryOp {
+                    left: Box::new(lb),
+                    op: BinaryOperator::And,
+                    right: Box::new(ub),
+                }),
+                (lb, ub) => lb.or(ub),
             };
 
             if !has_limit(&query) && select.top.is_none() && query.order_by.is_some() {
@@ -484,14 +522,17 @@ pub fn single_col_partition_query<T: Dialect>(
             let ast_part: Statement = wrap_query(
                 &mut query,
                 vec![SelectItem::Wildcard(WildcardAdditionalOptions::default())],
-                Some(selection),
+                selection,
                 table_alias,
             );
             format!("{}", ast_part)
         }
         Err(e) => {
             warn!("parser error: {:?}, manually compose query string", e);
-            format!("SELECT * FROM ({}) AS CXTMPTAB_PART WHERE CXTMPTAB_PART.{} >= {} AND CXTMPTAB_PART.{} < {}", sql, col, lower, col, upper)
+            match bounds_condition(PART_TMP_TAB_NAME, col, lower, upper) {
+                Some(cond) => format!("SELECT * FROM ({}) AS CXTMPTAB_PART WHERE {}", sql, cond),
+                None => format!("SELECT * FROM ({}) AS CXTMPTAB_PART", sql),
+            }
         }
     };
 

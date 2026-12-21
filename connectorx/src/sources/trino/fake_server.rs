@@ -318,17 +318,25 @@ fn signature(ty: &str) -> Value {
     json!({ "rawType": raw, "arguments": arguments })
 }
 
-/// Applies the `id >= lower AND id < upper` filter of a partition query
-/// (see `single_col_partition_query`); other queries return every row.
+/// Applies the `lower <= id AND id < upper` filter of a partition query, either bound of which
+/// may be missing (see `single_col_partition_query_bounds`); other queries return every row.
 fn filter(rows: &[Vec<Value>], sql: &str) -> Vec<Vec<Value>> {
     let Some((_, cond)) = sql.rsplit_once("WHERE") else {
         return rows.to_vec();
     };
-    let bounds: Vec<i64> = cond
-        .split(|c: char| !(c.is_ascii_digit() || c == '-'))
-        .filter_map(|t| t.parse().ok())
-        .collect();
-    let (lower, upper) = (bounds[0], bounds[bounds.len() - 1]);
+    let number = |part: &str| -> Option<i64> {
+        part.split(|c: char| !(c.is_ascii_digit() || c == '-'))
+            .find_map(|t| t.parse().ok())
+    };
+    let (mut lower, mut upper) = (i64::MIN, i64::MAX);
+    for part in cond.split("AND") {
+        // `lower <= id` (partition queries) or `id >= lower` (hand-written ones).
+        if part.contains("<=") || part.contains(">=") {
+            lower = number(part).unwrap_or(lower);
+        } else if part.contains('<') {
+            upper = number(part).unwrap_or(upper);
+        }
+    }
     rows.iter()
         .filter(|r| r[0].as_i64().is_some_and(|id| lower <= id && id < upper))
         .cloned()
