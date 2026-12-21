@@ -42,6 +42,8 @@ native-tls = { version = "0.2", optional = true }
 num-traits = { version = "0.2", optional = true }
 openssl = { version = "0.10", optional = true, features = ["vendored"] }
 oracle = { version = "0.6", optional = true }
+bytes = { version = "1", optional = true }
+postgres-protocol = { version = "0.6", optional = true }
 postgres = { version = "0.19", features = [
   "with-chrono-0_4",
   "with-uuid-1",
@@ -104,7 +106,6 @@ crate-type = ["cdylib", "rlib"]
 name = "connectorx"
 
 [dev-dependencies]
-bytes = "1"
 criterion = "0.8"
 env_logger = "0.11"
 iai = "0.1"
@@ -167,6 +168,8 @@ src_mysql = ["r2d2_mysql", "mysql", "mysql_common", "rust_decimal", "num-traits"
 src_oracle = ["oracle", "r2d2-oracle", "r2d2", "scheduled-thread-pool", "urlencoding", "rust_decimal"]
 src_postgres = [
   "postgres",
+  "postgres-protocol",
+  "bytes",
   "r2d2_postgres",
   "postgres-native-tls",
   "csv",

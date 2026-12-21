@@ -5,6 +5,7 @@ mod copy_binary;
 mod errors;
 mod pgpass;
 pub mod plan;
+mod raw;
 mod typesystem;
 
 pub use self::errors::PostgresSourceError;
@@ -255,6 +256,10 @@ where
     pg_schema: Vec<postgres::types::Type>,
     pre_execution_queries: Option<Vec<String>>,
     snapshot: Option<Snapshot<C>>,
+    config: Config,
+    /// A raw connection, when the binary protocol can read through raw connections (#1247): the
+    /// partitions then do, and the pool only serves the schema lookup and the snapshot.
+    raw: Option<raw::RawConn>,
     _protocol: PhantomData<P>,
 }
 
@@ -320,6 +325,7 @@ where
 
 impl<P, C> PostgresSource<P, C>
 where
+    P: 'static,
     C: MakeTlsConnect<Socket> + Clone + 'static + Sync + Send,
     C::TlsConnect: Send,
     C::Stream: Send,
@@ -328,11 +334,34 @@ where
     /// Create a source with a pool of up to `nconn` connections.
     #[throws(PostgresSourceError)]
     pub fn new(config: Config, tls: C, nconn: usize) -> Self {
-        let manager = PostgresConnectionManager::new(config, tls);
+        // The binary protocol reads through raw connections where it can. Try one now: if it
+        // works, the partitions won't take connections from the pool, so it opens only one ahead.
+        let raw = if std::any::TypeId::of::<P>() == std::any::TypeId::of::<BinaryProtocol>() {
+            match raw::RawConn::connect(&config) {
+                Ok(raw::Connect::Ready(conn)) => {
+                    debug!("reading binary COPY output through raw connections");
+                    Some(conn)
+                }
+                Ok(raw::Connect::Unsupported(reason)) => {
+                    debug!("reading through tokio_postgres: {reason}");
+                    None
+                }
+                Err(e) => {
+                    // The pooled connection will run into the same problem and report it.
+                    debug!("reading through tokio_postgres: raw connection failed: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let min_idle = if raw.is_some() { 1 } else { nconn as u32 };
+
+        let manager = PostgresConnectionManager::new(config.clone(), tls);
         // One connection more than the partitions, for the transaction that exports the shared
         // snapshot. It is opened only when there is more than one partition.
         let pool = crate::sources::pool::builder(nconn + 1)
-            .min_idle(Some(nconn as u32))
+            .min_idle(Some(min_idle))
             .build(manager)?;
 
         Self {
@@ -344,9 +373,41 @@ where
             pg_schema: vec![],
             pre_execution_queries: None,
             snapshot: None,
+            config,
+            raw,
             _protocol: PhantomData,
         }
     }
+}
+
+/// `n` raw connections, opened in parallel, with the pre-execution queries run on each.
+fn raw_connections(
+    config: &Config,
+    n: usize,
+    pre_execution_queries: &Option<Vec<String>>,
+) -> Result<Vec<Option<raw::RawConn>>, PostgresSourceError> {
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..n)
+            .map(|_| scope.spawn(|| raw::RawConn::connect(config)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                match handle
+                    .join()
+                    .map_err(|_| anyhow!("opening a connection panicked"))??
+                {
+                    raw::Connect::Ready(mut conn) => {
+                        for query in pre_execution_queries.iter().flatten() {
+                            conn.batch_execute(query)?;
+                        }
+                        Ok(Some(conn))
+                    }
+                    raw::Connect::Unsupported(_) => Ok(None),
+                }
+            })
+            .collect()
+    })
 }
 
 impl<P, C> Source for PostgresSource<P, C>
@@ -453,23 +514,59 @@ where
     fn partition(self) -> Vec<Self::Partition> {
         let mut ret = vec![];
         let snapshot = self.snapshot;
-        for query in self.queries {
-            let mut conn = pooled_conn(&self.pool, &self.pre_execution_queries)?;
-            if let Some(snapshot) = &snapshot {
-                // The exporting transaction is still open, so the import can't miss it.
-                conn.batch_execute(&format!(
-                    "BEGIN ISOLATION LEVEL REPEATABLE READ; SET TRANSACTION SNAPSHOT '{}'",
-                    snapshot.id.replace('\'', "''")
-                ))?;
+        let import = snapshot.as_ref().map(|snapshot| {
+            format!(
+                "BEGIN ISOLATION LEVEL REPEATABLE READ; SET TRANSACTION SNAPSHOT '{}'",
+                snapshot.id.replace('\'', "''")
+            )
+        });
+        // Raw connections for the partitions, if the one opened by `new` worked.
+        let mut raws: Vec<Option<raw::RawConn>> = match self.raw {
+            Some(mut first) => {
+                for query in self.pre_execution_queries.iter().flatten() {
+                    first.batch_execute(query)?;
+                }
+                let mut raws = vec![Some(first)];
+                let more = self.queries.len().saturating_sub(1);
+                raws.extend(raw_connections(
+                    &self.config,
+                    more,
+                    &self.pre_execution_queries,
+                )?);
+                raws
             }
+            None => vec![],
+        };
+        raws.reverse(); // so that `pop` hands them out in order
+        for query in self.queries {
             let rewritten = maybe_rewrite_text_query(&query, &self.names, &self.schema);
-
-            ret.push(PostgresSourcePartition::<P, C>::new(
-                conn,
-                &rewritten,
-                &self.schema,
-                &self.pg_schema,
-            ));
+            let partition = match raws.pop().flatten() {
+                Some(mut conn) => {
+                    if let Some(import) = &import {
+                        // The exporting transaction is still open, so the import can't miss it.
+                        conn.batch_execute(import)?;
+                    }
+                    PostgresSourcePartition::<P, C>::new_raw(
+                        conn,
+                        &rewritten,
+                        &self.schema,
+                        &self.pg_schema,
+                    )
+                }
+                None => {
+                    let mut conn = pooled_conn(&self.pool, &self.pre_execution_queries)?;
+                    if let Some(import) = &import {
+                        conn.batch_execute(import)?;
+                    }
+                    PostgresSourcePartition::<P, C>::new(
+                        conn,
+                        &rewritten,
+                        &self.schema,
+                        &self.pg_schema,
+                    )
+                }
+            };
+            ret.push(partition);
         }
         if let Some(mut snapshot) = snapshot {
             // Every partition holds the snapshot now; the exporting transaction can end.
@@ -487,7 +584,9 @@ where
     C::Stream: Send,
     <C::TlsConnect as TlsConnect<Socket>>::Future: Send,
 {
-    conn: PgConn<C>,
+    /// The pooled connection, unless the partition reads through `raw`.
+    conn: Option<PgConn<C>>,
+    raw: Option<raw::RawConn>,
     query: CXQuery<String>,
     schema: Vec<PostgresTypeSystem>,
     pg_schema: Vec<postgres::types::Type>,
@@ -511,13 +610,61 @@ where
         pg_schema: &[postgres::types::Type],
     ) -> Self {
         Self {
-            conn,
+            conn: Some(conn),
+            raw: None,
             query: query.clone(),
             schema: schema.to_vec(),
             pg_schema: pg_schema.to_vec(),
             nrows: 0,
             ncols: schema.len(),
             _protocol: PhantomData,
+        }
+    }
+
+    /// Create a partition that runs `query` on a raw connection (binary protocol only).
+    fn new_raw(
+        conn: raw::RawConn,
+        query: &CXQuery<String>,
+        schema: &[PostgresTypeSystem],
+        pg_schema: &[postgres::types::Type],
+    ) -> Self {
+        Self {
+            conn: None,
+            raw: Some(conn),
+            query: query.clone(),
+            schema: schema.to_vec(),
+            pg_schema: pg_schema.to_vec(),
+            nrows: 0,
+            ncols: schema.len(),
+            _protocol: PhantomData,
+        }
+    }
+
+    /// The pooled connection. Only the binary protocol reads through raw connections, so every
+    /// other protocol has one.
+    fn pooled(&mut self) -> &mut PgConn<C> {
+        self.conn
+            .as_mut()
+            .expect("only binary partitions read through raw connections")
+    }
+
+    /// The row count of the partition's query.
+    #[throws(PostgresSourceError)]
+    fn count_rows(&mut self) -> usize {
+        match self.raw.as_mut() {
+            Some(raw) => {
+                let sql = count_query(&self.query, &PostgreSqlDialect {})?;
+                let value = raw
+                    .query_value(sql.as_str())?
+                    .ok_or_else(|| anyhow!("the count query returned no row"))?;
+                value
+                    .parse::<usize>()
+                    .map_err(|_| anyhow!("the count query returned {value:?}"))?
+            }
+            None => {
+                let query = self.query.clone();
+                get_total_rows(self.pooled(), &query)?
+            }
         }
     }
 }
@@ -535,13 +682,21 @@ where
 
     #[throws(PostgresSourceError)]
     fn result_rows(&mut self) -> () {
-        self.nrows = get_total_rows(&mut self.conn, &self.query)?;
+        self.nrows = self.count_rows()?;
     }
 
     #[throws(PostgresSourceError)]
     fn parser(&mut self) -> Self::Parser<'_> {
         let query = format!("COPY ({}) TO STDOUT WITH BINARY", self.query);
-        let reader = self.conn.copy_out(&*query)?; // unless reading the data, it seems like issue the query is fast
+        let reader = match self.raw.as_mut() {
+            Some(raw) => CopySource::Raw(raw.copy_out(&query)?),
+            None => CopySource::Pooled(
+                self.conn
+                    .as_mut()
+                    .expect("a partition has a connection")
+                    .copy_out(&*query)?,
+            ),
+        };
 
         PostgresBinarySourcePartitionParser::new(reader, &self.pg_schema, &self.schema)
     }
@@ -568,13 +723,17 @@ where
 
     #[throws(PostgresSourceError)]
     fn result_rows(&mut self) {
-        self.nrows = get_total_rows(&mut self.conn, &self.query)?;
+        self.nrows = self.count_rows()?;
     }
 
     #[throws(PostgresSourceError)]
     fn parser(&mut self) -> Self::Parser<'_> {
         let query = format!("COPY ({}) TO STDOUT WITH CSV", self.query);
-        let reader = self.conn.copy_out(&*query)?; // unless reading the data, it seems like issue the query is fast
+        let reader = self
+            .conn
+            .as_mut()
+            .expect("a CSV partition has a pooled connection")
+            .copy_out(&*query)?; // unless reading the data, it seems like issue the query is fast
         let iter = ReaderBuilder::new()
             .has_headers(false)
             .from_reader(reader)
@@ -605,14 +764,17 @@ where
 
     #[throws(PostgresSourceError)]
     fn result_rows(&mut self) {
-        self.nrows = get_total_rows(&mut self.conn, &self.query)?;
+        self.nrows = self.count_rows()?;
     }
 
     #[throws(PostgresSourceError)]
     fn parser(&mut self) -> Self::Parser<'_> {
+        let query = self.query.clone();
         let iter = self
             .conn
-            .query_raw::<_, bool, _>(self.query.as_str(), vec![])?; // unless reading the data, it seems like issue the query is fast
+            .as_mut()
+            .expect("a cursor partition has a pooled connection")
+            .query_raw::<_, bool, _>(query.as_str(), vec![])?; // unless reading the data, it seems like issue the query is fast
         PostgresRawSourceParser::new(iter, &self.schema)
     }
 
@@ -624,9 +786,42 @@ where
         self.ncols
     }
 }
+/// Where binary `COPY` output comes from: a pooled `tokio_postgres` connection, or a raw one.
+pub enum CopySource<'a> {
+    /// Through `tokio_postgres`.
+    Pooled(CopyOutReader<'a>),
+    /// Straight from the socket, see [`raw`].
+    Raw(raw::RawCopyOut<'a>),
+}
+
+impl std::io::Read for CopySource<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            CopySource::Pooled(r) => r.read(buf),
+            CopySource::Raw(r) => r.read(buf),
+        }
+    }
+}
+
+impl std::io::BufRead for CopySource<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        match self {
+            CopySource::Pooled(r) => r.fill_buf(),
+            CopySource::Raw(r) => r.fill_buf(),
+        }
+    }
+
+    fn consume(&mut self, amt: usize) {
+        match self {
+            CopySource::Pooled(r) => r.consume(amt),
+            CopySource::Raw(r) => r.consume(amt),
+        }
+    }
+}
+
 /// Parser for `COPY ... TO STDOUT (FORMAT binary)` output.
 pub struct PostgresBinarySourcePartitionParser<'a> {
-    copy: BinaryCopyReader<CopyOutReader<'a>>,
+    copy: BinaryCopyReader<CopySource<'a>>,
     /// The Postgres type each column is requested as, which `FromSql` decodes from.
     types: Vec<postgres::types::Type>,
     /// Whether a column's type was checked against the Rust type it is read as. `accepts`
@@ -641,7 +836,7 @@ pub struct PostgresBinarySourcePartitionParser<'a> {
 impl<'a> PostgresBinarySourcePartitionParser<'a> {
     /// Wrap a binary copy stream whose columns have the Postgres types `pg_schema`.
     pub fn new(
-        reader: CopyOutReader<'a>,
+        reader: CopySource<'a>,
         pg_schema: &[postgres::types::Type],
         schema: &[PostgresTypeSystem],
     ) -> Self {
@@ -1648,12 +1843,13 @@ where
 
     #[throws(PostgresSourceError)]
     fn result_rows(&mut self) {
-        self.nrows = get_total_rows(&mut self.conn, &self.query)?;
+        self.nrows = self.count_rows()?;
     }
 
     #[throws(PostgresSourceError)]
     fn parser(&mut self) -> Self::Parser<'_> {
-        let rows = self.conn.simple_query(self.query.as_str())?; // unless reading the data, it seems like issue the query is fast
+        let query = self.query.clone();
+        let rows = self.pooled().simple_query(query.as_str())?; // unless reading the data, it seems like issue the query is fast
         PostgresSimpleSourceParser::new(rows, &self.schema)
     }
 

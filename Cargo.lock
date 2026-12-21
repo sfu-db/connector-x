@@ -1939,6 +1939,7 @@ dependencies = [
  "postgres",
  "postgres-native-tls",
  "postgres-openssl",
+ "postgres-protocol",
  "pprof",
  "r2d2",
  "r2d2-oracle",
