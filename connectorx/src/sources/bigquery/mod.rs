@@ -16,8 +16,9 @@ use fehler::{throw, throws};
 use gcp_bigquery_client::{
     model::{
         get_query_results_parameters::GetQueryResultsParameters,
-        get_query_results_response::GetQueryResultsResponse, query_request::QueryRequest,
-        query_response::ResultSet,
+        get_query_results_response::GetQueryResultsResponse,
+        query_request::QueryRequest,
+        query_response::{QueryResponse, ResultSet},
     },
     Client,
 };
@@ -44,6 +45,50 @@ impl Dialect for BigQueryDialect {
     fn is_identifier_part(&self, ch: char) -> bool {
         self.is_identifier_start(ch) || ch.is_ascii_digit()
     }
+}
+
+/// How long one `getQueryResults` call waits for a running job, in milliseconds.
+const POLL_TIMEOUT_MS: i32 = 10_000;
+
+/// Run `sql` and wait until BigQuery has finished it.
+///
+/// `jobs.query` returns after about 10 s even when the query is still running.
+/// That response has `jobComplete: false` and carries no schema, rows or row
+/// count, so callers that read them failed with `TableSchema is none` on any
+/// query slower than that, e.g. one with a join (#889). Poll `getQueryResults`
+/// until the job is complete; each call waits up to [`POLL_TIMEOUT_MS`] on the
+/// server, so the loop does not spin.
+#[throws(BigQuerySourceError)]
+async fn query_to_completion(client: &Client, project_id: &str, sql: &str) -> QueryResponse {
+    let job = client.job();
+    let mut resp = job.query(project_id, QueryRequest::new(sql)).await?;
+    while resp.job_complete == Some(false) {
+        let job_ref = resp
+            .job_reference
+            .as_ref()
+            .ok_or_else(|| anyhow!("job_reference is none for an unfinished query"))?;
+        let params = GetQueryResultsParameters {
+            format_options: None,
+            location: job_ref.location.clone(),
+            max_results: None,
+            page_token: None,
+            start_index: None,
+            timeout_ms: Some(POLL_TIMEOUT_MS),
+        };
+        resp = job
+            .get_query_results(
+                job_ref.project_id.as_deref().unwrap_or(project_id),
+                job_ref
+                    .job_id
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("job_id is none"))?
+                    .as_str(),
+                params,
+            )
+            .await?
+            .into();
+    }
+    resp
 }
 
 /// Source that reads from Google BigQuery.
@@ -114,12 +159,12 @@ where
     #[throws(BigQuerySourceError)]
     fn fetch_metadata(&mut self) {
         assert!(!self.queries.is_empty());
-        let job = self.client.job();
         for query in self.queries.iter() {
             let l1query = limit0_query(query, &BigQueryDialect {})?;
-            let rs = self.rt.block_on(job.query(
+            let rs = self.rt.block_on(query_to_completion(
+                &self.client,
                 self.project_id.as_str(),
-                QueryRequest::new(l1query.as_str()),
+                l1query.as_str(),
             ))?;
             let fields = rs
                 .schema
@@ -142,9 +187,8 @@ where
             Some(q) => {
                 let cxq = CXQuery::Naked(q.clone());
                 let cquery = count_query(&cxq, &BigQueryDialect {})?;
-                let job = self.client.job();
                 let mut rs = ResultSet::new_from_query_response(self.rt.block_on(
-                    job.query(self.project_id.as_str(), QueryRequest::new(cquery.as_str())),
+                    query_to_completion(&self.client, self.project_id.as_str(), cquery.as_str()),
                 )?);
                 rs.next_row();
                 let nrows = rs
@@ -220,11 +264,11 @@ impl SourcePartition for BigQuerySourcePartition {
     #[throws(BigQuerySourceError)]
     fn result_rows(&mut self) {
         let cquery = count_query(&self.query, &BigQueryDialect {})?;
-        let job = self.client.job();
-        let mut rs =
-            ResultSet::new_from_query_response(self.rt.block_on(
-                job.query(self.project_id.as_str(), QueryRequest::new(cquery.as_str())),
-            )?);
+        let mut rs = ResultSet::new_from_query_response(self.rt.block_on(query_to_completion(
+            &self.client,
+            self.project_id.as_str(),
+            cquery.as_str(),
+        ))?);
         rs.next_row();
         let nrows = rs
             .get_i64(0)?
@@ -235,9 +279,10 @@ impl SourcePartition for BigQuerySourcePartition {
     #[throws(BigQuerySourceError)]
     fn parser(&mut self) -> Self::Parser<'_> {
         let job = self.client.job();
-        let qry = self.rt.block_on(job.query(
+        let qry = self.rt.block_on(query_to_completion(
+            &self.client,
             self.project_id.as_str(),
-            QueryRequest::new(self.query.as_str()),
+            self.query.as_str(),
         ))?;
         let job_info = qry
             .job_reference
@@ -1473,5 +1518,96 @@ mod tests {
         }
         let value: serde_json::Value = serde_json::from_str(r#"[{"v": "TRUE"}]"#).unwrap();
         assert!(parse_repeated::<bool>(&value).is_err());
+    }
+
+    /// Serve `responses` to one request each over plain HTTP, and return the
+    /// base URL with the request lines received so far.
+    fn mock_bigquery(responses: Vec<&'static str>) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(std::sync::Mutex::new(vec![]));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for body in responses {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                log.lock().unwrap().push(line.trim_end().to_string());
+                let mut len = 0;
+                loop {
+                    let mut h = String::new();
+                    reader.read_line(&mut h).unwrap();
+                    if h == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                }
+                reader.read_exact(&mut vec![0; len]).unwrap();
+                let mut stream = reader.into_inner();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        (base, seen)
+    }
+
+    /// `jobs.query` gave up waiting: no schema yet, only the job to poll.
+    const UNFINISHED: &str = r#"{
+        "jobComplete": false,
+        "jobReference": {"projectId": "p", "jobId": "job_1", "location": "EU"}
+    }"#;
+
+    const FINISHED: &str = r#"{
+        "jobComplete": true,
+        "jobReference": {"projectId": "p", "jobId": "job_1", "location": "EU"},
+        "totalRows": "0",
+        "schema": {"fields": [{"name": "item_id", "type": "INTEGER", "mode": "NULLABLE"}]}
+    }"#;
+
+    /// A query slower than `jobs.query`'s wait used to fail with
+    /// `TableSchema is none`; the source now polls the job until it is done (#889).
+    #[test]
+    fn waits_for_slow_queries_before_reading_the_schema() {
+        let (base, seen) = mock_bigquery(vec![UNFINISHED, UNFINISHED, FINISHED]);
+        let rt = Arc::new(Runtime::new().unwrap());
+        let client = rt
+            .block_on(
+                gcp_bigquery_client::client_builder::ClientBuilder::new()
+                    .with_v2_base_url(base)
+                    .build_from_authenticator(Arc::new(NoAuth)),
+            )
+            .unwrap();
+        let mut source = BigQuerySource {
+            rt,
+            client: Arc::new(client),
+            project_id: "p".into(),
+            origin_query: None,
+            queries: vec![],
+            names: vec![],
+            schema: vec![],
+        };
+        source.set_queries(&[CXQuery::naked(
+            "SELECT t1.item_id FROM T1 AS t1 INNER JOIN T2 AS t2 ON t2.item_id = t1.item_id",
+        )]);
+        source.fetch_metadata().unwrap();
+
+        assert_eq!(source.names(), vec!["item_id".to_string()]);
+        assert_eq!(format!("{:?}", source.schema()), "[Integer(true)]");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3, "{seen:?}");
+        assert!(seen[0].starts_with("POST /projects/p/queries "), "{seen:?}");
+        for poll in &seen[1..] {
+            assert!(poll.starts_with("GET /projects/p/queries/job_1?"), "{poll}");
+            assert!(poll.contains("location=EU"), "{poll}");
+            assert!(poll.contains("timeoutMs=10000"), "{poll}");
+        }
     }
 }
