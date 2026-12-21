@@ -52,11 +52,11 @@ use crate::sql::get_partition_range_query;
 use crate::sql::get_partition_range_query_sep;
 use crate::sql::{single_col_partition_query, CXQuery};
 use anyhow::anyhow;
-#[cfg(feature = "src_postgres")]
-use log::debug;
 use fehler::{throw, throws};
 #[cfg(feature = "src_bigquery")]
 use gcp_bigquery_client;
+#[cfg(feature = "src_postgres")]
+use log::debug;
 #[cfg(feature = "src_mysql")]
 use r2d2_mysql::mysql::{prelude::Queryable, Conn, Row};
 #[cfg(feature = "src_sqlite")]
@@ -160,10 +160,7 @@ pub fn partition(part: &PartitionQuery, source_conn: &SourceConn) -> OutResult<V
 
     let (min, max, balanced) = match source_conn.ty {
         #[cfg(feature = "src_postgres")]
-        SourceType::Postgres => pg_range_and_bounds(
-            &source_conn.conn,
-            part,
-        )?,
+        SourceType::Postgres => pg_range_and_bounds(&source_conn.conn, part)?,
         _ => {
             let (min, max) = match (part.min, part.max) {
                 (None, None) => get_col_range_with_pre_queries(
