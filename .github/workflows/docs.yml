@@ -24,6 +24,9 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -r docs/requirements.txt
+          # None of these packages come from packages.microsoft.com, and that repository
+          # sometimes answers 403 on the runner, which fails the whole step.
+          grep -rl packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f || true
           sudo apt-get update
           sudo apt-get install -y libkrb5-dev libclang-dev
 
