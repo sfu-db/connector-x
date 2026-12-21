@@ -373,7 +373,7 @@
 <a href=#373 id=373 data-nosnippet>373</a><span class="doccomment">/// A text column's value as text (#439). SQLite types values, not columns, so a column
 <a href=#374 id=374 data-nosnippet>374</a>/// declared `TEXT` can hold a BLOB, e.g. JSON written as bytes. The column type is fixed before
 <a href=#375 id=375 data-nosnippet>375</a>/// reading, so such a value is read as text when its bytes are valid UTF-8, and is otherwise an
-<a href=#376 id=376 data-nosnippet>376</a>/// error that names the column.
+<a href=#376 id=376 data-nosnippet>376</a>/// error that names the column. INTEGER and REAL values are written out as text.
 <a href=#377 id=377 data-nosnippet>377</a></span><span class="attr">#[throws(SQLiteSourceError)]
 <a href=#378 id=378 data-nosnippet>378</a></span><span class="kw">fn </span>text_value(row: <span class="kw-2">&amp;</span>Row&lt;<span class="lifetime">'_</span>&gt;, col: usize) -&gt; <span class="prelude-ty">Option</span>&lt;Box&lt;str&gt;&gt; {
 <a href=#379 id=379 data-nosnippet>379</a>    <span class="kw">match </span>row.get_ref(col)<span class="question-mark">? </span>{
@@ -387,34 +387,38 @@
 <a href=#387 id=387 data-nosnippet>387</a>                </span>))
 <a href=#388 id=388 data-nosnippet>388</a>            }
 <a href=#389 id=389 data-nosnippet>389</a>        },
-<a href=#390 id=390 data-nosnippet>390</a>        <span class="kw">_ </span>=&gt; row.get(col)<span class="question-mark">?</span>,
-<a href=#391 id=391 data-nosnippet>391</a>    }
-<a href=#392 id=392 data-nosnippet>392</a>}
-<a href=#393 id=393 data-nosnippet>393</a>
-<a href=#394 id=394 data-nosnippet>394</a><span class="kw">impl</span>&lt;<span class="lifetime">'r</span>&gt; Produce&lt;<span class="lifetime">'r</span>, Box&lt;str&gt;&gt; <span class="kw">for </span>SQLiteSourcePartitionParser&lt;<span class="lifetime">'_</span>&gt; {
-<a href=#395 id=395 data-nosnippet>395</a>    <span class="kw">type </span>Error = SQLiteSourceError;
-<a href=#396 id=396 data-nosnippet>396</a>
-<a href=#397 id=397 data-nosnippet>397</a>    <span class="attr">#[throws(SQLiteSourceError)]
-<a href=#398 id=398 data-nosnippet>398</a>    </span><span class="kw">fn </span>produce(<span class="kw-2">&amp;</span><span class="lifetime">'r </span><span class="kw-2">mut </span><span class="self">self</span>) -&gt; Box&lt;str&gt; {
-<a href=#399 id=399 data-nosnippet>399</a>        <span class="kw">let </span>(row, col) = <span class="self">self</span>.next_loc()<span class="question-mark">?</span>;
-<a href=#400 id=400 data-nosnippet>400</a>        <span class="kw">match </span>row.get_ref(col)<span class="question-mark">? </span>{
-<a href=#401 id=401 data-nosnippet>401</a>            <span class="comment">// Keep rusqlite's error for a NULL in a non-null column.
-<a href=#402 id=402 data-nosnippet>402</a>            </span>rusqlite::types::ValueRef::Null =&gt; row.get(col)<span class="question-mark">?</span>,
-<a href=#403 id=403 data-nosnippet>403</a>            <span class="kw">_ </span>=&gt; text_value(row, col)<span class="question-mark">?</span>.expect(<span class="string">"a non-NULL value"</span>),
-<a href=#404 id=404 data-nosnippet>404</a>        }
-<a href=#405 id=405 data-nosnippet>405</a>    }
-<a href=#406 id=406 data-nosnippet>406</a>}
-<a href=#407 id=407 data-nosnippet>407</a>
-<a href=#408 id=408 data-nosnippet>408</a><span class="kw">impl</span>&lt;<span class="lifetime">'r</span>&gt; Produce&lt;<span class="lifetime">'r</span>, <span class="prelude-ty">Option</span>&lt;Box&lt;str&gt;&gt;&gt; <span class="kw">for </span>SQLiteSourcePartitionParser&lt;<span class="lifetime">'_</span>&gt; {
-<a href=#409 id=409 data-nosnippet>409</a>    <span class="kw">type </span>Error = SQLiteSourceError;
-<a href=#410 id=410 data-nosnippet>410</a>
-<a href=#411 id=411 data-nosnippet>411</a>    <span class="attr">#[throws(SQLiteSourceError)]
-<a href=#412 id=412 data-nosnippet>412</a>    </span><span class="kw">fn </span>produce(<span class="kw-2">&amp;</span><span class="lifetime">'r </span><span class="kw-2">mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;Box&lt;str&gt;&gt; {
-<a href=#413 id=413 data-nosnippet>413</a>        <span class="kw">let </span>(row, col) = <span class="self">self</span>.next_loc()<span class="question-mark">?</span>;
-<a href=#414 id=414 data-nosnippet>414</a>        text_value(row, col)<span class="question-mark">?
-<a href=#415 id=415 data-nosnippet>415</a>    </span>}
-<a href=#416 id=416 data-nosnippet>416</a>}
-<a href=#417 id=417 data-nosnippet>417</a>
-<a href=#418 id=418 data-nosnippet>418</a><span class="attr">#[cfg(all(test, feature = <span class="string">"dst_arrow"</span>))]
-<a href=#419 id=419 data-nosnippet>419</a></span><span class="kw">mod </span>tests;
+<a href=#390 id=390 data-nosnippet>390</a>        <span class="comment">// A column read as text can hold numbers too, e.g. a JSON column (NUMERIC
+<a href=#391 id=391 data-nosnippet>391</a>        // affinity) where `5` or `1.5` is stored as INTEGER or REAL (#488).
+<a href=#392 id=392 data-nosnippet>392</a>        </span>rusqlite::types::ValueRef::Integer(i) =&gt; <span class="prelude-val">Some</span>(i.to_string().into()),
+<a href=#393 id=393 data-nosnippet>393</a>        rusqlite::types::ValueRef::Real(f) =&gt; <span class="prelude-val">Some</span>(f.to_string().into()),
+<a href=#394 id=394 data-nosnippet>394</a>        <span class="kw">_ </span>=&gt; row.get(col)<span class="question-mark">?</span>,
+<a href=#395 id=395 data-nosnippet>395</a>    }
+<a href=#396 id=396 data-nosnippet>396</a>}
+<a href=#397 id=397 data-nosnippet>397</a>
+<a href=#398 id=398 data-nosnippet>398</a><span class="kw">impl</span>&lt;<span class="lifetime">'r</span>&gt; Produce&lt;<span class="lifetime">'r</span>, Box&lt;str&gt;&gt; <span class="kw">for </span>SQLiteSourcePartitionParser&lt;<span class="lifetime">'_</span>&gt; {
+<a href=#399 id=399 data-nosnippet>399</a>    <span class="kw">type </span>Error = SQLiteSourceError;
+<a href=#400 id=400 data-nosnippet>400</a>
+<a href=#401 id=401 data-nosnippet>401</a>    <span class="attr">#[throws(SQLiteSourceError)]
+<a href=#402 id=402 data-nosnippet>402</a>    </span><span class="kw">fn </span>produce(<span class="kw-2">&amp;</span><span class="lifetime">'r </span><span class="kw-2">mut </span><span class="self">self</span>) -&gt; Box&lt;str&gt; {
+<a href=#403 id=403 data-nosnippet>403</a>        <span class="kw">let </span>(row, col) = <span class="self">self</span>.next_loc()<span class="question-mark">?</span>;
+<a href=#404 id=404 data-nosnippet>404</a>        <span class="kw">match </span>row.get_ref(col)<span class="question-mark">? </span>{
+<a href=#405 id=405 data-nosnippet>405</a>            <span class="comment">// Keep rusqlite's error for a NULL in a non-null column.
+<a href=#406 id=406 data-nosnippet>406</a>            </span>rusqlite::types::ValueRef::Null =&gt; row.get(col)<span class="question-mark">?</span>,
+<a href=#407 id=407 data-nosnippet>407</a>            <span class="kw">_ </span>=&gt; text_value(row, col)<span class="question-mark">?</span>.expect(<span class="string">"a non-NULL value"</span>),
+<a href=#408 id=408 data-nosnippet>408</a>        }
+<a href=#409 id=409 data-nosnippet>409</a>    }
+<a href=#410 id=410 data-nosnippet>410</a>}
+<a href=#411 id=411 data-nosnippet>411</a>
+<a href=#412 id=412 data-nosnippet>412</a><span class="kw">impl</span>&lt;<span class="lifetime">'r</span>&gt; Produce&lt;<span class="lifetime">'r</span>, <span class="prelude-ty">Option</span>&lt;Box&lt;str&gt;&gt;&gt; <span class="kw">for </span>SQLiteSourcePartitionParser&lt;<span class="lifetime">'_</span>&gt; {
+<a href=#413 id=413 data-nosnippet>413</a>    <span class="kw">type </span>Error = SQLiteSourceError;
+<a href=#414 id=414 data-nosnippet>414</a>
+<a href=#415 id=415 data-nosnippet>415</a>    <span class="attr">#[throws(SQLiteSourceError)]
+<a href=#416 id=416 data-nosnippet>416</a>    </span><span class="kw">fn </span>produce(<span class="kw-2">&amp;</span><span class="lifetime">'r </span><span class="kw-2">mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;Box&lt;str&gt;&gt; {
+<a href=#417 id=417 data-nosnippet>417</a>        <span class="kw">let </span>(row, col) = <span class="self">self</span>.next_loc()<span class="question-mark">?</span>;
+<a href=#418 id=418 data-nosnippet>418</a>        text_value(row, col)<span class="question-mark">?
+<a href=#419 id=419 data-nosnippet>419</a>    </span>}
+<a href=#420 id=420 data-nosnippet>420</a>}
+<a href=#421 id=421 data-nosnippet>421</a>
+<a href=#422 id=422 data-nosnippet>422</a><span class="attr">#[cfg(all(test, feature = <span class="string">"dst_arrow"</span>))]
+<a href=#423 id=423 data-nosnippet>423</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
