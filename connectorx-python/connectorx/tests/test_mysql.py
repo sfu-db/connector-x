@@ -844,3 +844,20 @@ def test_mysql_arrow_stream_unconvertible_value_raises(mysql_url: str, protocol:
 
     with pytest.raises(RuntimeError, match=r"Cannot produce a .*column `test_date`"):
         reader.read_next_batch()
+
+
+@pytest.mark.parametrize("protocol", ["binary", "text"])
+def test_mysql_null_literal_column(mysql_url: str, protocol: str) -> None:
+    # A bare NULL has column type MYSQL_TYPE_NULL, which used to panic (#521).
+    query = "SELECT test_int, NULL AS test_null FROM test_table ORDER BY test_int LIMIT 2"
+    df = read_sql(mysql_url, query, protocol=protocol)
+    expected = pd.DataFrame(
+        data={
+            "test_int": pd.Series([1, 2], dtype="Int64"),
+            "test_null": pd.Series([None, None], dtype="object"),
+        }
+    )
+    assert_frame_equal(df, expected, check_names=True)
+
+    table = read_sql(mysql_url, query, protocol=protocol, return_type="arrow")
+    assert table.column("test_null").null_count == 2
