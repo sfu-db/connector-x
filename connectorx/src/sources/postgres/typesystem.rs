@@ -150,7 +150,9 @@ impl<'a> From<&'a Type> for PostgresTypeSystem {
             "_text" => TextArray(true),
             "bool" => Bool(true),
             "char" => Char(true),
-            "text" | "citext" | "ltree" | "lquery" | "ltxtquery" | "name" => Text(true),
+            // `unknown` is the type of an untyped literal such as `SELECT 'x'` on
+            // Greenplum and older Postgres; its wire format is plain text.
+            "text" | "citext" | "ltree" | "lquery" | "ltxtquery" | "name" | "unknown" => Text(true),
             "bpchar" => BpChar(true),
             "varchar" => VarChar(true),
             "bytea" => ByteA(true),
@@ -199,6 +201,14 @@ impl From<PostgresTypePairs<'_>> for Type {
 mod tests {
     use super::{PostgresTypePairs, PostgresTypeSystem};
     use postgres::types::Type;
+
+    #[test]
+    fn unknown_maps_to_text() {
+        assert!(matches!(
+            PostgresTypeSystem::from(&Type::UNKNOWN),
+            PostgresTypeSystem::Text(true)
+        ));
+    }
 
     #[test]
     fn tsvector_uses_text_wire_type() {
