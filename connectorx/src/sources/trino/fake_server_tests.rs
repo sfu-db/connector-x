@@ -218,14 +218,9 @@ fn partitions_on_the_range_reported_by_the_server() {
     assert_eq!(queries.len(), 2);
     assert!(server.statements()[0].to_uppercase().contains("MIN("));
     let sql: Vec<String> = queries.iter().map(|q| q.to_string()).collect();
-    assert!(
-        sql[0].contains("0 <= CXTMPTAB_PART.id AND CXTMPTAB_PART.id < 2"),
-        "{sql:?}"
-    );
-    assert!(
-        sql[1].contains("2 <= CXTMPTAB_PART.id AND CXTMPTAB_PART.id < 5"),
-        "{sql:?}"
-    );
+    // The outer partitions of a looked-up range are open-ended.
+    assert!(sql[0].ends_with("WHERE CXTMPTAB_PART.id < 2"), "{sql:?}");
+    assert!(sql[1].ends_with("WHERE 2 <= CXTMPTAB_PART.id"), "{sql:?}");
 
     // Each partition reads its own slice; together they are the whole table.
     let rb = read(&server, &queries, Some("SELECT * FROM t"));
@@ -247,8 +242,9 @@ fn partitions_an_empty_result() {
     let queries = partition(&part, &conn(&server)).unwrap();
     assert_eq!(queries.len(), 3);
     let sql: Vec<String> = queries.iter().map(|q| q.to_string()).collect();
+    assert!(sql[0].ends_with("WHERE CXTMPTAB_PART.id < 0"), "{sql:?}");
     assert!(
-        sql[0].contains("0 <= CXTMPTAB_PART.id AND CXTMPTAB_PART.id < 0"),
+        sql[1].ends_with("WHERE 0 <= CXTMPTAB_PART.id AND CXTMPTAB_PART.id < 0"),
         "{sql:?}"
     );
 }

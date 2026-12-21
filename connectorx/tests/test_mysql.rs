@@ -227,10 +227,14 @@ fn test_mysql_pre_execution_queries_partition_range() {
         .with_pre_execution_queries(Some(&pre_execution_queries));
     let queries = partition(&part, &source_conn).unwrap();
     assert_eq!(queries.len(), 2);
+    // The last partition is open-ended (#1237), so the range shows in the split point: halfway
+    // to the uncommitted id 100 is 51, where the committed ids alone would give 6.
     assert!(
-        queries[1].as_str().contains("101"),
-        "last partition should extend to the uncommitted id 100: {}",
-        queries[1]
+        queries[0].as_str().ends_with("CXTMPTAB_PART.id < 51")
+            && queries[1]
+                .as_str()
+                .ends_with("WHERE 51 <= CXTMPTAB_PART.id"),
+        "the range should extend to the uncommitted id 100: {queries:?}"
     );
 
     writer.query_drop("ROLLBACK").unwrap();

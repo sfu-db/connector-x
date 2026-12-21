@@ -104,6 +104,7 @@ crate-type = ["cdylib", "rlib"]
 name = "connectorx"
 
 [dev-dependencies]
+bytes = "1"
 criterion = "0.8"
 env_logger = "0.11"
 iai = "0.1"
