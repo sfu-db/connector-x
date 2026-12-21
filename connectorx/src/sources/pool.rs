@@ -33,12 +33,17 @@ fn shared_thread_pool() -> Arc<ScheduledThreadPool> {
 /// Idle and lifetime reaping are off. A source's pool lives for one query, so there is nothing to
 /// reap, and r2d2 never cancels a pool's reaper job: on the shared threads, every dropped pool would
 /// leave one behind, firing every 30 seconds forever.
+///
+/// Connections aren't tested on checkout either: they were all opened moments ago for this query,
+/// and the test is a round trip to the server for every partition, taken one after another before
+/// any data is read (#1240). A connection that did break still fails its first query.
 pub(crate) fn builder<M: ManageConnection>(max_size: usize) -> r2d2::Builder<M> {
     r2d2::Pool::builder()
         .max_size(max_size as u32)
         .thread_pool(shared_thread_pool())
         .idle_timeout(None)
         .max_lifetime(None)
+        .test_on_check_out(false)
 }
 
 #[cfg(test)]

@@ -53,7 +53,7 @@ use fehler::{throw, throws};
 #[cfg(feature = "src_bigquery")]
 use gcp_bigquery_client;
 #[cfg(feature = "src_mysql")]
-use r2d2_mysql::mysql::{prelude::Queryable, Pool, Row};
+use r2d2_mysql::mysql::{prelude::Queryable, Conn, Row};
 #[cfg(feature = "src_sqlite")]
 use rusqlite::{types::Type, Connection};
 #[cfg(feature = "src_postgres")]
@@ -457,8 +457,10 @@ fn mysql_get_partition_range(
     col: &str,
     pre_execution_queries: Option<&[String]>,
 ) -> (i64, i64) {
-    let pool = Pool::new(build_opts(conn.as_str())?)?;
-    let mut conn = pool.get_conn()?;
+    // One connection: `Pool::new` would open the driver's default minimum of 10, one after
+    // another, before handing out the first. Over a network that is most of a partitioned
+    // read's fixed cost (#1240).
+    let mut conn = Conn::new(build_opts(conn.as_str())?)?;
     for pre_query in pre_execution_queries.unwrap_or_default() {
         conn.query_drop(pre_query)?;
     }
