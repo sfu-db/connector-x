@@ -22,6 +22,8 @@ impl<'a> ExtractBlockFromBound<'a> for StringBlock<'a> {
     fn extract_block<'b: 'a>(ob: &'b pyo3::Bound<'a, PyAny>) -> PyResult<Self> {
         check_dtype(ob, "object")?;
         let array = ob.cast::<PyArray<PyString, Ix2>>()?;
+        // SAFETY: (A)/(B) in `pandas_columns`: the array was freshly allocated by
+        // `allocate_py` and this is the only view of it.
         let data = unsafe { array.as_array_mut() };
         Ok(StringBlock {
             data,
@@ -64,7 +66,11 @@ pub struct StringColumn {
     buf_size: usize,
 }
 
+// SAFETY: `data` targets numpy-owned memory that is not tied to a thread;
+// partitions write disjoint rows (B), the array outlives them (A), and new
+// Python objects are only stored while attached and holding `GIL_MUTEX` (D).
 unsafe impl Send for StringColumn {}
+// SAFETY: no `&self` method dereferences `data`; writes need `&mut self`.
 unsafe impl Sync for StringColumn {}
 
 impl PandasColumnObject for StringColumn {
@@ -258,26 +264,34 @@ impl StringColumn {
             return;
         }
 
-        let guard = if force {
-            GIL_MUTEX
-                .lock()
-                .map_err(|e| anyhow!("mutex poisoned {}", e))?
-        } else {
-            match GIL_MUTEX.try_lock() {
-                Ok(guard) => guard,
-                Err(_) => return,
-            }
-        };
-
         // NOTE: from Python 3.12, we have to allocate the string with a real Python<'py> token
         // previous `let py = unsafe { Python::assume_gil_acquired() }` approach will lead to segment fault when partition is enabled
         let mut string_infos = Vec::with_capacity(self.string_lengths.len());
-        Python::attach(|py| {
+        // Attach to the interpreter first and take GIL_MUTEX inside, the same order as the bytes
+        // and array columns. Taking the mutex first could deadlock against a thread that holds
+        // the GIL and waits for the mutex (#1117).
+        let flushed = Python::attach(|py| -> Result<bool, ConnectorXPythonError> {
+            let _guard = if force {
+                GIL_MUTEX
+                    .lock()
+                    .map_err(|e| anyhow!("mutex poisoned {}", e))?
+            } else {
+                match GIL_MUTEX.try_lock() {
+                    Ok(guard) => guard,
+                    Err(_) => return Ok(false),
+                }
+            };
+
             let mut start = 0;
             for (i, &len) in self.string_lengths.iter().enumerate() {
                 if len != usize::MAX {
                     let end = start + len;
 
+                    // SAFETY: `string_buf[start..end]` is exactly one value pushed by a
+                    // `write` impl, all of which take `str`/`char` input, so it is valid
+                    // UTF-8 for `detect`. The slot store follows (A)-(D): `row_idx[i]` was
+                    // reserved by this partition, bounds rely on (C), and the
+                    // old value dropped is the `0` from `zeros` while attached.
                     unsafe {
                         let string_info = StringInfo::detect(&self.string_buf[start..end]);
                         *self.data.add(self.row_idx[i]) = string_info.pystring(py);
@@ -288,13 +302,15 @@ impl StringColumn {
                 } else {
                     string_infos.push(None);
 
+                    // SAFETY: same slot store as above, (A)-(D).
                     unsafe { *self.data.add(self.row_idx[i]) = PyString::none(py) };
                 }
             }
-        });
-
-        // unlock GIL
-        std::mem::drop(guard);
+            Ok(true)
+        })?;
+        if !flushed {
+            return;
+        }
 
         if !string_infos.is_empty() {
             let mut start = 0;
@@ -306,6 +322,11 @@ impl StringColumn {
             {
                 if len != usize::MAX {
                     let end = start + len;
+                    // SAFETY: the slot holds the string created in the loop above from
+                    // `info`, which was detected on these same bytes. Python has no
+                    // reference to it yet, so filling it without the GIL is unobserved
+                    // (for `len == 0` it is CPython's shared empty string, but zero
+                    // bytes are copied). `None` slots are skipped, so never `Py_None`.
                     unsafe {
                         (*self.data.add(self.row_idx[i]))
                             .write(&self.string_buf[start..end], info.unwrap())

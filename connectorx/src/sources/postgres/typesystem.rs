@@ -45,6 +45,8 @@ pub enum PostgresTypeSystem {
     VarcharArray(bool),
     /// Postgres `text[]`.
     TextArray(bool),
+    /// Postgres `date[]`.
+    DateArray(bool),
     /// Postgres `date`.
     Date(bool),
     /// Postgres `"char"` (single byte), read as `i8`.
@@ -109,6 +111,7 @@ impl_typesystem! {
         { Float8Array => Vec<Option<f64>> }
         { NumericArray => Vec<Option<Decimal>> }
         { VarcharArray | TextArray => Vec<Option<String>>}
+        { DateArray => Vec<Option<NaiveDate>> }
         { Bool => bool }
         { Char => i8 }
         { Text | BpChar | VarChar | Enum | Name | Range | TsVector => &'r str }
@@ -148,9 +151,12 @@ impl<'a> From<&'a Type> for PostgresTypeSystem {
             "_numeric" => NumericArray(true),
             "_varchar" => VarcharArray(true),
             "_text" => TextArray(true),
+            "_date" => DateArray(true),
             "bool" => Bool(true),
             "char" => Char(true),
-            "text" | "citext" | "ltree" | "lquery" | "ltxtquery" | "name" => Text(true),
+            // `unknown` is the type of an untyped literal such as `SELECT 'x'` on
+            // Greenplum and older Postgres; its wire format is plain text.
+            "text" | "citext" | "ltree" | "lquery" | "ltxtquery" | "name" | "unknown" => Text(true),
             "bpchar" => BpChar(true),
             "varchar" => VarChar(true),
             "bytea" => ByteA(true),
@@ -201,6 +207,14 @@ mod tests {
     use postgres::types::Type;
 
     #[test]
+    fn unknown_maps_to_text() {
+        assert!(matches!(
+            PostgresTypeSystem::from(&Type::UNKNOWN),
+            PostgresTypeSystem::Text(true)
+        ));
+    }
+
+    #[test]
     fn tsvector_uses_text_wire_type() {
         let schema = PostgresTypeSystem::from(&Type::TS_VECTOR);
         assert!(matches!(schema, PostgresTypeSystem::TsVector(true)));
@@ -243,6 +257,10 @@ mod tests {
             (
                 P::TextArray,
                 "Vec<core::option::Option<alloc::string::String>>",
+            ),
+            (
+                P::DateArray,
+                "Vec<core::option::Option<chrono::naive::date::NaiveDate>>",
             ),
             (P::Bool, "bool"),
             (P::Char, "i8"),
@@ -299,6 +317,7 @@ mod tests {
             (Type::NUMERIC_ARRAY, P::NumericArray(true)),
             (Type::VARCHAR_ARRAY, P::VarcharArray(true)),
             (Type::TEXT_ARRAY, P::TextArray(true)),
+            (Type::DATE_ARRAY, P::DateArray(true)),
             (Type::BOOL, P::Bool(true)),
             (Type::CHAR, P::Char(true)),
             (Type::TEXT, P::Text(true)),

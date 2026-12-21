@@ -5,6 +5,12 @@
 * `csv`: [Postgres CSV COPY protocol](https://www.postgresql.org/docs/current/sql-copy.html), recommend to use when network is slow (`csv` usually results in smaller size than `binary`).
 * `cursor`: Conventional wire protocol (slowest one), recommend to use only when `binary` and `csv` is not supported by the source (e.g. Redshift).
 
+With `binary`, each partition reads the `COPY` output straight from the socket, which takes about
+half the client CPU of going through `tokio_postgres`. This applies to plaintext connections to a
+single host with trust, password, MD5 or SCRAM-SHA-256 authentication. Anything else, including
+a server that offers TLS, reads through `tokio_postgres` as before; `RUST_LOG=connectorx=debug`
+logs which path a read takes.
+
 ## Postgres Connection
 ```{hint}
 Adding `sslmode=require` to connection uri parameter force SSL connection. Example: `postgresql://username:password@host:port/db?sslmode=require`. `sslmode=disable` to disable SSL connection.
@@ -20,6 +26,26 @@ conn = 'postgres://username:password@server:port/database'         # connection 
 query = "SELECT * FROM table"                                   # query string
 cx.read_sql(conn, query)                                        # read data from Postgres
 ```
+
+If the connection URL has no password, ConnectorX looks it up in the [libpq password file](https://www.postgresql.org/docs/current/libpq-pgpass.html), like `psql` does: `PGPASSFILE` if set, otherwise `~/.pgpass` (`%APPDATA%\postgresql\pgpass.conf` on Windows). On Unix the file must not be readable by group or others (`chmod 0600`). A password in the URL always takes precedence.
+
+```py
+cx.read_sql('postgresql://username@server:port/database', query)  # password from ~/.pgpass
+```
+
+## Partitioning
+
+- **Without a partition column:** `partition_on="ctid"` splits a query that reads one table by ranges of the table's pages, so each connection reads its own share of the heap. No numeric column, no index and no MIN/MAX query is needed. It needs PostgreSQL 14 or later and a query of the form `SELECT ... FROM table [WHERE ...]`: no joins, subqueries in `FROM`, `DISTINCT`, `GROUP BY`, aggregates, window functions, `LIMIT` or `OFFSET`. It works on tables and materialized views; for a partitioned table, read its partitions.
+
+  ```py
+  cx.read_sql(postgres_url, "SELECT * FROM lineitem", partition_on="ctid", partition_num=8)
+  ```
+
+- **Balanced ranges:** when the query reads one table and `partition_on` is one of its columns, the ranges are placed using the column's statistics in `pg_stats` (its histogram and most common values), so the partitions hold about the same number of rows even when the values are skewed or have gaps. Without statistics (run `ANALYZE`), or when they don't cover the column's current range, the range is split into equal widths.
+
+- **No range query when the statistics suffice:** without `partition_range`, ConnectorX normally runs `MIN`/`MAX` of the partition column over the whole query first, which for a join executes it once more. When the partition column is a column of one of the query's tables (joins included) and the query has no `WHERE`, `HAVING` or `LIMIT`, the range is estimated from `pg_stats` instead, at no cost. With a `WHERE` clause the range is looked up, since the filter may narrow it. Either way, the first and last partitions are open-ended (`col < b1`, `col >= bn`), so rows outside the range seen or estimated are still read. Rows where the partition column is NULL are not read, as before. A `partition_range` you give is applied as given.
+
+- **One consistent snapshot:** with more than one partition, every partition, and the queries for the schema and the row count, read from the same exported snapshot (`pg_export_snapshot()`). The combined result is the table as of one moment, even while it is being written to. On servers that can't export a snapshot, such as Redshift, the partitions run in separate transactions as before.
 
 ## Postgres-Pandas Type Mapping
 

@@ -1,7 +1,11 @@
 //! Source implementation for Postgres database, including the TLS support (client only).
 
 mod connection;
+mod copy_binary;
 mod errors;
+mod pgpass;
+pub mod plan;
+mod raw;
 mod typesystem;
 
 pub use self::errors::PostgresSourceError;
@@ -19,13 +23,15 @@ use crate::{
 };
 use anyhow::anyhow;
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use copy_binary::BinaryCopyReader;
 use csv::{ReaderBuilder, StringRecord, StringRecordsIntoIter};
 use fehler::{throw, throws};
 use hex::decode;
+use log::debug;
 use postgres::{
-    binary_copy::{BinaryCopyOutIter, BinaryCopyOutRow},
     fallible_iterator::FallibleIterator,
     tls::{MakeTlsConnect, TlsConnect},
+    types::{FromSql, WrongType},
     Config, CopyOutReader, Row, RowIter, SimpleQueryMessage, Socket,
 };
 use r2d2::{Pool, PooledConnection};
@@ -33,6 +39,7 @@ use r2d2_postgres::PostgresConnectionManager;
 use rust_decimal::Decimal;
 use serde_json::{from_str, Value};
 use sqlparser::dialect::PostgreSqlDialect;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::convert::TryFrom;
 use std::marker::PhantomData;
@@ -248,7 +255,51 @@ where
     schema: Vec<PostgresTypeSystem>,
     pg_schema: Vec<postgres::types::Type>,
     pre_execution_queries: Option<Vec<String>>,
+    snapshot: Option<Snapshot<C>>,
+    config: Config,
+    /// A raw connection, when the binary protocol can read through raw connections (#1247): the
+    /// partitions then do, and the pool only serves the schema lookup and the snapshot.
+    raw: Option<raw::RawConn>,
     _protocol: PhantomData<P>,
+}
+
+/// A transaction whose snapshot every partition imports, so that the partitions, the schema
+/// lookup and the row count all see the database in the same state (#1236). Its connection must
+/// stay open until every partition has imported the snapshot.
+struct Snapshot<C>
+where
+    C: MakeTlsConnect<Socket> + Clone + 'static + Sync + Send,
+    C::TlsConnect: Send,
+    C::Stream: Send,
+    <C::TlsConnect as TlsConnect<Socket>>::Future: Send,
+{
+    conn: PgConn<C>,
+    id: String,
+}
+
+/// Start a `REPEATABLE READ` transaction on `conn` and export its snapshot. Returns `None`, with
+/// `conn` back outside any transaction, when the server can't do this (Redshift and other
+/// Postgres-compatible servers, or a pooler in statement mode); the partitions then run in
+/// independent transactions, as before.
+fn export_snapshot<C>(conn: &mut PgConn<C>) -> Option<String>
+where
+    C: MakeTlsConnect<Socket> + Clone + 'static + Sync + Send,
+    C::TlsConnect: Send,
+    C::Stream: Send,
+    <C::TlsConnect as TlsConnect<Socket>>::Future: Send,
+{
+    let exported = conn
+        .batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+        .and_then(|_| conn.query_one("SELECT pg_export_snapshot()", &[]))
+        .and_then(|row| row.try_get::<_, String>(0));
+    match exported {
+        Ok(id) => Some(id),
+        Err(e) => {
+            debug!("cannot export a snapshot, partitions will use separate transactions: {e}");
+            let _ = conn.batch_execute("ROLLBACK");
+            None
+        }
+    }
 }
 
 /// Takes a connection from the pool and runs the pre-execution queries on it.
@@ -274,6 +325,7 @@ where
 
 impl<P, C> PostgresSource<P, C>
 where
+    P: 'static,
     C: MakeTlsConnect<Socket> + Clone + 'static + Sync + Send,
     C::TlsConnect: Send,
     C::Stream: Send,
@@ -282,8 +334,35 @@ where
     /// Create a source with a pool of up to `nconn` connections.
     #[throws(PostgresSourceError)]
     pub fn new(config: Config, tls: C, nconn: usize) -> Self {
-        let manager = PostgresConnectionManager::new(config, tls);
-        let pool = Pool::builder().max_size(nconn as u32).build(manager)?;
+        // The binary protocol reads through raw connections where it can. Try one now: if it
+        // works, the partitions won't take connections from the pool, so it opens only one ahead.
+        let raw = if std::any::TypeId::of::<P>() == std::any::TypeId::of::<BinaryProtocol>() {
+            match raw::RawConn::connect(&config) {
+                Ok(raw::Connect::Ready(conn)) => {
+                    debug!("reading binary COPY output through raw connections");
+                    Some(conn)
+                }
+                Ok(raw::Connect::Unsupported(reason)) => {
+                    debug!("reading through tokio_postgres: {reason}");
+                    None
+                }
+                Err(e) => {
+                    // The pooled connection will run into the same problem and report it.
+                    debug!("reading through tokio_postgres: raw connection failed: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let min_idle = if raw.is_some() { 1 } else { nconn as u32 };
+
+        let manager = PostgresConnectionManager::new(config.clone(), tls);
+        // One connection more than the partitions, for the transaction that exports the shared
+        // snapshot. It is opened only when there is more than one partition.
+        let pool = crate::sources::pool::builder(nconn + 1)
+            .min_idle(Some(min_idle))
+            .build(manager)?;
 
         Self {
             pool,
@@ -293,9 +372,42 @@ where
             schema: vec![],
             pg_schema: vec![],
             pre_execution_queries: None,
+            snapshot: None,
+            config,
+            raw,
             _protocol: PhantomData,
         }
     }
+}
+
+/// `n` raw connections, opened in parallel, with the pre-execution queries run on each.
+fn raw_connections(
+    config: &Config,
+    n: usize,
+    pre_execution_queries: &Option<Vec<String>>,
+) -> Result<Vec<Option<raw::RawConn>>, PostgresSourceError> {
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..n)
+            .map(|_| scope.spawn(|| raw::RawConn::connect(config)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                match handle
+                    .join()
+                    .map_err(|_| anyhow!("opening a connection panicked"))??
+                {
+                    raw::Connect::Ready(mut conn) => {
+                        for query in pre_execution_queries.iter().flatten() {
+                            conn.batch_execute(query)?;
+                        }
+                        Ok(Some(conn))
+                    }
+                    raw::Connect::Unsupported(_) => Ok(None),
+                }
+            })
+            .collect()
+    })
 }
 
 impl<P, C> Source for PostgresSource<P, C>
@@ -336,7 +448,22 @@ where
     fn fetch_metadata(&mut self) {
         assert!(!self.queries.is_empty());
 
-        let mut conn = pooled_conn(&self.pool, &self.pre_execution_queries)?;
+        // With more than one partition, export a snapshot first and look up the schema inside it.
+        let mut own = None;
+        if self.snapshot.is_none() {
+            let mut conn = pooled_conn(&self.pool, &self.pre_execution_queries)?;
+            match (self.queries.len() > 1)
+                .then(|| export_snapshot(&mut conn))
+                .flatten()
+            {
+                Some(id) => self.snapshot = Some(Snapshot { conn, id }),
+                None => own = Some(conn),
+            }
+        }
+        let conn = match own.as_mut() {
+            Some(conn) => conn,
+            None => &mut self.snapshot.as_mut().expect("set above").conn,
+        };
         let first_query = &self.queries[0];
 
         let stmt = conn.prepare(first_query.as_str())?;
@@ -362,8 +489,13 @@ where
         match &self.origin_query {
             Some(q) => {
                 let cxq = CXQuery::Naked(q.clone());
-                let mut conn = pooled_conn(&self.pool, &self.pre_execution_queries)?;
-                let nrows = get_total_rows(&mut conn, &cxq)?;
+                let nrows = match self.snapshot.as_mut() {
+                    Some(snapshot) => get_total_rows(&mut snapshot.conn, &cxq)?,
+                    None => {
+                        let mut conn = pooled_conn(&self.pool, &self.pre_execution_queries)?;
+                        get_total_rows(&mut conn, &cxq)?
+                    }
+                };
                 Some(nrows)
             }
             None => None,
@@ -381,16 +513,64 @@ where
     #[throws(PostgresSourceError)]
     fn partition(self) -> Vec<Self::Partition> {
         let mut ret = vec![];
+        let snapshot = self.snapshot;
+        let import = snapshot.as_ref().map(|snapshot| {
+            format!(
+                "BEGIN ISOLATION LEVEL REPEATABLE READ; SET TRANSACTION SNAPSHOT '{}'",
+                snapshot.id.replace('\'', "''")
+            )
+        });
+        // Raw connections for the partitions, if the one opened by `new` worked.
+        let mut raws: Vec<Option<raw::RawConn>> = match self.raw {
+            Some(mut first) => {
+                for query in self.pre_execution_queries.iter().flatten() {
+                    first.batch_execute(query)?;
+                }
+                let mut raws = vec![Some(first)];
+                let more = self.queries.len().saturating_sub(1);
+                raws.extend(raw_connections(
+                    &self.config,
+                    more,
+                    &self.pre_execution_queries,
+                )?);
+                raws
+            }
+            None => vec![],
+        };
+        raws.reverse(); // so that `pop` hands them out in order
         for query in self.queries {
-            let conn = pooled_conn(&self.pool, &self.pre_execution_queries)?;
             let rewritten = maybe_rewrite_text_query(&query, &self.names, &self.schema);
-
-            ret.push(PostgresSourcePartition::<P, C>::new(
-                conn,
-                &rewritten,
-                &self.schema,
-                &self.pg_schema,
-            ));
+            let partition = match raws.pop().flatten() {
+                Some(mut conn) => {
+                    if let Some(import) = &import {
+                        // The exporting transaction is still open, so the import can't miss it.
+                        conn.batch_execute(import)?;
+                    }
+                    PostgresSourcePartition::<P, C>::new_raw(
+                        conn,
+                        &rewritten,
+                        &self.schema,
+                        &self.pg_schema,
+                    )
+                }
+                None => {
+                    let mut conn = pooled_conn(&self.pool, &self.pre_execution_queries)?;
+                    if let Some(import) = &import {
+                        conn.batch_execute(import)?;
+                    }
+                    PostgresSourcePartition::<P, C>::new(
+                        conn,
+                        &rewritten,
+                        &self.schema,
+                        &self.pg_schema,
+                    )
+                }
+            };
+            ret.push(partition);
+        }
+        if let Some(mut snapshot) = snapshot {
+            // Every partition holds the snapshot now; the exporting transaction can end.
+            snapshot.conn.batch_execute("COMMIT")?;
         }
         ret
     }
@@ -404,7 +584,9 @@ where
     C::Stream: Send,
     <C::TlsConnect as TlsConnect<Socket>>::Future: Send,
 {
-    conn: PgConn<C>,
+    /// The pooled connection, unless the partition reads through `raw`.
+    conn: Option<PgConn<C>>,
+    raw: Option<raw::RawConn>,
     query: CXQuery<String>,
     schema: Vec<PostgresTypeSystem>,
     pg_schema: Vec<postgres::types::Type>,
@@ -428,13 +610,61 @@ where
         pg_schema: &[postgres::types::Type],
     ) -> Self {
         Self {
-            conn,
+            conn: Some(conn),
+            raw: None,
             query: query.clone(),
             schema: schema.to_vec(),
             pg_schema: pg_schema.to_vec(),
             nrows: 0,
             ncols: schema.len(),
             _protocol: PhantomData,
+        }
+    }
+
+    /// Create a partition that runs `query` on a raw connection (binary protocol only).
+    fn new_raw(
+        conn: raw::RawConn,
+        query: &CXQuery<String>,
+        schema: &[PostgresTypeSystem],
+        pg_schema: &[postgres::types::Type],
+    ) -> Self {
+        Self {
+            conn: None,
+            raw: Some(conn),
+            query: query.clone(),
+            schema: schema.to_vec(),
+            pg_schema: pg_schema.to_vec(),
+            nrows: 0,
+            ncols: schema.len(),
+            _protocol: PhantomData,
+        }
+    }
+
+    /// The pooled connection. Only the binary protocol reads through raw connections, so every
+    /// other protocol has one.
+    fn pooled(&mut self) -> &mut PgConn<C> {
+        self.conn
+            .as_mut()
+            .expect("only binary partitions read through raw connections")
+    }
+
+    /// The row count of the partition's query.
+    #[throws(PostgresSourceError)]
+    fn count_rows(&mut self) -> usize {
+        match self.raw.as_mut() {
+            Some(raw) => {
+                let sql = count_query(&self.query, &PostgreSqlDialect {})?;
+                let value = raw
+                    .query_value(sql.as_str())?
+                    .ok_or_else(|| anyhow!("the count query returned no row"))?;
+                value
+                    .parse::<usize>()
+                    .map_err(|_| anyhow!("the count query returned {value:?}"))?
+            }
+            None => {
+                let query = self.query.clone();
+                get_total_rows(self.pooled(), &query)?
+            }
         }
     }
 }
@@ -452,16 +682,23 @@ where
 
     #[throws(PostgresSourceError)]
     fn result_rows(&mut self) -> () {
-        self.nrows = get_total_rows(&mut self.conn, &self.query)?;
+        self.nrows = self.count_rows()?;
     }
 
     #[throws(PostgresSourceError)]
     fn parser(&mut self) -> Self::Parser<'_> {
         let query = format!("COPY ({}) TO STDOUT WITH BINARY", self.query);
-        let reader = self.conn.copy_out(&*query)?; // unless reading the data, it seems like issue the query is fast
-        let iter = BinaryCopyOutIter::new(reader, &self.pg_schema);
+        let reader = match self.raw.as_mut() {
+            Some(raw) => CopySource::Raw(raw.copy_out(&query)?),
+            None => CopySource::Pooled(
+                self.conn
+                    .as_mut()
+                    .expect("a partition has a connection")
+                    .copy_out(&*query)?,
+            ),
+        };
 
-        PostgresBinarySourcePartitionParser::new(iter, &self.schema)
+        PostgresBinarySourcePartitionParser::new(reader, &self.pg_schema, &self.schema)
     }
 
     fn nrows(&self) -> usize {
@@ -486,13 +723,17 @@ where
 
     #[throws(PostgresSourceError)]
     fn result_rows(&mut self) {
-        self.nrows = get_total_rows(&mut self.conn, &self.query)?;
+        self.nrows = self.count_rows()?;
     }
 
     #[throws(PostgresSourceError)]
     fn parser(&mut self) -> Self::Parser<'_> {
         let query = format!("COPY ({}) TO STDOUT WITH CSV", self.query);
-        let reader = self.conn.copy_out(&*query)?; // unless reading the data, it seems like issue the query is fast
+        let reader = self
+            .conn
+            .as_mut()
+            .expect("a CSV partition has a pooled connection")
+            .copy_out(&*query)?; // unless reading the data, it seems like issue the query is fast
         let iter = ReaderBuilder::new()
             .has_headers(false)
             .from_reader(reader)
@@ -523,14 +764,17 @@ where
 
     #[throws(PostgresSourceError)]
     fn result_rows(&mut self) {
-        self.nrows = get_total_rows(&mut self.conn, &self.query)?;
+        self.nrows = self.count_rows()?;
     }
 
     #[throws(PostgresSourceError)]
     fn parser(&mut self) -> Self::Parser<'_> {
+        let query = self.query.clone();
         let iter = self
             .conn
-            .query_raw::<_, bool, _>(self.query.as_str(), vec![])?; // unless reading the data, it seems like issue the query is fast
+            .as_mut()
+            .expect("a cursor partition has a pooled connection")
+            .query_raw::<_, bool, _>(query.as_str(), vec![])?; // unless reading the data, it seems like issue the query is fast
         PostgresRawSourceParser::new(iter, &self.schema)
     }
 
@@ -542,26 +786,68 @@ where
         self.ncols
     }
 }
+/// Where binary `COPY` output comes from: a pooled `tokio_postgres` connection, or a raw one.
+pub enum CopySource<'a> {
+    /// Through `tokio_postgres`.
+    Pooled(CopyOutReader<'a>),
+    /// Straight from the socket, see [`raw`].
+    Raw(raw::RawCopyOut<'a>),
+}
+
+impl std::io::Read for CopySource<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            CopySource::Pooled(r) => r.read(buf),
+            CopySource::Raw(r) => r.read(buf),
+        }
+    }
+}
+
+impl std::io::BufRead for CopySource<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        match self {
+            CopySource::Pooled(r) => r.fill_buf(),
+            CopySource::Raw(r) => r.fill_buf(),
+        }
+    }
+
+    fn consume(&mut self, amt: usize) {
+        match self {
+            CopySource::Pooled(r) => r.consume(amt),
+            CopySource::Raw(r) => r.consume(amt),
+        }
+    }
+}
+
 /// Parser for `COPY ... TO STDOUT (FORMAT binary)` output.
 pub struct PostgresBinarySourcePartitionParser<'a> {
-    iter: BinaryCopyOutIter<'a>,
-    rowbuf: Vec<BinaryCopyOutRow>,
+    copy: BinaryCopyReader<CopySource<'a>>,
+    /// The Postgres type each column is requested as, which `FromSql` decodes from.
+    types: Vec<postgres::types::Type>,
+    /// Whether a column's type was checked against the Rust type it is read as. `accepts`
+    /// compares type names for some types, so it runs once per column rather than per value.
+    checked: Vec<Cell<bool>>,
+    nrows: usize,
     ncols: usize,
     current_col: usize,
     current_row: usize,
-    is_finished: bool,
 }
 
 impl<'a> PostgresBinarySourcePartitionParser<'a> {
-    /// Wrap a binary copy stream.
-    pub fn new(iter: BinaryCopyOutIter<'a>, schema: &[PostgresTypeSystem]) -> Self {
+    /// Wrap a binary copy stream whose columns have the Postgres types `pg_schema`.
+    pub fn new(
+        reader: CopySource<'a>,
+        pg_schema: &[postgres::types::Type],
+        schema: &[PostgresTypeSystem],
+    ) -> Self {
         Self {
-            iter,
-            rowbuf: Vec::with_capacity(DB_BUFFER_SIZE),
+            copy: BinaryCopyReader::new(reader, pg_schema.len()),
+            types: pg_schema.to_vec(),
+            checked: vec![Cell::new(false); pg_schema.len()],
+            nrows: 0,
             ncols: schema.len(),
             current_row: 0,
             current_col: 0,
-            is_finished: false,
         }
     }
 
@@ -572,6 +858,50 @@ impl<'a> PostgresBinarySourcePartitionParser<'a> {
         self.current_col = (self.current_col + 1) % self.ncols;
         ret
     }
+
+    /// Decode the value at `(ridx, cidx)` of the current batch.
+    #[inline]
+    fn get<'r, T: FromSql<'r>>(
+        &'r self,
+        ridx: usize,
+        cidx: usize,
+    ) -> Result<T, PostgresSourceError> {
+        let ty = &self.types[cidx];
+        if !self.checked[cidx].get() {
+            if !T::accepts(ty) {
+                throw!(anyhow!(
+                    "error deserializing column {cidx}: {}",
+                    WrongType::new::<T>(ty.clone())
+                ));
+            }
+            self.checked[cidx].set(true);
+        }
+        match self.copy.value(ridx, cidx) {
+            Some(raw) => T::from_sql(ty, raw),
+            None => T::from_sql_null(ty),
+        }
+        .map_err(|e| anyhow!("error deserializing column {cidx}: {e}").into())
+    }
+
+    /// Decode a NUMERIC value of the current batch; `None` for NULL.
+    #[inline]
+    fn get_decimal(
+        &self,
+        ridx: usize,
+        cidx: usize,
+    ) -> Result<Option<Decimal>, PostgresSourceError> {
+        if self.types[cidx] == postgres::types::Type::NUMERIC {
+            match self.copy.value(ridx, cidx) {
+                None => return Ok(None),
+                Some(raw) => {
+                    if let Some(v) = copy_binary::decode_numeric(raw) {
+                        return Ok(Some(v));
+                    }
+                }
+            }
+        }
+        self.get(ridx, cidx)
+    }
 }
 
 impl<'a> PartitionParser<'a> for PostgresBinarySourcePartitionParser<'a> {
@@ -581,34 +911,18 @@ impl<'a> PartitionParser<'a> for PostgresBinarySourcePartitionParser<'a> {
     #[throws(PostgresSourceError)]
     fn fetch_next(&mut self) -> (usize, bool) {
         assert!(self.current_col == 0);
-        let remaining_rows = self.rowbuf.len() - self.current_row;
+        let remaining_rows = self.nrows - self.current_row;
         if remaining_rows > 0 {
-            return (remaining_rows, self.is_finished);
-        } else if self.is_finished {
-            return (0, self.is_finished);
+            return (remaining_rows, self.copy.is_finished());
+        } else if self.copy.is_finished() {
+            return (0, true);
         }
 
-        // clear the buffer
-        if !self.rowbuf.is_empty() {
-            self.rowbuf.drain(..);
-        }
-        for _ in 0..DB_BUFFER_SIZE {
-            match self.iter.next()? {
-                Some(row) => {
-                    self.rowbuf.push(row);
-                }
-                None => {
-                    self.is_finished = true;
-                    break;
-                }
-            }
-        }
-
-        // reset current cursor positions
+        self.nrows = self.copy.next_batch(DB_BUFFER_SIZE)?;
         self.current_row = 0;
         self.current_col = 0;
 
-        (self.rowbuf.len(), self.is_finished)
+        (self.nrows, self.copy.is_finished())
     }
 }
 
@@ -621,8 +935,7 @@ macro_rules! impl_produce {
                 #[throws(PostgresSourceError)]
                 fn produce(&'r mut self) -> $t {
                     let (ridx, cidx) = self.next_loc()?;
-                    let row = &self.rowbuf[ridx];
-                    let val = row.try_get(cidx)?;
+                    let val = self.get(ridx, cidx)?;
                     val
                 }
             }
@@ -633,8 +946,7 @@ macro_rules! impl_produce {
                 #[throws(PostgresSourceError)]
                 fn produce(&'r mut self) -> Option<$t> {
                     let (ridx, cidx) = self.next_loc()?;
-                    let row = &self.rowbuf[ridx];
-                    let val = row.try_get(cidx)?;
+                    let val = self.get(ridx, cidx)?;
                     val
                 }
             }
@@ -650,7 +962,6 @@ impl_produce!(
     u32,
     f32,
     f64,
-    Decimal,
     bool,
     &'r str,
     Vec<u8>,
@@ -670,7 +981,31 @@ impl_produce!(
     Vec<Option<f32>>,
     Vec<Option<f64>>,
     Vec<Option<String>>,
+    Vec<Option<NaiveDate>>,
 );
+
+impl<'r> Produce<'r, Decimal> for PostgresBinarySourcePartitionParser<'_> {
+    type Error = PostgresSourceError;
+
+    #[throws(PostgresSourceError)]
+    fn produce(&'r mut self) -> Decimal {
+        let (ridx, cidx) = self.next_loc()?;
+        match self.get_decimal(ridx, cidx)? {
+            Some(v) => v,
+            None => self.get(ridx, cidx)?, // NULL: `FromSql` raises the usual error
+        }
+    }
+}
+
+impl<'r> Produce<'r, Option<Decimal>> for PostgresBinarySourcePartitionParser<'_> {
+    type Error = PostgresSourceError;
+
+    #[throws(PostgresSourceError)]
+    fn produce(&'r mut self) -> Option<Decimal> {
+        let (ridx, cidx) = self.next_loc()?;
+        self.get_decimal(ridx, cidx)?
+    }
+}
 
 impl<'r> Produce<'r, NaiveDateTime> for PostgresBinarySourcePartitionParser<'_> {
     type Error = PostgresSourceError;
@@ -678,8 +1013,7 @@ impl<'r> Produce<'r, NaiveDateTime> for PostgresBinarySourcePartitionParser<'_> 
     #[throws(PostgresSourceError)]
     fn produce(&'r mut self) -> NaiveDateTime {
         let (ridx, cidx) = self.next_loc()?;
-        let row = &self.rowbuf[ridx];
-        let val = row.try_get(cidx)?;
+        let val = self.get(ridx, cidx)?;
         match val {
             postgres::types::Timestamp::PosInfinity => NaiveDateTime::MAX,
             postgres::types::Timestamp::NegInfinity => NaiveDateTime::MIN,
@@ -694,8 +1028,7 @@ impl<'r> Produce<'r, Option<NaiveDateTime>> for PostgresBinarySourcePartitionPar
     #[throws(PostgresSourceError)]
     fn produce(&'r mut self) -> Option<NaiveDateTime> {
         let (ridx, cidx) = self.next_loc()?;
-        let row = &self.rowbuf[ridx];
-        let val = row.try_get(cidx)?;
+        let val = self.get(ridx, cidx)?;
         match val {
             Some(postgres::types::Timestamp::PosInfinity) => Some(NaiveDateTime::MAX),
             Some(postgres::types::Timestamp::NegInfinity) => Some(NaiveDateTime::MIN),
@@ -711,8 +1044,7 @@ impl<'r> Produce<'r, DateTime<Utc>> for PostgresBinarySourcePartitionParser<'_> 
     #[throws(PostgresSourceError)]
     fn produce(&'r mut self) -> DateTime<Utc> {
         let (ridx, cidx) = self.next_loc()?;
-        let row = &self.rowbuf[ridx];
-        let val = row.try_get(cidx)?;
+        let val = self.get(ridx, cidx)?;
         match val {
             postgres::types::Timestamp::PosInfinity => DateTime::<Utc>::MAX_UTC,
             postgres::types::Timestamp::NegInfinity => DateTime::<Utc>::MIN_UTC,
@@ -727,8 +1059,7 @@ impl<'r> Produce<'r, Option<DateTime<Utc>>> for PostgresBinarySourcePartitionPar
     #[throws(PostgresSourceError)]
     fn produce(&'r mut self) -> Option<DateTime<Utc>> {
         let (ridx, cidx) = self.next_loc()?;
-        let row = &self.rowbuf[ridx];
-        let val = row.try_get(cidx)?;
+        let val = self.get(ridx, cidx)?;
         match val {
             Some(postgres::types::Timestamp::PosInfinity) => Some(DateTime::<Utc>::MAX_UTC),
             Some(postgres::types::Timestamp::NegInfinity) => Some(DateTime::<Utc>::MIN_UTC),
@@ -744,8 +1075,7 @@ impl<'r> Produce<'r, NaiveDate> for PostgresBinarySourcePartitionParser<'_> {
     #[throws(PostgresSourceError)]
     fn produce(&'r mut self) -> NaiveDate {
         let (ridx, cidx) = self.next_loc()?;
-        let row = &self.rowbuf[ridx];
-        let val = row.try_get(cidx)?;
+        let val = self.get(ridx, cidx)?;
         match val {
             postgres::types::Date::PosInfinity => NaiveDate::MAX,
             postgres::types::Date::NegInfinity => NaiveDate::MIN,
@@ -760,8 +1090,7 @@ impl<'r> Produce<'r, Option<NaiveDate>> for PostgresBinarySourcePartitionParser<
     #[throws(PostgresSourceError)]
     fn produce(&'r mut self) -> Option<NaiveDate> {
         let (ridx, cidx) = self.next_loc()?;
-        let row = &self.rowbuf[ridx];
-        let val = row.try_get(cidx)?;
+        let val = self.get(ridx, cidx)?;
         match val {
             Some(postgres::types::Date::PosInfinity) => Some(NaiveDate::MAX),
             Some(postgres::types::Date::NegInfinity) => Some(NaiveDate::MIN),
@@ -953,7 +1282,7 @@ macro_rules! impl_csv_vec_produce {
     };
 }
 
-impl_csv_vec_produce!(i8, i16, i32, i64, f32, f64, Decimal, String,);
+impl_csv_vec_produce!(i8, i16, i32, i64, f32, f64, Decimal, String, NaiveDate,);
 
 impl Produce<'_, bool> for PostgresCSVSourceParser<'_> {
     type Error = PostgresSourceError;
@@ -1401,6 +1730,7 @@ impl_produce!(
     Vec<Option<f32>>,
     Vec<Option<f64>>,
     Vec<Option<Decimal>>,
+    Vec<Option<NaiveDate>>,
 );
 
 impl<'r> Produce<'r, DateTime<Utc>> for PostgresRawSourceParser<'_> {
@@ -1515,12 +1845,13 @@ where
 
     #[throws(PostgresSourceError)]
     fn result_rows(&mut self) {
-        self.nrows = get_total_rows(&mut self.conn, &self.query)?;
+        self.nrows = self.count_rows()?;
     }
 
     #[throws(PostgresSourceError)]
     fn parser(&mut self) -> Self::Parser<'_> {
-        let rows = self.conn.simple_query(self.query.as_str())?; // unless reading the data, it seems like issue the query is fast
+        let query = self.query.clone();
+        let rows = self.pooled().simple_query(query.as_str())?; // unless reading the data, it seems like issue the query is fast
         PostgresSimpleSourceParser::new(rows, &self.schema)
     }
 
@@ -1933,7 +2264,7 @@ macro_rules! impl_simple_vec_produce {
         )+
     };
 }
-impl_simple_vec_produce!(i16, i32, i64, f32, f64, Decimal, String,);
+impl_simple_vec_produce!(i16, i32, i64, f32, f64, Decimal, String, NaiveDate,);
 
 impl<'r> Produce<'r, Vec<Option<bool>>> for PostgresSimpleSourceParser {
     type Error = PostgresSourceError;

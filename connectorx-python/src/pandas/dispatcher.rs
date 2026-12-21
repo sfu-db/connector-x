@@ -64,7 +64,13 @@ where
             .collect::<CXResult<Vec<_>>>()?;
         let names = self.src.names();
 
-        let mut total_rows = if self.dst.needs_count() {
+        let mut total_rows = if self.dst.needs_count() && self.queries.len() > 1 {
+            // Counting the whole query would execute it once more, one connection doing all the
+            // work. Each partition counts its own rows instead, in parallel, on the connection
+            // (and, on Postgres, in the snapshot) it then reads them with (#1238).
+            debug!("Count the rows of each partition");
+            None
+        } else if self.dst.needs_count() {
             // return None if cannot derive total count
             debug!("Try get row rounts for entire result");
             self.src.result_rows()?
@@ -76,9 +82,11 @@ where
         if self.dst.needs_count() && total_rows.is_none() {
             debug!("Manually count rows of each partitioned query and sum up");
             // run queries
-            src_partitions
-                .par_iter_mut()
-                .try_for_each(|partition| -> Result<(), S::Error> { partition.result_rows() })?;
+            connectorx::thread_pool::install(|| {
+                src_partitions
+                    .par_iter_mut()
+                    .try_for_each(|partition| -> Result<(), S::Error> { partition.result_rows() })
+            })?;
 
             // get number of row of each partition from the source
             let part_rows: Vec<usize> = src_partitions
@@ -114,7 +122,8 @@ where
 
         // release GIL
         py.detach(move || -> Result<(), TP::Error> {
-            // parse and write
+            // parse and write, on ConnectorX's own pool (see `connectorx::thread_pool`)
+            connectorx::thread_pool::install(|| {
             dst_partitions
                 .into_par_iter()
                 .zip_eq(src_partitions)
@@ -175,7 +184,8 @@ where
                     dst.finalize()?;
                     debug!("Partition {} finished", i);
                     Ok(())
-                })?;
+                })
+            })?;
             Ok(())
         })?;
         debug!("Writing finished");

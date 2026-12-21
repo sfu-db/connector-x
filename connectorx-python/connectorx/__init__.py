@@ -122,7 +122,8 @@ def partition_sql(
     query
       a SQL query or a list of SQL queries.
     partition_on
-      the column on which to partition the result.
+      the column on which to partition the result. On PostgreSQL 14+, "ctid" splits a query
+      that reads one table by its pages instead, with no partition column needed.
     partition_num
       how many partitions to generate.
     partition_range
@@ -319,7 +320,8 @@ def read_sql(
       backend-specific transfer protocol directive; defaults to 'binary' (except for redshift
       connection strings, where 'cursor' will be used instead).
     partition_on
-      the column on which to partition the result.
+      the column on which to partition the result. On PostgreSQL 14+, "ctid" splits a query
+      that reads one table by its pages instead, with no partition column needed.
     partition_range
       the value range of the partition column.
     partition_num
@@ -330,7 +332,8 @@ def read_sql(
       strategy of rewriting the federated query for join pushdown.
     pre_execution_query
       SQL query or list of SQL queries executed before main query; can be used to set runtime
-      configurations using SET statements; only applicable for source "Postgres" and "MySQL".
+      configurations using SET statements (ALTER SESSION or PL/SQL blocks on Oracle); only
+      applicable for source "Postgres", "MySQL", "Oracle" and "MsSQL".
     source_options
       database-specific options that are not part of the connection string. Currently only
       ``MsSqlOptions`` for SQL Server, e.g. ``MsSqlOptions(access_token=token)`` to authenticate

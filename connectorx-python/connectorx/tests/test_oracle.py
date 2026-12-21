@@ -220,6 +220,35 @@ def test_oracle_with_partition_and_spja(oracle_url: str) -> None:
     assert_frame_equal(df, expected, check_names=True)
 
 
+ORACLE_PRE_QUERY = "BEGIN DBMS_SESSION.SET_IDENTIFIER('cx-pre-query'); END;"
+
+
+@pytest.mark.parametrize("return_type", ["pandas", "arrow"])
+def test_oracle_pre_execution_query(oracle_url: str, return_type: str) -> None:
+    # pre_execution_query used to be ignored for Oracle (#908).
+    query = "SELECT SYS_CONTEXT('USERENV', 'CLIENT_IDENTIFIER') AS CLIENT_ID FROM dual"
+    result = read_sql(
+        oracle_url, query, pre_execution_query=ORACLE_PRE_QUERY, return_type=return_type
+    )
+    if return_type == "arrow":
+        result = result.to_pandas()
+    assert result["CLIENT_ID"].tolist() == ["cx-pre-query"]
+
+
+def test_oracle_partitioned_pre_execution_queries(oracle_url: str) -> None:
+    # Every partition's connection, and the partition-range query, run the pre-execution queries.
+    query = "SELECT test_int, SYS_CONTEXT('USERENV', 'CLIENT_IDENTIFIER') AS client_id FROM test_table"
+    df = read_sql(
+        oracle_url,
+        query,
+        partition_on="test_int",
+        partition_num=3,
+        pre_execution_query=[ORACLE_PRE_QUERY],
+    )
+    assert len(df) > 0
+    assert set(df["CLIENT_ID"]) == {"cx-pre-query"}
+
+
 def test_oracle_types(oracle_url: str) -> None:
     query = "SELECT * FROM test_types"
     df = read_sql(oracle_url, query)
@@ -298,6 +327,13 @@ def test_oracle_types(oracle_url: str) -> None:
     assert_frame_equal(df, expected, check_names=True)
 
 
+def test_oracle_nano_timestamp_out_of_pandas_range(oracle_url: str) -> None:
+    # TIMESTAMP(9) maps to datetime64[ns], which ends in 2262; this used to panic (#886).
+    query = "SELECT CAST(TIMESTAMP '2300-01-01 00:00:00.123456789' AS TIMESTAMP(9)) AS TEST_TS FROM dual"
+    with pytest.raises(RuntimeError, match=r"datetime64\[ns\]"):
+        read_sql(oracle_url, query)
+
+
 def test_oracle_empty_result(oracle_url: str) -> None:
     query = "SELECT * FROM test_table where test_int < -100"
     df = read_sql(oracle_url, query)
@@ -363,3 +399,45 @@ def test_oracle_round_function(oracle_url: str) -> None:
 
 def test_oralce_connection_url(oracle_url: str) -> None:
     test_oracle_round_function(ConnectionUrl(oracle_url))
+
+def test_oracle_raw(oracle_url: str) -> None:
+    # RAW columns used to panic with "Type Raw not implemented for oracle!" (#677).
+    query = "SELECT HEXTORAW('39af') AS TEST_RAW FROM dual"
+    df = read_sql(oracle_url, query)
+    expected = pd.DataFrame(
+        data={"TEST_RAW": pd.Series([b"\x39\xaf"], dtype="object")}
+    )
+    assert_frame_equal(df, expected, check_names=True)
+
+
+def test_oracle_dates_outside_nanosecond_range(oracle_url: str) -> None:
+    """Dates outside 1677-2262 (#886).
+
+    DATE and TIMESTAMP(0-6) are read at microsecond precision, which reaches years 1-9999.
+    TIMESTAMP(7-9) keeps nanoseconds, which only reach 1677-09-21 to 2262-04-11: outside that
+    range it's an error (it used to panic), and casting to TIMESTAMP(6) reads it.
+    """
+    import datetime
+
+    import polars as pl
+
+    query = (
+        "SELECT DATE '1000-01-01' AS d, CAST(TIMESTAMP '9999-12-31 23:59:59' AS TIMESTAMP(6)) AS ts"
+        " FROM dual"
+    )
+    expected = [datetime.datetime(1000, 1, 1), datetime.datetime(9999, 12, 31, 23, 59, 59)]
+    table = read_sql(oracle_url, query, return_type="arrow")
+    assert [table.column(c)[0].as_py() for c in ("D", "TS")] == expected
+    df = read_sql(oracle_url, query, return_type="polars")
+    assert df.row(0) == tuple(expected)
+    df = read_sql(oracle_url, query)
+    assert [df[c][0].to_pydatetime() for c in ("D", "TS")] == expected
+
+    ts9 = "SELECT CAST(TIMESTAMP '2999-12-31 23:59:59' AS TIMESTAMP(9)) AS ts FROM dual"
+    for return_type in ("arrow", "polars", "pandas"):
+        with pytest.raises(RuntimeError, match="1677-09-21 to 2262-04-11"):
+            read_sql(oracle_url, ts9, return_type=return_type)
+    cast = f"SELECT CAST(ts AS TIMESTAMP(6)) AS ts FROM ({ts9})"
+    df = read_sql(oracle_url, cast, return_type="polars")
+    assert df.schema["TS"] == pl.Datetime("us")
+    assert df["TS"][0] == datetime.datetime(2999, 12, 31, 23, 59, 59)

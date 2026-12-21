@@ -80,6 +80,8 @@ pub enum ArrowTypeSystem {
     Float64Array(bool),
     /// Arrow `LargeList<Decimal128(38, 10)>`.
     DecimalArray(bool),
+    /// Arrow `LargeList<Date32>`.
+    Date32Array(bool),
 }
 
 impl_typesystem! {
@@ -117,5 +119,32 @@ impl_typesystem! {
         { Float32Array    => Vec<Option<f32>>          }
         { Float64Array    => Vec<Option<f64>>          }
         { DecimalArray    => Vec<Option<Decimal>>      }
+        { Date32Array     => Vec<Option<NaiveDate>>    }
+    }
+}
+
+/// Text can also be written borrowed, so a source that hands out `&str` (Postgres' binary
+/// protocol does) doesn't allocate a `String` per value only to copy it into the builder (#1247).
+impl crate::typesystem::TypeAssoc<ArrowTypeSystem> for &str {
+    fn check(ts: ArrowTypeSystem) -> crate::errors::Result<()> {
+        match ts {
+            ArrowTypeSystem::LargeUtf8(false) => Ok(()),
+            _ => fehler::throw!(crate::errors::ConnectorXError::TypeCheckFailed(
+                format!("{:?}", ts),
+                std::any::type_name::<&str>()
+            )),
+        }
+    }
+}
+
+impl crate::typesystem::TypeAssoc<ArrowTypeSystem> for Option<&str> {
+    fn check(ts: ArrowTypeSystem) -> crate::errors::Result<()> {
+        match ts {
+            ArrowTypeSystem::LargeUtf8(true) => Ok(()),
+            _ => fehler::throw!(crate::errors::ConnectorXError::TypeCheckFailed(
+                format!("{:?}", ts),
+                std::any::type_name::<Option<&str>>()
+            )),
+        }
     }
 }

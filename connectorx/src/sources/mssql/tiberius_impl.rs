@@ -7,7 +7,7 @@
 use super::driver;
 use super::errors::MsSQLSourceError;
 use super::options::MsSqlOptions;
-use super::typesystem::{FloatN, IntN, MsSQLTypeSystem};
+use super::typesystem::{FloatN, IntN, MsSQLTypeSystem, TiberiusDateTimeUtc};
 use crate::constants::DB_BUFFER_SIZE;
 use crate::utils::OwningHandle;
 use crate::{
@@ -44,6 +44,22 @@ pub struct MsSQLSource {
     queries: Vec<CXQuery<String>>,
     names: Vec<String>,
     schema: Vec<MsSQLTypeSystem>,
+    pre_execution_queries: Vec<String>,
+}
+
+/// Takes a connection from the pool and runs the pre-execution queries on it.
+async fn pooled_conn<'a>(
+    pool: &'a Pool<ConnectionManager>,
+    pre_queries: &[String],
+) -> Result<Conn<'a>, MsSQLSourceError> {
+    let mut conn = pool.get().await?;
+    for pre_query in pre_queries {
+        conn.simple_query(pre_query.as_str())
+            .await?
+            .into_results()
+            .await?;
+    }
+    Ok(conn)
 }
 
 /// Builds a `tiberius` [`Config`] from an `mssql://` connection URL.
@@ -76,7 +92,7 @@ pub fn mssql_config(url: &Url) -> Config {
     #[cfg(any(windows, feature = "integrated-auth-gssapi"))]
     match params.get("trusted_connection") {
         // pefer trusted_connection if set to true
-        Some(v) if v == "true" => {
+        Some(v) if super::is_trusted_connection(v) => {
             debug!("mssql auth through trusted connection!");
             config.authentication(AuthMethod::Integrated);
         }
@@ -169,6 +185,12 @@ impl MsSQLSource {
         let url = Url::parse(conn)?;
         let config = mssql_config(&url)?;
         let manager = bb8_tiberius::ConnectionManager::new(config);
+        // Connect once before building the pool. The pool connects lazily, and a failing connect
+        // inside `get` is retried until bb8's 30 s timeout and then reported only as "Timed out
+        // in bb8", which hides the server's error, e.g. a failed login or integrated
+        // authentication without a Kerberos ticket (#432, #685). bb8 0.7 can't adopt the
+        // connection, so it is closed again; the mssql-tds driver hands it to its pool.
+        rt.block_on(bb8_07::ManageConnection::connect(&manager))?;
         let pool = rt.block_on(Pool::builder().max_size(nconn as u32).build(manager))?;
 
         Self {
@@ -178,6 +200,7 @@ impl MsSQLSource {
             queries: vec![],
             names: vec![],
             schema: vec![],
+            pre_execution_queries: vec![],
         }
     }
 }
@@ -206,11 +229,19 @@ where
         self.origin_query = query;
     }
 
+    fn set_pre_execution_queries(&mut self, pre_execution_queries: Option<&[String]>) {
+        self.pre_execution_queries = pre_execution_queries
+            .map(<[String]>::to_vec)
+            .unwrap_or_default();
+    }
+
     #[throws(MsSQLSourceError)]
     fn fetch_metadata(&mut self) {
         assert!(!self.queries.is_empty());
 
-        let mut conn = self.rt.block_on(self.pool.get())?;
+        let mut conn = self
+            .rt
+            .block_on(pooled_conn(&self.pool, &self.pre_execution_queries))?;
         let first_query = &self.queries[0];
         let (names, types) = match self.rt.block_on(conn.query(first_query.as_str(), &[])) {
             Ok(mut stream) => match self.rt.block_on(async { stream.columns().await }) {
@@ -252,7 +283,9 @@ where
             Some(q) => {
                 let cxq = CXQuery::Naked(q.clone());
                 let cquery = count_query(&cxq, &MsSqlDialect {})?;
-                let mut conn = self.rt.block_on(self.pool.get())?;
+                let mut conn = self
+                    .rt
+                    .block_on(pooled_conn(&self.pool, &self.pre_execution_queries))?;
 
                 let stream = self.rt.block_on(conn.query(cquery.as_str(), &[]))?;
                 let row = self
@@ -279,12 +312,10 @@ where
     fn partition(self) -> Vec<Self::Partition> {
         let mut ret = vec![];
         for query in self.queries {
-            ret.push(MsSQLSourcePartition::new(
-                self.pool.clone(),
-                self.rt.clone(),
-                &query,
-                &self.schema,
-            ));
+            let mut partition =
+                MsSQLSourcePartition::new(self.pool.clone(), self.rt.clone(), &query, &self.schema);
+            partition.pre_execution_queries = self.pre_execution_queries.clone();
+            ret.push(partition);
         }
         ret
     }
@@ -298,6 +329,7 @@ pub struct MsSQLSourcePartition {
     schema: Vec<MsSQLTypeSystem>,
     nrows: usize,
     ncols: usize,
+    pre_execution_queries: Vec<String>,
 }
 
 impl MsSQLSourcePartition {
@@ -315,6 +347,7 @@ impl MsSQLSourcePartition {
             schema: schema.to_vec(),
             nrows: 0,
             ncols: schema.len(),
+            pre_execution_queries: vec![],
         }
     }
 }
@@ -327,7 +360,9 @@ impl SourcePartition for MsSQLSourcePartition {
     #[throws(MsSQLSourceError)]
     fn result_rows(&mut self) {
         let cquery = count_query(&self.query, &MsSqlDialect {})?;
-        let mut conn = self.rt.block_on(self.pool.get())?;
+        let mut conn = self
+            .rt
+            .block_on(pooled_conn(&self.pool, &self.pre_execution_queries))?;
 
         let stream = self.rt.block_on(conn.query(cquery.as_str(), &[]))?;
         let row = self
@@ -341,7 +376,9 @@ impl SourcePartition for MsSQLSourcePartition {
 
     #[throws(MsSQLSourceError)]
     fn parser<'a>(&'a mut self) -> Self::Parser<'a> {
-        let conn = self.rt.block_on(self.pool.get())?;
+        let conn = self
+            .rt
+            .block_on(pooled_conn(&self.pool, &self.pre_execution_queries))?;
         let rows: OwningHandle<Conn<'a>, DummyBox<QueryStream<'a>>> =
             OwningHandle::new_with_fn(Box::new(conn), |conn: *const Conn<'a>| unsafe {
                 let conn = &mut *(conn as *mut Conn<'a>);
@@ -482,5 +519,28 @@ impl_produce!(
     NaiveDateTime,
     NaiveDate,
     NaiveTime,
-    DateTime<Utc>,
 );
+
+impl<'r, 'a> Produce<'r, DateTime<Utc>> for MsSQLSourceParser<'a> {
+    type Error = MsSQLSourceError;
+
+    #[throws(MsSQLSourceError)]
+    fn produce(&'r mut self) -> DateTime<Utc> {
+        let (ridx, cidx) = self.next_loc()?;
+        let value: TiberiusDateTimeUtc = self.rowbuf[ridx]
+            .try_get(cidx)?
+            .ok_or_else(|| anyhow!("MsSQL get None at position: ({}, {})", ridx, cidx))?;
+        value.0
+    }
+}
+
+impl<'r, 'a> Produce<'r, Option<DateTime<Utc>>> for MsSQLSourceParser<'a> {
+    type Error = MsSQLSourceError;
+
+    #[throws(MsSQLSourceError)]
+    fn produce(&'r mut self) -> Option<DateTime<Utc>> {
+        let (ridx, cidx) = self.next_loc()?;
+        let value: Option<TiberiusDateTimeUtc> = self.rowbuf[ridx].try_get(cidx)?;
+        value.map(|v| v.0)
+    }
+}

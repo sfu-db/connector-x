@@ -5,6 +5,7 @@ use chrono_tz::Tz;
 use regex::Regex;
 use rust_decimal::Decimal;
 use rustc_hash::FxHashMap;
+use std::sync::LazyLock;
 use uuid::Uuid;
 
 #[derive(Clone, Debug)]
@@ -395,9 +396,11 @@ impl ClickHouseTypeSystem {
 
     /// Parse Enum8/Enum16 definitions like "'a' = 1, 'b' = 2, 'c' = 3"
     fn parse_enum_definition(params: &str) -> Option<FxHashMap<i16, String>> {
-        let re = Regex::new(r"'((?:\\'|[^'])*)'\s*=\s*(-?\d+)").unwrap();
+        static ENUM_ENTRY_RE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"'((?:\\'|[^'])*)'\s*=\s*(-?\d+)").unwrap());
 
-        re.captures_iter(params)
+        ENUM_ENTRY_RE
+            .captures_iter(params)
             .map(|cap| {
                 let key = cap[1].replace("\\'", "'");
                 let value = cap[2].parse().unwrap();

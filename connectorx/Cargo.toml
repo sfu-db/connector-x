@@ -42,6 +42,8 @@ native-tls = { version = "0.2", optional = true }
 num-traits = { version = "0.2", optional = true }
 openssl = { version = "0.10", optional = true, features = ["vendored"] }
 oracle = { version = "0.6", optional = true }
+bytes = { version = "1", optional = true }
+postgres-protocol = { version = "0.6", optional = true }
 postgres = { version = "0.19", features = [
   "with-chrono-0_4",
   "with-uuid-1",
@@ -52,6 +54,7 @@ postgres-native-tls = { version = "0.5", optional = true }
 postgres-openssl = { version = "0.5", optional = true }
 mysql_common = { version = "0.37", features = ["chrono", "rust_decimal"], optional = true }
 r2d2 = { version = "0.8", optional = true }
+scheduled-thread-pool = { version = "0.2", optional = true }
 r2d2-oracle = { version = "0.7", features = ["chrono"], optional = true }
 r2d2_mysql = { version = "28", optional = true }
 # r2d2_mysql 28 pulls in mysql with default-features = false ("minimal"), which
@@ -161,10 +164,12 @@ src_mssql_tds = [
   "uuid",
   "bb8",
 ]
-src_mysql = ["r2d2_mysql", "mysql", "mysql_common", "rust_decimal", "num-traits", "r2d2"]
-src_oracle = ["oracle", "r2d2-oracle", "r2d2", "urlencoding", "rust_decimal"]
+src_mysql = ["r2d2_mysql", "mysql", "mysql_common", "rust_decimal", "num-traits", "r2d2", "scheduled-thread-pool"]
+src_oracle = ["oracle", "r2d2-oracle", "r2d2", "scheduled-thread-pool", "urlencoding", "rust_decimal"]
 src_postgres = [
   "postgres",
+  "postgres-protocol",
+  "bytes",
   "r2d2_postgres",
   "postgres-native-tls",
   "csv",
@@ -174,6 +179,7 @@ src_postgres = [
   "rust_decimal_macros",
   "num-traits",
   "r2d2",
+  "scheduled-thread-pool",
   "native-tls",
   "openssl",
   "postgres-openssl",
@@ -188,6 +194,7 @@ src_sqlite = [
   "r2d2_sqlite",
   "fallible-streaming-iterator",
   "r2d2",
+  "scheduled-thread-pool",
   "urlencoding",
   "rust_decimal",
 ]

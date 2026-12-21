@@ -16,7 +16,7 @@ pub mod typesystem;
 pub use self::errors::{ArrowDestinationError, Result};
 pub use self::typesystem::ArrowTypeSystem;
 use super::{Consume, Destination, DestinationPartition};
-use crate::constants::RECORD_BATCH_SIZE;
+use crate::constants::{ARROW_INITIAL_CAPACITY, RECORD_BATCH_SIZE};
 use crate::data_order::DataOrder;
 use crate::errors::{ConnectorXOutError, OutResult};
 use crate::typesystem::{Realize, TypeAssoc, TypeSystem};
@@ -33,8 +33,6 @@ use std::{
         Arc,
     },
 };
-
-const DATETIME_OUT_OF_RANGE: &str = "out of range DateTime";
 
 type Builder = Box<dyn Any + Send>;
 type Builders = Vec<Builder>;
@@ -202,6 +200,8 @@ pub struct ArrowPartitionWriter {
     current_col: usize,
     arrow_schema: Arc<Schema>,
     batch_size: usize,
+    /// Rows the next builders reserve; see [`ARROW_INITIAL_CAPACITY`].
+    capacity: usize,
     sender: Option<Sender<Message>>,
 }
 
@@ -222,6 +222,7 @@ impl ArrowPartitionWriter {
             current_col: 0,
             arrow_schema,
             batch_size,
+            capacity: batch_size.min(ARROW_INITIAL_CAPACITY),
             sender: Some(sender),
         };
         pw.allocate()?;
@@ -233,7 +234,7 @@ impl ArrowPartitionWriter {
         let builders = self
             .schema
             .iter()
-            .map(|dt| Ok(Realize::<FNewBuilder>::realize(*dt)?(self.batch_size)))
+            .map(|dt| Ok(Realize::<FNewBuilder>::realize(*dt)?(self.capacity)))
             .collect::<Result<Vec<_>>>()?;
         self.builders.replace(builders);
     }
@@ -302,7 +303,7 @@ impl<'a> DestinationPartition<'a> for ArrowPartitionWriter {
 
 impl<'a, T> Consume<T> for ArrowPartitionWriter
 where
-    T: TypeAssoc<<Self as DestinationPartition<'a>>::TypeSystem> + ArrowAssoc + 'static,
+    T: TypeAssoc<<Self as DestinationPartition<'a>>::TypeSystem> + ArrowAssoc,
 {
     type Error = ArrowDestinationError;
 
@@ -332,6 +333,8 @@ where
             self.current_row += 1;
             if self.current_row >= self.batch_size {
                 self.flush()?;
+                // A full batch: more rows are likely, so reserve a whole batch from now on.
+                self.capacity = self.batch_size;
                 self.allocate()?;
             }
         }
