@@ -52,24 +52,28 @@
 <a href=#52 id=52 data-nosnippet>52</a>        { Datetime[NaiveDateTime]    =&gt; Date64Micro[NaiveDateTimeWrapperMicro] | conversion option }
 <a href=#53 id=53 data-nosnippet>53</a>        { Time[NaiveTime]            =&gt; Time64Micro[NaiveTimeWrapperMicro]     | conversion option }
 <a href=#54 id=54 data-nosnippet>54</a>        { Timestamp[DateTime&lt;Utc&gt;]   =&gt; DateTimeTzMicro[DateTimeWrapperMicro]  | conversion option }
-<a href=#55 id=55 data-nosnippet>55</a>    }
-<a href=#56 id=56 data-nosnippet>56</a>);
-<a href=#57 id=57 data-nosnippet>57</a>
-<a href=#58 id=58 data-nosnippet>58</a><span class="kw">impl </span>TypeConversion&lt;NaiveDateTime, NaiveDateTimeWrapperMicro&gt; <span class="kw">for </span>BigQueryArrowTransport {
-<a href=#59 id=59 data-nosnippet>59</a>    <span class="kw">fn </span>convert(val: NaiveDateTime) -&gt; NaiveDateTimeWrapperMicro {
-<a href=#60 id=60 data-nosnippet>60</a>        NaiveDateTimeWrapperMicro(val)
-<a href=#61 id=61 data-nosnippet>61</a>    }
-<a href=#62 id=62 data-nosnippet>62</a>}
-<a href=#63 id=63 data-nosnippet>63</a>
-<a href=#64 id=64 data-nosnippet>64</a><span class="kw">impl </span>TypeConversion&lt;NaiveTime, NaiveTimeWrapperMicro&gt; <span class="kw">for </span>BigQueryArrowTransport {
-<a href=#65 id=65 data-nosnippet>65</a>    <span class="kw">fn </span>convert(val: NaiveTime) -&gt; NaiveTimeWrapperMicro {
-<a href=#66 id=66 data-nosnippet>66</a>        NaiveTimeWrapperMicro(val)
-<a href=#67 id=67 data-nosnippet>67</a>    }
-<a href=#68 id=68 data-nosnippet>68</a>}
-<a href=#69 id=69 data-nosnippet>69</a>
-<a href=#70 id=70 data-nosnippet>70</a><span class="kw">impl </span>TypeConversion&lt;DateTime&lt;Utc&gt;, DateTimeWrapperMicro&gt; <span class="kw">for </span>BigQueryArrowTransport {
-<a href=#71 id=71 data-nosnippet>71</a>    <span class="kw">fn </span>convert(val: DateTime&lt;Utc&gt;) -&gt; DateTimeWrapperMicro {
-<a href=#72 id=72 data-nosnippet>72</a>        DateTimeWrapperMicro(val)
-<a href=#73 id=73 data-nosnippet>73</a>    }
-<a href=#74 id=74 data-nosnippet>74</a>}
+<a href=#55 id=55 data-nosnippet>55</a>        { BoolArray[Vec&lt;<span class="prelude-ty">Option</span>&lt;bool&gt;&gt;]     =&gt; BoolArray[Vec&lt;<span class="prelude-ty">Option</span>&lt;bool&gt;&gt;]     | conversion auto }
+<a href=#56 id=56 data-nosnippet>56</a>        { Int64Array[Vec&lt;<span class="prelude-ty">Option</span>&lt;i64&gt;&gt;]     =&gt; Int64Array[Vec&lt;<span class="prelude-ty">Option</span>&lt;i64&gt;&gt;]     | conversion auto }
+<a href=#57 id=57 data-nosnippet>57</a>        { Float64Array[Vec&lt;<span class="prelude-ty">Option</span>&lt;f64&gt;&gt;]   =&gt; Float64Array[Vec&lt;<span class="prelude-ty">Option</span>&lt;f64&gt;&gt;]   | conversion auto }
+<a href=#58 id=58 data-nosnippet>58</a>        { StringArray[Vec&lt;<span class="prelude-ty">Option</span>&lt;String&gt;&gt;] =&gt; Utf8Array[Vec&lt;<span class="prelude-ty">Option</span>&lt;String&gt;&gt;]   | conversion auto }
+<a href=#59 id=59 data-nosnippet>59</a>    }
+<a href=#60 id=60 data-nosnippet>60</a>);
+<a href=#61 id=61 data-nosnippet>61</a>
+<a href=#62 id=62 data-nosnippet>62</a><span class="kw">impl </span>TypeConversion&lt;NaiveDateTime, NaiveDateTimeWrapperMicro&gt; <span class="kw">for </span>BigQueryArrowTransport {
+<a href=#63 id=63 data-nosnippet>63</a>    <span class="kw">fn </span>convert(val: NaiveDateTime) -&gt; NaiveDateTimeWrapperMicro {
+<a href=#64 id=64 data-nosnippet>64</a>        NaiveDateTimeWrapperMicro(val)
+<a href=#65 id=65 data-nosnippet>65</a>    }
+<a href=#66 id=66 data-nosnippet>66</a>}
+<a href=#67 id=67 data-nosnippet>67</a>
+<a href=#68 id=68 data-nosnippet>68</a><span class="kw">impl </span>TypeConversion&lt;NaiveTime, NaiveTimeWrapperMicro&gt; <span class="kw">for </span>BigQueryArrowTransport {
+<a href=#69 id=69 data-nosnippet>69</a>    <span class="kw">fn </span>convert(val: NaiveTime) -&gt; NaiveTimeWrapperMicro {
+<a href=#70 id=70 data-nosnippet>70</a>        NaiveTimeWrapperMicro(val)
+<a href=#71 id=71 data-nosnippet>71</a>    }
+<a href=#72 id=72 data-nosnippet>72</a>}
+<a href=#73 id=73 data-nosnippet>73</a>
+<a href=#74 id=74 data-nosnippet>74</a><span class="kw">impl </span>TypeConversion&lt;DateTime&lt;Utc&gt;, DateTimeWrapperMicro&gt; <span class="kw">for </span>BigQueryArrowTransport {
+<a href=#75 id=75 data-nosnippet>75</a>    <span class="kw">fn </span>convert(val: DateTime&lt;Utc&gt;) -&gt; DateTimeWrapperMicro {
+<a href=#76 id=76 data-nosnippet>76</a>        DateTimeWrapperMicro(val)
+<a href=#77 id=77 data-nosnippet>77</a>    }
+<a href=#78 id=78 data-nosnippet>78</a>}
 </code></pre></div></section></main></body></html>
