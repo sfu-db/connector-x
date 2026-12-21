@@ -981,6 +981,7 @@ impl_produce!(
     Vec<Option<f32>>,
     Vec<Option<f64>>,
     Vec<Option<String>>,
+    Vec<Option<NaiveDate>>,
 );
 
 impl<'r> Produce<'r, Decimal> for PostgresBinarySourcePartitionParser<'_> {
@@ -1281,7 +1282,7 @@ macro_rules! impl_csv_vec_produce {
     };
 }
 
-impl_csv_vec_produce!(i8, i16, i32, i64, f32, f64, Decimal, String,);
+impl_csv_vec_produce!(i8, i16, i32, i64, f32, f64, Decimal, String, NaiveDate,);
 
 impl Produce<'_, bool> for PostgresCSVSourceParser<'_> {
     type Error = PostgresSourceError;
@@ -1729,6 +1730,7 @@ impl_produce!(
     Vec<Option<f32>>,
     Vec<Option<f64>>,
     Vec<Option<Decimal>>,
+    Vec<Option<NaiveDate>>,
 );
 
 impl<'r> Produce<'r, DateTime<Utc>> for PostgresRawSourceParser<'_> {
@@ -2262,7 +2264,7 @@ macro_rules! impl_simple_vec_produce {
         )+
     };
 }
-impl_simple_vec_produce!(i16, i32, i64, f32, f64, Decimal, String,);
+impl_simple_vec_produce!(i16, i32, i64, f32, f64, Decimal, String, NaiveDate,);
 
 impl<'r> Produce<'r, Vec<Option<bool>>> for PostgresSimpleSourceParser {
     type Error = PostgresSourceError;
