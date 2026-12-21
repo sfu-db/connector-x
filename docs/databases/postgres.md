@@ -27,6 +27,18 @@ If the connection URL has no password, ConnectorX looks it up in the [libpq pass
 cx.read_sql('postgresql://username@server:port/database', query)  # password from ~/.pgpass
 ```
 
+## Partitioning
+
+- **Without a partition column:** `partition_on="ctid"` splits a query that reads one table by ranges of the table's pages, so each connection reads its own share of the heap. No numeric column, no index and no MIN/MAX query is needed. It needs PostgreSQL 14 or later and a query of the form `SELECT ... FROM table [WHERE ...]`: no joins, subqueries in `FROM`, `DISTINCT`, `GROUP BY`, aggregates, window functions, `LIMIT` or `OFFSET`. It works on tables and materialized views; for a partitioned table, read its partitions.
+
+  ```py
+  cx.read_sql(postgres_url, "SELECT * FROM lineitem", partition_on="ctid", partition_num=8)
+  ```
+
+- **Balanced ranges:** when the query reads one table and `partition_on` is one of its columns, the ranges are placed using the column's statistics in `pg_stats` (its histogram and most common values), so the partitions hold about the same number of rows even when the values are skewed or have gaps. Without statistics (run `ANALYZE`), or when they don't cover the column's current range, the range is split into equal widths.
+
+- **One consistent snapshot:** with more than one partition, every partition, and the queries for the schema and the row count, read from the same exported snapshot (`pg_export_snapshot()`). The combined result is the table as of one moment, even while it is being written to. On servers that can't export a snapshot, such as Redshift, the partitions run in separate transactions as before.
+
 ## Postgres-Pandas Type Mapping
 
 | Postgres Type   |      Pandas Type          |  Comment                           |
