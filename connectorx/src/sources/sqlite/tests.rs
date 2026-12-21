@@ -260,3 +260,49 @@ fn percent_encoded_windows_path_round_trips_through_the_url() {
     let decoded = urlencoding::decode(&conn.conn.as_str()[9..]).unwrap();
     assert_eq!(decoded, path);
 }
+
+/// A column declared `TEXT` that holds BLOB values (#439): bytes that are valid UTF-8 are read
+/// as text; other bytes are an error that names the column.
+#[test]
+fn text_column_with_blob_values() {
+    let db = TempDb::new(
+        "text_blob",
+        "CREATE TABLE oc (id INTEGER, raw_metadata TEXT);
+         INSERT INTO oc VALUES
+             (1, CAST('{\"a\": 1}' AS BLOB)),
+             (2, 'plain text'),
+             (3, NULL),
+             (4, x'e7b981e9ab94');",
+    );
+    let rb = read(&db, &["SELECT * FROM oc ORDER BY id"]);
+    assert_eq!(rb.schema().field(1).data_type(), &DataType::Utf8);
+    let col = rb.column(1).as_string::<i32>();
+    assert_eq!(col.value(0), "{\"a\": 1}");
+    assert_eq!(col.value(1), "plain text");
+    assert!(col.is_null(2));
+    assert_eq!(col.value(3), "繁體");
+
+    let db = TempDb::new(
+        "text_bad_blob",
+        "CREATE TABLE oc (id INTEGER, raw_metadata TEXT);
+         INSERT INTO oc VALUES (1, 'ok'), (2, x'ff00');",
+    );
+    let err = get_arrow(
+        &db.conn(),
+        None,
+        &[CXQuery::naked("SELECT * FROM oc ORDER BY id")],
+        None,
+    )
+    .err()
+    .expect("bytes that are not UTF-8 can't be text")
+    .to_string();
+    assert!(err.contains("raw_metadata"), "{err}");
+    assert!(err.contains("CAST(raw_metadata AS BLOB)"), "{err}");
+
+    // The suggested cast reads the same value as binary.
+    let rb = read(
+        &db,
+        &["SELECT id, CAST(raw_metadata AS BLOB) AS raw FROM oc ORDER BY id"],
+    );
+    assert_eq!(rb.column(1).as_binary::<i64>().value(1), &[0xff, 0x00]);
+}
