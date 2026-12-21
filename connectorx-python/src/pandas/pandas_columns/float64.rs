@@ -71,8 +71,8 @@ impl PandasColumn<f64> for Float64Column {
     #[throws(ConnectorXPythonError)]
     fn write(&mut self, val: f64, row: usize) {
         // SAFETY: `data` spans `nrow` elements (A); `row` lies in a range this
-        // partition reserved via `aquire_row` (B). `row < nrow` relies on (C),
-        // which is not checked.
+        // partition reserved via `aquire_row` (B), which also
+        // checks `row < nrow` (C).
         unsafe { *self.data.add(row) = val };
     }
 }
@@ -81,7 +81,7 @@ impl PandasColumn<Option<f64>> for Float64Column {
     #[throws(ConnectorXPythonError)]
     fn write(&mut self, val: Option<f64>, row: usize) {
         match val {
-            // SAFETY: as in the `f64` `write` above: (A), (B), unchecked (C).
+            // SAFETY: as in the `f64` `write` above: (A), (B), (C).
             None => unsafe { *self.data.add(row) = f64::NAN },
             // SAFETY: same as the `None` arm.
             Some(val) => unsafe { *self.data.add(row) = val },

@@ -20,11 +20,12 @@
 //!   Partitions stay disjoint because `PandasPartitionDestination::aquire_row`
 //!   reserves a unique `[cur_row, cur_row + n)` range per batch with
 //!   `fetch_add` on a shared counter, so no two partitions write the same row.
-//! - **(C) Bounds.** `row < nrow` holds only if the rows fetched by all
-//!   partitions add up to at most the count used for allocation. This is not
-//!   checked: `write` does no bounds check and `aquire_row` never compares
-//!   against `nrow`. A source that returns more rows than it counted (e.g. the
-//!   table grew between the count query and the fetch) writes out of bounds.
+//! - **(C) Bounds.** `row < nrow`. `write` does no bounds check itself, but
+//!   every `row` lies in a range reserved by `aquire_row` (B), and `aquire_row`
+//!   refuses a range that ends past `nrow` (`check_rows_fit`). A source that
+//!   returns more rows than it counted (e.g. the table grew between the count
+//!   query and the fetch) therefore gets an error instead of writing out of
+//!   bounds (#1116).
 //! - **(D) Object columns** (string, bytes, list) have dtype `object`, so each
 //!   element is a `PyObject*`. `zeros` fills them with owned references to the
 //!   int `0`, which is what the first assignment drops. New objects are created
@@ -40,6 +41,7 @@ mod datetime;
 mod float64;
 mod int64;
 mod string;
+mod uint64;
 // TODO: use macro for integers
 
 use crate::errors::Result;
@@ -54,6 +56,7 @@ use pyo3::{exceptions::PyRuntimeError, intern, types::PyAnyMethods, PyAny, PyRes
 use std::any::TypeId;
 use std::sync::Mutex;
 pub use string::StringBlock;
+pub use uint64::UInt64Block;
 
 // A global GIL lock for Python object allocations like string, bytes and list
 lazy_static! {

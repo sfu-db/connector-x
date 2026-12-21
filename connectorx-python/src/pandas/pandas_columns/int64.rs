@@ -105,8 +105,8 @@ impl PandasColumn<i64> for Int64Column {
     #[throws(ConnectorXPythonError)]
     fn write(&mut self, val: i64, row: usize) {
         // SAFETY: `data` spans `nrow` elements (A); `row` lies in a range this
-        // partition reserved via `aquire_row` (B). `row < nrow` relies on (C),
-        // which is not checked.
+        // partition reserved via `aquire_row` (B), which also
+        // checks `row < nrow` (C).
         unsafe { *self.data.add(row) = val };
         if let Some(mask) = self.mask.as_mut() {
             // SAFETY: `mask` has the same length as `data` (A); same `row` as above.
@@ -120,7 +120,7 @@ impl PandasColumn<Option<i64>> for Int64Column {
     fn write(&mut self, val: Option<i64>, row: usize) {
         match val {
             Some(val) => {
-                // SAFETY: as in the non-nullable `write` above: (A), (B), unchecked (C).
+                // SAFETY: as in the non-nullable `write` above: (A), (B), (C).
                 unsafe { *self.data.add(row) = val };
                 if let Some(mask) = self.mask.as_mut() {
                     // SAFETY: `mask` has the same length as `data` (A); same `row` as above.

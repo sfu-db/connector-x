@@ -2,6 +2,7 @@
 
 mod connection;
 mod errors;
+mod pgpass;
 mod typesystem;
 
 pub use self::errors::PostgresSourceError;
@@ -283,7 +284,7 @@ where
     #[throws(PostgresSourceError)]
     pub fn new(config: Config, tls: C, nconn: usize) -> Self {
         let manager = PostgresConnectionManager::new(config, tls);
-        let pool = Pool::builder().max_size(nconn as u32).build(manager)?;
+        let pool = crate::sources::pool::builder(nconn).build(manager)?;
 
         Self {
             pool,

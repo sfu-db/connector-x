@@ -110,7 +110,8 @@ impl PyString {
     /// - No other code (Python or Rust) may access the object concurrently; the
     ///   buffer is written without the GIL.
     /// - Relies on `PyASCIIObject` / `PyCompactUnicodeObject` below matching the
-    ///   CPython layout of the interpreter built against; nothing checks this.
+    ///   CPython layout of the interpreter built against; the `const` assertions
+    ///   after them check this at compile time.
     pub unsafe fn write(&mut self, data: &[u8], info: StringInfo) {
         match info {
             StringInfo::ASCII(len) => {
@@ -207,6 +208,28 @@ pub struct PyCompactUnicodeObject {
     wstr_length: ffi::Py_ssize_t,
     // python string stores data right after all the fields
 }
+
+// The structs above mirror CPython's private string layout so that string data can be written in
+// place right after them (`offset(1)`). Check them against pyo3-ffi's definitions for the Python
+// being built against, so a layout change in a new CPython version fails the build instead of
+// corrupting memory at runtime (#22).
+const _: () = {
+    use std::mem::{align_of, offset_of, size_of};
+    assert!(size_of::<PyASCIIObject>() == size_of::<ffi::PyASCIIObject>());
+    assert!(align_of::<PyASCIIObject>() == align_of::<ffi::PyASCIIObject>());
+    assert!(offset_of!(PyASCIIObject, length) == offset_of!(ffi::PyASCIIObject, length));
+    assert!(offset_of!(PyASCIIObject, hash) == offset_of!(ffi::PyASCIIObject, hash));
+    assert!(offset_of!(PyASCIIObject, state) == offset_of!(ffi::PyASCIIObject, state));
+    assert!(size_of::<PyCompactUnicodeObject>() == size_of::<ffi::PyCompactUnicodeObject>());
+    assert!(align_of::<PyCompactUnicodeObject>() == align_of::<ffi::PyCompactUnicodeObject>());
+    assert!(
+        offset_of!(PyCompactUnicodeObject, utf8_length)
+            == offset_of!(ffi::PyCompactUnicodeObject, utf8_length)
+    );
+    assert!(
+        offset_of!(PyCompactUnicodeObject, utf8) == offset_of!(ffi::PyCompactUnicodeObject, utf8)
+    );
+};
 
 impl PyCompactUnicodeObject {
     /// Reinterprets a `str` handle as the CPython struct it points to.

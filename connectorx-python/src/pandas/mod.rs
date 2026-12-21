@@ -224,12 +224,13 @@ pub fn write_pandas<'a, 'py: 'a>(
         }
         SourceType::Oracle => {
             let source = OracleSource::new(&source_conn.conn[..], queries.len())?;
-            let dispatcher = PandasDispatcher::<_, OraclePandasTransport>::new(
+            let mut dispatcher = PandasDispatcher::<_, OraclePandasTransport>::new(
                 source,
                 destination,
                 queries,
                 origin_query,
             );
+            dispatcher.set_pre_execution_queries(pre_execution_queries);
             dispatcher.run(py)?
         }
         SourceType::BigQuery => {

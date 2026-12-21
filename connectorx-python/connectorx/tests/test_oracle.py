@@ -220,6 +220,35 @@ def test_oracle_with_partition_and_spja(oracle_url: str) -> None:
     assert_frame_equal(df, expected, check_names=True)
 
 
+ORACLE_PRE_QUERY = "BEGIN DBMS_SESSION.SET_IDENTIFIER('cx-pre-query'); END;"
+
+
+@pytest.mark.parametrize("return_type", ["pandas", "arrow"])
+def test_oracle_pre_execution_query(oracle_url: str, return_type: str) -> None:
+    # pre_execution_query used to be ignored for Oracle (#908).
+    query = "SELECT SYS_CONTEXT('USERENV', 'CLIENT_IDENTIFIER') AS CLIENT_ID FROM dual"
+    result = read_sql(
+        oracle_url, query, pre_execution_query=ORACLE_PRE_QUERY, return_type=return_type
+    )
+    if return_type == "arrow":
+        result = result.to_pandas()
+    assert result["CLIENT_ID"].tolist() == ["cx-pre-query"]
+
+
+def test_oracle_partitioned_pre_execution_queries(oracle_url: str) -> None:
+    # Every partition's connection, and the partition-range query, run the pre-execution queries.
+    query = "SELECT test_int, SYS_CONTEXT('USERENV', 'CLIENT_IDENTIFIER') AS client_id FROM test_table"
+    df = read_sql(
+        oracle_url,
+        query,
+        partition_on="test_int",
+        partition_num=3,
+        pre_execution_query=[ORACLE_PRE_QUERY],
+    )
+    assert len(df) > 0
+    assert set(df["CLIENT_ID"]) == {"cx-pre-query"}
+
+
 def test_oracle_types(oracle_url: str) -> None:
     query = "SELECT * FROM test_types"
     df = read_sql(oracle_url, query)
@@ -298,6 +327,13 @@ def test_oracle_types(oracle_url: str) -> None:
     assert_frame_equal(df, expected, check_names=True)
 
 
+def test_oracle_nano_timestamp_out_of_pandas_range(oracle_url: str) -> None:
+    # TIMESTAMP(9) maps to datetime64[ns], which ends in 2262; this used to panic (#886).
+    query = "SELECT CAST(TIMESTAMP '2300-01-01 00:00:00.123456789' AS TIMESTAMP(9)) AS TEST_TS FROM dual"
+    with pytest.raises(RuntimeError, match=r"datetime64\[ns\]"):
+        read_sql(oracle_url, query)
+
+
 def test_oracle_empty_result(oracle_url: str) -> None:
     query = "SELECT * FROM test_table where test_int < -100"
     df = read_sql(oracle_url, query)
@@ -363,3 +399,12 @@ def test_oracle_round_function(oracle_url: str) -> None:
 
 def test_oralce_connection_url(oracle_url: str) -> None:
     test_oracle_round_function(ConnectionUrl(oracle_url))
+
+def test_oracle_raw(oracle_url: str) -> None:
+    # RAW columns used to panic with "Type Raw not implemented for oracle!" (#677).
+    query = "SELECT HEXTORAW('39af') AS TEST_RAW FROM dual"
+    df = read_sql(oracle_url, query)
+    expected = pd.DataFrame(
+        data={"TEST_RAW": pd.Series([b"\x39\xaf"], dtype="object")}
+    )
+    assert_frame_equal(df, expected, check_names=True)

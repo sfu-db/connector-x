@@ -207,7 +207,7 @@ impl BytesColumn {
                     if len != usize::MAX {
                         let end = start + len;
                         // SAFETY: slot store per (A)-(D) in `pandas_columns`: `row_idx[i]`
-                        // was reserved by this partition, bounds rely on unchecked (C), and
+                        // was reserved by this partition, bounds rely on (C), and
                         // the old value dropped is the `0` from `zeros`, while attached.
                         unsafe {
                             // allocate and write in the same time

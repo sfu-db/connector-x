@@ -106,8 +106,8 @@ impl PandasColumn<bool> for BooleanColumn {
     #[throws(ConnectorXPythonError)]
     fn write(&mut self, val: bool, row: usize) {
         // SAFETY: `data` spans `nrow` elements (A); `row` lies in a range this
-        // partition reserved via `aquire_row` (B). `row < nrow` relies on (C),
-        // which is not checked.
+        // partition reserved via `aquire_row` (B), which also
+        // checks `row < nrow` (C).
         unsafe { *self.data.add(row) = val };
         if let Some(mask) = self.mask.as_mut() {
             // SAFETY: `mask` has the same length as `data` (A); same `row` as above.
@@ -121,7 +121,7 @@ impl PandasColumn<Option<bool>> for BooleanColumn {
     fn write(&mut self, val: Option<bool>, row: usize) {
         match val {
             Some(val) => {
-                // SAFETY: as in the non-nullable `write` above: (A), (B), unchecked (C).
+                // SAFETY: as in the non-nullable `write` above: (A), (B), (C).
                 unsafe { *self.data.add(row) = val };
                 if let Some(mask) = self.mask.as_mut() {
                     // SAFETY: `mask` has the same length as `data` (A); same `row` as above.
