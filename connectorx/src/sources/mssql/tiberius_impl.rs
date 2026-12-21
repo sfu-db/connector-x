@@ -139,6 +139,12 @@ impl MsSQLSource {
         let url = Url::parse(conn)?;
         let config = mssql_config(&url)?;
         let manager = bb8_tiberius::ConnectionManager::new(config);
+        // Connect once before building the pool. The pool connects lazily, and a failing connect
+        // inside `get` is retried until bb8's 30 s timeout and then reported only as "Timed out
+        // in bb8", which hides the server's error, e.g. a failed login or integrated
+        // authentication without a Kerberos ticket (#432, #685). bb8 0.7 can't adopt the
+        // connection, so it is closed again; the mssql-tds driver hands it to its pool.
+        rt.block_on(bb8_07::ManageConnection::connect(&manager))?;
         let pool = rt.block_on(Pool::builder().max_size(nconn as u32).build(manager))?;
 
         Self {
