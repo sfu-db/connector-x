@@ -1,6 +1,7 @@
 //! Source implementation for Postgres database, including the TLS support (client only).
 
 mod connection;
+mod copy_binary;
 mod errors;
 mod pgpass;
 mod typesystem;
@@ -20,13 +21,14 @@ use crate::{
 };
 use anyhow::anyhow;
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use copy_binary::BinaryCopyReader;
 use csv::{ReaderBuilder, StringRecord, StringRecordsIntoIter};
 use fehler::{throw, throws};
 use hex::decode;
 use postgres::{
-    binary_copy::{BinaryCopyOutIter, BinaryCopyOutRow},
     fallible_iterator::FallibleIterator,
     tls::{MakeTlsConnect, TlsConnect},
+    types::{FromSql, WrongType},
     Config, CopyOutReader, Row, RowIter, SimpleQueryMessage, Socket,
 };
 use r2d2::{Pool, PooledConnection};
@@ -34,6 +36,7 @@ use r2d2_postgres::PostgresConnectionManager;
 use rust_decimal::Decimal;
 use serde_json::{from_str, Value};
 use sqlparser::dialect::PostgreSqlDialect;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::convert::TryFrom;
 use std::marker::PhantomData;
@@ -460,9 +463,8 @@ where
     fn parser(&mut self) -> Self::Parser<'_> {
         let query = format!("COPY ({}) TO STDOUT WITH BINARY", self.query);
         let reader = self.conn.copy_out(&*query)?; // unless reading the data, it seems like issue the query is fast
-        let iter = BinaryCopyOutIter::new(reader, &self.pg_schema);
 
-        PostgresBinarySourcePartitionParser::new(iter, &self.schema)
+        PostgresBinarySourcePartitionParser::new(reader, &self.pg_schema, &self.schema)
     }
 
     fn nrows(&self) -> usize {
@@ -545,24 +547,33 @@ where
 }
 /// Parser for `COPY ... TO STDOUT (FORMAT binary)` output.
 pub struct PostgresBinarySourcePartitionParser<'a> {
-    iter: BinaryCopyOutIter<'a>,
-    rowbuf: Vec<BinaryCopyOutRow>,
+    copy: BinaryCopyReader<CopyOutReader<'a>>,
+    /// The Postgres type each column is requested as, which `FromSql` decodes from.
+    types: Vec<postgres::types::Type>,
+    /// Whether a column's type was checked against the Rust type it is read as. `accepts`
+    /// compares type names for some types, so it runs once per column rather than per value.
+    checked: Vec<Cell<bool>>,
+    nrows: usize,
     ncols: usize,
     current_col: usize,
     current_row: usize,
-    is_finished: bool,
 }
 
 impl<'a> PostgresBinarySourcePartitionParser<'a> {
-    /// Wrap a binary copy stream.
-    pub fn new(iter: BinaryCopyOutIter<'a>, schema: &[PostgresTypeSystem]) -> Self {
+    /// Wrap a binary copy stream whose columns have the Postgres types `pg_schema`.
+    pub fn new(
+        reader: CopyOutReader<'a>,
+        pg_schema: &[postgres::types::Type],
+        schema: &[PostgresTypeSystem],
+    ) -> Self {
         Self {
-            iter,
-            rowbuf: Vec::with_capacity(DB_BUFFER_SIZE),
+            copy: BinaryCopyReader::new(reader, pg_schema.len()),
+            types: pg_schema.to_vec(),
+            checked: vec![Cell::new(false); pg_schema.len()],
+            nrows: 0,
             ncols: schema.len(),
             current_row: 0,
             current_col: 0,
-            is_finished: false,
         }
     }
 
@@ -573,6 +584,50 @@ impl<'a> PostgresBinarySourcePartitionParser<'a> {
         self.current_col = (self.current_col + 1) % self.ncols;
         ret
     }
+
+    /// Decode the value at `(ridx, cidx)` of the current batch.
+    #[inline]
+    fn get<'r, T: FromSql<'r>>(
+        &'r self,
+        ridx: usize,
+        cidx: usize,
+    ) -> Result<T, PostgresSourceError> {
+        let ty = &self.types[cidx];
+        if !self.checked[cidx].get() {
+            if !T::accepts(ty) {
+                throw!(anyhow!(
+                    "error deserializing column {cidx}: {}",
+                    WrongType::new::<T>(ty.clone())
+                ));
+            }
+            self.checked[cidx].set(true);
+        }
+        match self.copy.value(ridx, cidx) {
+            Some(raw) => T::from_sql(ty, raw),
+            None => T::from_sql_null(ty),
+        }
+        .map_err(|e| anyhow!("error deserializing column {cidx}: {e}").into())
+    }
+
+    /// Decode a NUMERIC value of the current batch; `None` for NULL.
+    #[inline]
+    fn get_decimal(
+        &self,
+        ridx: usize,
+        cidx: usize,
+    ) -> Result<Option<Decimal>, PostgresSourceError> {
+        if self.types[cidx] == postgres::types::Type::NUMERIC {
+            match self.copy.value(ridx, cidx) {
+                None => return Ok(None),
+                Some(raw) => {
+                    if let Some(v) = copy_binary::decode_numeric(raw) {
+                        return Ok(Some(v));
+                    }
+                }
+            }
+        }
+        self.get(ridx, cidx)
+    }
 }
 
 impl<'a> PartitionParser<'a> for PostgresBinarySourcePartitionParser<'a> {
@@ -582,34 +637,18 @@ impl<'a> PartitionParser<'a> for PostgresBinarySourcePartitionParser<'a> {
     #[throws(PostgresSourceError)]
     fn fetch_next(&mut self) -> (usize, bool) {
         assert!(self.current_col == 0);
-        let remaining_rows = self.rowbuf.len() - self.current_row;
+        let remaining_rows = self.nrows - self.current_row;
         if remaining_rows > 0 {
-            return (remaining_rows, self.is_finished);
-        } else if self.is_finished {
-            return (0, self.is_finished);
+            return (remaining_rows, self.copy.is_finished());
+        } else if self.copy.is_finished() {
+            return (0, true);
         }
 
-        // clear the buffer
-        if !self.rowbuf.is_empty() {
-            self.rowbuf.drain(..);
-        }
-        for _ in 0..DB_BUFFER_SIZE {
-            match self.iter.next()? {
-                Some(row) => {
-                    self.rowbuf.push(row);
-                }
-                None => {
-                    self.is_finished = true;
-                    break;
-                }
-            }
-        }
-
-        // reset current cursor positions
+        self.nrows = self.copy.next_batch(DB_BUFFER_SIZE)?;
         self.current_row = 0;
         self.current_col = 0;
 
-        (self.rowbuf.len(), self.is_finished)
+        (self.nrows, self.copy.is_finished())
     }
 }
 
@@ -622,8 +661,7 @@ macro_rules! impl_produce {
                 #[throws(PostgresSourceError)]
                 fn produce(&'r mut self) -> $t {
                     let (ridx, cidx) = self.next_loc()?;
-                    let row = &self.rowbuf[ridx];
-                    let val = row.try_get(cidx)?;
+                    let val = self.get(ridx, cidx)?;
                     val
                 }
             }
@@ -634,8 +672,7 @@ macro_rules! impl_produce {
                 #[throws(PostgresSourceError)]
                 fn produce(&'r mut self) -> Option<$t> {
                     let (ridx, cidx) = self.next_loc()?;
-                    let row = &self.rowbuf[ridx];
-                    let val = row.try_get(cidx)?;
+                    let val = self.get(ridx, cidx)?;
                     val
                 }
             }
@@ -651,7 +688,6 @@ impl_produce!(
     u32,
     f32,
     f64,
-    Decimal,
     bool,
     &'r str,
     Vec<u8>,
@@ -673,14 +709,36 @@ impl_produce!(
     Vec<Option<String>>,
 );
 
+impl<'r> Produce<'r, Decimal> for PostgresBinarySourcePartitionParser<'_> {
+    type Error = PostgresSourceError;
+
+    #[throws(PostgresSourceError)]
+    fn produce(&'r mut self) -> Decimal {
+        let (ridx, cidx) = self.next_loc()?;
+        match self.get_decimal(ridx, cidx)? {
+            Some(v) => v,
+            None => self.get(ridx, cidx)?, // NULL: `FromSql` raises the usual error
+        }
+    }
+}
+
+impl<'r> Produce<'r, Option<Decimal>> for PostgresBinarySourcePartitionParser<'_> {
+    type Error = PostgresSourceError;
+
+    #[throws(PostgresSourceError)]
+    fn produce(&'r mut self) -> Option<Decimal> {
+        let (ridx, cidx) = self.next_loc()?;
+        self.get_decimal(ridx, cidx)?
+    }
+}
+
 impl<'r> Produce<'r, NaiveDateTime> for PostgresBinarySourcePartitionParser<'_> {
     type Error = PostgresSourceError;
 
     #[throws(PostgresSourceError)]
     fn produce(&'r mut self) -> NaiveDateTime {
         let (ridx, cidx) = self.next_loc()?;
-        let row = &self.rowbuf[ridx];
-        let val = row.try_get(cidx)?;
+        let val = self.get(ridx, cidx)?;
         match val {
             postgres::types::Timestamp::PosInfinity => NaiveDateTime::MAX,
             postgres::types::Timestamp::NegInfinity => NaiveDateTime::MIN,
@@ -695,8 +753,7 @@ impl<'r> Produce<'r, Option<NaiveDateTime>> for PostgresBinarySourcePartitionPar
     #[throws(PostgresSourceError)]
     fn produce(&'r mut self) -> Option<NaiveDateTime> {
         let (ridx, cidx) = self.next_loc()?;
-        let row = &self.rowbuf[ridx];
-        let val = row.try_get(cidx)?;
+        let val = self.get(ridx, cidx)?;
         match val {
             Some(postgres::types::Timestamp::PosInfinity) => Some(NaiveDateTime::MAX),
             Some(postgres::types::Timestamp::NegInfinity) => Some(NaiveDateTime::MIN),
@@ -712,8 +769,7 @@ impl<'r> Produce<'r, DateTime<Utc>> for PostgresBinarySourcePartitionParser<'_> 
     #[throws(PostgresSourceError)]
     fn produce(&'r mut self) -> DateTime<Utc> {
         let (ridx, cidx) = self.next_loc()?;
-        let row = &self.rowbuf[ridx];
-        let val = row.try_get(cidx)?;
+        let val = self.get(ridx, cidx)?;
         match val {
             postgres::types::Timestamp::PosInfinity => DateTime::<Utc>::MAX_UTC,
             postgres::types::Timestamp::NegInfinity => DateTime::<Utc>::MIN_UTC,
@@ -728,8 +784,7 @@ impl<'r> Produce<'r, Option<DateTime<Utc>>> for PostgresBinarySourcePartitionPar
     #[throws(PostgresSourceError)]
     fn produce(&'r mut self) -> Option<DateTime<Utc>> {
         let (ridx, cidx) = self.next_loc()?;
-        let row = &self.rowbuf[ridx];
-        let val = row.try_get(cidx)?;
+        let val = self.get(ridx, cidx)?;
         match val {
             Some(postgres::types::Timestamp::PosInfinity) => Some(DateTime::<Utc>::MAX_UTC),
             Some(postgres::types::Timestamp::NegInfinity) => Some(DateTime::<Utc>::MIN_UTC),
@@ -745,8 +800,7 @@ impl<'r> Produce<'r, NaiveDate> for PostgresBinarySourcePartitionParser<'_> {
     #[throws(PostgresSourceError)]
     fn produce(&'r mut self) -> NaiveDate {
         let (ridx, cidx) = self.next_loc()?;
-        let row = &self.rowbuf[ridx];
-        let val = row.try_get(cidx)?;
+        let val = self.get(ridx, cidx)?;
         match val {
             postgres::types::Date::PosInfinity => NaiveDate::MAX,
             postgres::types::Date::NegInfinity => NaiveDate::MIN,
@@ -761,8 +815,7 @@ impl<'r> Produce<'r, Option<NaiveDate>> for PostgresBinarySourcePartitionParser<
     #[throws(PostgresSourceError)]
     fn produce(&'r mut self) -> Option<NaiveDate> {
         let (ridx, cidx) = self.next_loc()?;
-        let row = &self.rowbuf[ridx];
-        let val = row.try_get(cidx)?;
+        let val = self.get(ridx, cidx)?;
         match val {
             Some(postgres::types::Date::PosInfinity) => Some(NaiveDate::MAX),
             Some(postgres::types::Date::NegInfinity) => Some(NaiveDate::MIN),
