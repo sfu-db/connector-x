@@ -548,15 +548,20 @@ def test_mssql_decimal_pandas_unchanged(mssql_url: str) -> None:
     assert df['test_decimal'][1] == 2.0
     assert pd.isna(df['test_decimal'][2])
 
-def test_mssql_wrong_password_reports_login_error(mssql_url: str) -> None:
-    # A failed login used to surface only as "Timed out ..." after bb8's 30 s retry loop (#432).
+@pytest.mark.parametrize("driver", ["mssql-tds", "tiberius"])
+def test_mssql_wrong_password_reports_login_error(mssql_url: str, driver: str) -> None:
+    # A failed login used to surface only as "Timed out ..." after bb8's 30 s retry loop
+    # (#432 for mssql-tds, #685 for tiberius).
     import time
     from urllib.parse import urlsplit, urlunsplit
 
     import connectorx as cx
 
-    if cx.mssql_driver != "mssql-tds":
-        pytest.skip("the tiberius driver still reports a timeout")
+    previous = cx.mssql_driver
+    try:
+        cx.mssql_driver = driver
+    except Exception:
+        pytest.skip(f"this build doesn't include the {driver} driver")
     parts = urlsplit(mssql_url)
     netloc = f"{parts.username}:wrong-password@{parts.hostname}"
     if parts.port:
@@ -564,8 +569,11 @@ def test_mssql_wrong_password_reports_login_error(mssql_url: str) -> None:
     bad_url = urlunsplit(parts._replace(netloc=netloc))
 
     start = time.monotonic()
-    with pytest.raises(RuntimeError, match="(?i)login failed"):
-        read_sql(bad_url, "SELECT 1 AS x")
+    try:
+        with pytest.raises(RuntimeError, match="(?i)login failed"):
+            read_sql(bad_url, "SELECT 1 AS x")
+    finally:
+        cx.mssql_driver = previous
     assert time.monotonic() - start < 20
 
 
