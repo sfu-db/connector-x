@@ -363,3 +363,12 @@ def test_oracle_round_function(oracle_url: str) -> None:
 
 def test_oralce_connection_url(oracle_url: str) -> None:
     test_oracle_round_function(ConnectionUrl(oracle_url))
+
+def test_oracle_raw(oracle_url: str) -> None:
+    # RAW columns used to panic with "Type Raw not implemented for oracle!" (#677).
+    query = "SELECT HEXTORAW('39af') AS TEST_RAW FROM dual"
+    df = read_sql(oracle_url, query)
+    expected = pd.DataFrame(
+        data={"TEST_RAW": pd.Series([b"\x39\xaf"], dtype="object")}
+    )
+    assert_frame_equal(df, expected, check_names=True)
