@@ -1,3 +1,39 @@
+//! Zero-copy column writers for the pandas destination.
+//!
+//! # Safety
+//!
+//! The `// SAFETY:` comments in the submodules refer to these invariants:
+//!
+//! - **(A) Allocation.** `PandasDestination::allocate_py` creates every block
+//!   with `PyArray{1,2}::zeros(.., false)` (C-contiguous) and `nrow` equal to
+//!   the dispatcher's total row count, so each column is one contiguous run of
+//!   `nrow` elements. The arrays are owned by `PandasDestination::block_datas`
+//!   and reach Python only through `result()`, after all writes. Python holds
+//!   no reference to them meanwhile, so writing after the dispatcher has
+//!   released the GIL (`py.detach`) races with no Python code. The partitions
+//!   holding the raw column pointers borrow the destination mutably, so the
+//!   arrays outlive them.
+//! - **(B) Exclusive access.** `extract_block` (and its `as_array_mut`) runs
+//!   once per block in `PandasDestination::partition`, on arrays nothing else
+//!   references, so no other view exists. Each column's `partition` hands the
+//!   *same* base pointer to every partition; rows are not split up front.
+//!   Partitions stay disjoint because `PandasPartitionDestination::aquire_row`
+//!   reserves a unique `[cur_row, cur_row + n)` range per batch with
+//!   `fetch_add` on a shared counter, so no two partitions write the same row.
+//! - **(C) Bounds.** `row < nrow`. `write` does no bounds check itself, but
+//!   every `row` lies in a range reserved by `aquire_row` (B), and `aquire_row`
+//!   refuses a range that ends past `nrow` (`check_rows_fit`). A source that
+//!   returns more rows than it counted (e.g. the table grew between the count
+//!   query and the fetch) therefore gets an error instead of writing out of
+//!   bounds (#1116).
+//! - **(D) Object columns** (string, bytes, list) have dtype `object`, so each
+//!   element is a `PyObject*`. `zeros` fills them with owned references to the
+//!   int `0`, which is what the first assignment drops. New objects are created
+//!   and stored while attached to the interpreter (`Python::attach`) and
+//!   holding `GIL_MUTEX`. The Rust element types (`Py<PyString>` etc.) are not
+//!   type-checked: slots may also hold `0` or `None`, so only assignment and
+//!   drop may be relied on for slots this code did not just fill.
+
 mod array;
 mod boolean;
 mod bytes;
