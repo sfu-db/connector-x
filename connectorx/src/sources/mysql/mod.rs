@@ -116,9 +116,7 @@ impl<P> MySQLSource<P> {
     #[throws(MySQLSourceError)]
     pub fn new(conn: &str, nconn: usize) -> Self {
         let manager = MySqlConnectionManager::new(build_opts(conn)?);
-        let pool = r2d2::Pool::builder()
-            .max_size(nconn as u32)
-            .build(manager)?;
+        let pool = crate::sources::pool::builder(nconn).build(manager)?;
 
         Self {
             pool,
