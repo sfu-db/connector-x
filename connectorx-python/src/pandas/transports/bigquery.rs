@@ -31,6 +31,9 @@ impl_transport!(
         { Datetime[NaiveDateTime]    => DateTimeMicro[DateTimeWrapperMicro] | conversion option }
         { Time[NaiveTime]            => String[String]          | conversion option }
         { Timestamp[DateTime<Utc>]   => DateTimeMicro[DateTimeWrapperMicro] | conversion option }
+        { BoolArray[Vec<Option<bool>>]   => BoolArray[Vec<bool>]   | conversion option }
+        { Int64Array[Vec<Option<i64>>]   => I64Array[Vec<i64>]     | conversion option }
+        { Float64Array[Vec<Option<f64>>] => F64Array[Vec<f64>]     | conversion option }
     }
 );
 
@@ -59,5 +62,25 @@ impl<'py> TypeConversion<DateTime<Utc>, DateTimeWrapperMicro> for BigQueryPandas
 impl<'py> TypeConversion<NaiveTime, String> for BigQueryPandasTransport<'py> {
     fn convert(val: NaiveTime) -> String {
         val.to_string()
+    }
+}
+
+// BigQuery arrays can't contain NULL elements (a query that returns one fails), so dropping
+// `None` loses nothing; floats keep the position as NaN anyway (#818).
+impl<'py> TypeConversion<Vec<Option<bool>>, Vec<bool>> for BigQueryPandasTransport<'py> {
+    fn convert(val: Vec<Option<bool>>) -> Vec<bool> {
+        val.into_iter().flatten().collect()
+    }
+}
+
+impl<'py> TypeConversion<Vec<Option<i64>>, Vec<i64>> for BigQueryPandasTransport<'py> {
+    fn convert(val: Vec<Option<i64>>) -> Vec<i64> {
+        val.into_iter().flatten().collect()
+    }
+}
+
+impl<'py> TypeConversion<Vec<Option<f64>>, Vec<f64>> for BigQueryPandasTransport<'py> {
+    fn convert(val: Vec<Option<f64>>) -> Vec<f64> {
+        val.into_iter().map(|v| v.unwrap_or(f64::NAN)).collect()
     }
 }

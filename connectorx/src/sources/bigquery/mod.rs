@@ -121,23 +121,18 @@ where
                 self.project_id.as_str(),
                 QueryRequest::new(l1query.as_str()),
             ))?;
-            let (names, types) = rs
+            let fields = rs
                 .schema
                 .as_ref()
                 .ok_or_else(|| anyhow!("TableSchema is none"))?
                 .fields
                 .as_ref()
-                .ok_or_else(|| anyhow!("TableFieldSchema is none"))?
+                .ok_or_else(|| anyhow!("TableFieldSchema is none"))?;
+            self.names = fields.iter().map(|col| col.name.clone()).collect();
+            self.schema = fields
                 .iter()
-                .map(|col| {
-                    (
-                        col.clone().name,
-                        BigQueryTypeSystem::from(&col.clone().r#type),
-                    )
-                })
-                .unzip();
-            self.names = names;
-            self.schema = types;
+                .map(BigQueryTypeSystem::from_field)
+                .collect::<Result<_, _>>()?;
         }
     }
 
@@ -316,6 +311,153 @@ impl BigQuerySourceParser {
         ret
     }
 }
+
+impl BigQuerySourceParser {
+    /// The value of the next cell, fetching the next page of results when this one is used up.
+    #[throws(BigQuerySourceError)]
+    fn next_cell(&mut self) -> Option<serde_json::Value> {
+        let (mut ridx, cidx) = self.next_loc()?;
+        if ridx
+            == (self
+                .response
+                .rows
+                .as_ref()
+                .ok_or_else(|| anyhow!("rows is none"))?
+                .len())
+        {
+            let job = self.client.job();
+            let job_info = self
+                .response
+                .job_reference
+                .as_ref()
+                .ok_or_else(|| anyhow!("job_reference is none"))?;
+            let params = GetQueryResultsParameters {
+                format_options: None,
+                location: job_info.location.clone(),
+                max_results: None,
+                page_token: self.response.page_token.clone(),
+                start_index: None,
+                timeout_ms: None,
+            };
+            self.response = self.rt.block_on(
+                job.get_query_results(
+                    job_info
+                        .project_id
+                        .as_ref()
+                        .ok_or_else(|| anyhow!("project_id is none"))?
+                        .as_str(),
+                    job_info
+                        .job_id
+                        .as_ref()
+                        .ok_or_else(|| anyhow!("job_id is none"))?
+                        .as_str(),
+                    params,
+                ),
+            )?;
+            self.current_row = 0;
+            ridx = 0;
+        }
+        let rows = self
+            .response
+            .rows
+            .as_ref()
+            .ok_or_else(|| anyhow!("rows is none"))?;
+        let columns = rows[ridx]
+            .columns
+            .as_ref()
+            .ok_or_else(|| anyhow!("columns is none"))?;
+        columns
+            .get(cidx)
+            .ok_or_else(|| anyhow!("Table Cell is none"))?
+            .value
+            .clone()
+    }
+}
+
+/// Parse one array element from its JSON text, the way the scalar types are parsed.
+trait ArrayElement: Sized {
+    fn parse_element(s: &str) -> Option<Self>;
+}
+
+impl ArrayElement for bool {
+    fn parse_element(s: &str) -> Option<Self> {
+        match s {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        }
+    }
+}
+
+macro_rules! impl_array_element_from_str {
+    ($($t:ty),+) => {
+        $(
+            impl ArrayElement for $t {
+                fn parse_element(s: &str) -> Option<Self> {
+                    s.parse().ok()
+                }
+            }
+        )+
+    };
+}
+
+impl_array_element_from_str!(i64, f64, String);
+
+/// The elements of a `REPEATED` cell, which BigQuery returns as `[{"v": "1"}, {"v": "2"}]` (#818).
+/// BigQuery arrays can't hold NULL elements, but a `{"v": null}` element is read as `None` anyway.
+#[throws(BigQuerySourceError)]
+fn parse_repeated<T: ArrayElement>(value: &serde_json::Value) -> Vec<Option<T>> {
+    let items = value
+        .as_array()
+        .ok_or_else(|| anyhow!("expected a JSON array for a REPEATED column, got {value}"))?;
+    items
+        .iter()
+        .map(|item| {
+            match item.get("v").ok_or_else(|| {
+                anyhow!("expected {{\"v\": ...}} for an array element, got {item}")
+            })? {
+                serde_json::Value::Null => Ok(None),
+                serde_json::Value::String(s) => T::parse_element(s)
+                    .map(Some)
+                    .ok_or_else(|| ConnectorXError::cannot_produce::<T>(Some(s.clone())).into()),
+                other => Err(anyhow!("cannot parse array element {other}").into()),
+            }
+        })
+        .collect::<Result<Vec<_>, BigQuerySourceError>>()?
+}
+
+macro_rules! impl_array_produce {
+    ($($t:ty),+) => {
+        $(
+            impl<'r> Produce<'r, Vec<Option<$t>>> for BigQuerySourceParser {
+                type Error = BigQuerySourceError;
+
+                /// BigQuery returns a NULL array as an empty one.
+                #[throws(BigQuerySourceError)]
+                fn produce(&'r mut self) -> Vec<Option<$t>> {
+                    match self.next_cell()? {
+                        None => vec![],
+                        Some(v) => parse_repeated(&v)?,
+                    }
+                }
+            }
+
+            impl<'r> Produce<'r, Option<Vec<Option<$t>>>> for BigQuerySourceParser {
+                type Error = BigQuerySourceError;
+
+                #[throws(BigQuerySourceError)]
+                fn produce(&'r mut self) -> Option<Vec<Option<$t>>> {
+                    match self.next_cell()? {
+                        None => None,
+                        Some(v) => Some(parse_repeated(&v)?),
+                    }
+                }
+            }
+        )+
+    };
+}
+
+impl_array_produce!(bool, i64, f64, String);
 
 impl<'a> PartitionParser<'a> for BigQuerySourceParser {
     type TypeSystem = BigQueryTypeSystem;
@@ -1145,5 +1287,191 @@ impl<'r> Produce<'r, Option<DateTime<Utc>>> for BigQuerySourceParser {
                 DateTime::from_timestamp(secs, nsecs)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gcp_bigquery_client::{auth::Authenticator, error::BQError};
+    use std::{future::Future, pin::Pin};
+
+    /// The parser only talks to BigQuery to fetch the next page, which these tests never need.
+    #[derive(Clone)]
+    struct NoAuth;
+
+    impl Authenticator for NoAuth {
+        fn access_token<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> Pin<Box<dyn Future<Output = Result<String, BQError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(String::new()) })
+        }
+    }
+
+    /// A `getQueryResults` response with REPEATED columns, as the REST API returns it (#818).
+    const RESPONSE: &str = r#"{
+        "jobComplete": true,
+        "totalRows": "3",
+        "schema": {"fields": [
+            {"name": "id", "type": "INTEGER", "mode": "NULLABLE"},
+            {"name": "ints", "type": "INTEGER", "mode": "REPEATED"},
+            {"name": "floats", "type": "FLOAT", "mode": "REPEATED"},
+            {"name": "flags", "type": "BOOLEAN", "mode": "REPEATED"},
+            {"name": "tags", "type": "STRING", "mode": "REPEATED"}
+        ]},
+        "rows": [
+            {"f": [{"v": "1"}, {"v": [{"v": "1"}, {"v": "-2"}]},
+                   {"v": [{"v": "1.5"}, {"v": "-0.25"}]},
+                   {"v": [{"v": "true"}, {"v": "false"}]},
+                   {"v": [{"v": "a"}, {"v": ""}, {"v": "c d"}]}]},
+            {"f": [{"v": "2"}, {"v": []}, {"v": []}, {"v": []}, {"v": []}]},
+            {"f": [{"v": null}, {"v": [{"v": "9223372036854775807"}]},
+                   {"v": [{"v": "NaN"}, {"v": "Infinity"}, {"v": "-Infinity"}]},
+                   {"v": [{"v": "true"}]}, {"v": [{"v": null}]}]}
+        ]
+    }"#;
+
+    fn parser(response: &str) -> (BigQuerySourceParser, Vec<BigQueryTypeSystem>) {
+        let response: GetQueryResultsResponse = serde_json::from_str(response).unwrap();
+        let schema: Vec<BigQueryTypeSystem> = response
+            .schema
+            .as_ref()
+            .unwrap()
+            .fields
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|f| BigQueryTypeSystem::from_field(f).unwrap())
+            .collect();
+        let rt = Arc::new(Runtime::new().unwrap());
+        let client = rt
+            .block_on(Client::from_authenticator(Arc::new(NoAuth)))
+            .unwrap();
+        let parser = BigQuerySourceParser::new(rt, Arc::new(client), response, &schema);
+        (parser, schema)
+    }
+
+    #[test]
+    fn reads_repeated_columns() {
+        let (mut p, schema) = parser(RESPONSE);
+        assert_eq!(
+            format!("{schema:?}"),
+            "[Integer(true), Int64Array(true), Float64Array(true), BoolArray(true), StringArray(true)]"
+        );
+        assert_eq!(p.fetch_next().unwrap(), (3, true));
+
+        let mut ids = vec![];
+        let mut ints = vec![];
+        let mut floats = vec![];
+        let mut flags = vec![];
+        let mut tags = vec![];
+        for _ in 0..3 {
+            ids.push(Produce::<Option<i64>>::produce(&mut p).unwrap());
+            ints.push(Produce::<Option<Vec<Option<i64>>>>::produce(&mut p).unwrap());
+            floats.push(Produce::<Vec<Option<f64>>>::produce(&mut p).unwrap());
+            flags.push(Produce::<Option<Vec<Option<bool>>>>::produce(&mut p).unwrap());
+            tags.push(Produce::<Option<Vec<Option<String>>>>::produce(&mut p).unwrap());
+        }
+        assert_eq!(ids, [Some(1), Some(2), None]);
+        assert_eq!(
+            ints,
+            [
+                Some(vec![Some(1), Some(-2)]),
+                Some(vec![]),
+                Some(vec![Some(i64::MAX)])
+            ]
+        );
+        assert_eq!(floats[0], [Some(1.5), Some(-0.25)]);
+        assert!(floats[1].is_empty());
+        assert!(floats[2][0].unwrap().is_nan());
+        assert_eq!(
+            floats[2][1..],
+            [Some(f64::INFINITY), Some(f64::NEG_INFINITY)]
+        );
+        assert_eq!(
+            flags,
+            [
+                Some(vec![Some(true), Some(false)]),
+                Some(vec![]),
+                Some(vec![Some(true)])
+            ]
+        );
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(
+            tags,
+            [
+                Some(vec![s("a"), s(""), s("c d")]),
+                Some(vec![]),
+                Some(vec![None])
+            ]
+        );
+    }
+
+    /// A cell without a value reads as an empty array in a non-null column and as NULL otherwise.
+    #[test]
+    fn missing_array_value() {
+        let response = r#"{"totalRows": "1",
+            "schema": {"fields": [{"name": "a", "type": "INT64", "mode": "REPEATED"},
+                                  {"name": "b", "type": "INT64", "mode": "REPEATED"}]},
+            "rows": [{"f": [{"v": null}, {}]}]}"#;
+        let (mut p, _) = parser(response);
+        p.fetch_next().unwrap();
+        assert!(Produce::<Vec<Option<i64>>>::produce(&mut p)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            Produce::<Option<Vec<Option<i64>>>>::produce(&mut p).unwrap(),
+            None
+        );
+    }
+
+    /// Each array type reaches Arrow as the matching list type.
+    #[test]
+    #[cfg(feature = "dst_arrow")]
+    fn arrow_list_types() {
+        use crate::destinations::arrow::ArrowTypeSystem as A;
+        use crate::transports::{BigQueryArrowStreamTransport, BigQueryArrowTransport};
+        use crate::typesystem::Transport;
+        use BigQueryTypeSystem as B;
+        let cases = [
+            (B::BoolArray(true), A::BoolArray(true)),
+            (B::Int64Array(true), A::Int64Array(true)),
+            (B::Float64Array(true), A::Float64Array(true)),
+            (B::StringArray(true), A::Utf8Array(true)),
+        ];
+        for (src, dst) in cases {
+            assert_eq!(
+                BigQueryArrowTransport::convert_typesystem(src).unwrap(),
+                dst
+            );
+            assert_eq!(
+                format!(
+                    "{:?}",
+                    BigQueryArrowStreamTransport::convert_typesystem(src).unwrap()
+                ),
+                format!("{dst:?}")
+            );
+        }
+    }
+
+    /// Malformed cells are errors, not panics.
+    #[test]
+    fn bad_array_cells_are_errors() {
+        for cell in [
+            r#""1""#,
+            r#"[{"v": "x"}]"#,
+            r#"[{"v": 1}]"#,
+            r#"["1"]"#,
+            r#"[{"v": "1.5"}]"#,
+        ] {
+            let value: serde_json::Value = serde_json::from_str(cell).unwrap();
+            assert!(parse_repeated::<i64>(&value).is_err(), "{cell}");
+        }
+        let value: serde_json::Value = serde_json::from_str(r#"[{"v": "TRUE"}]"#).unwrap();
+        assert!(parse_repeated::<bool>(&value).is_err());
     }
 }
