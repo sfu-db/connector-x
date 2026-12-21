@@ -489,7 +489,7 @@ its low-level types are not interchangeable with backend-specific types.</p>
 <section id="connection-parameters">
 <h2>Connection Parameters<a class="headerlink" href="#connection-parameters" title="Link to this heading">#</a></h2>
 <ul class="simple">
-<li><p>By adding <code class="docutils literal notranslate"><span class="pre">trusted_connection=true</span></code> to connection uri parameter, windows authentication will be enabled.</p>
+<li><p>By adding <code class="docutils literal notranslate"><span class="pre">trusted_connection=true</span></code> to connection uri parameter, windows authentication will be enabled. <code class="docutils literal notranslate"><span class="pre">yes</span></code> and <code class="docutils literal notranslate"><span class="pre">1</span></code> (in any case) are accepted too, the spellings ODBC and SQLAlchemy <code class="docutils literal notranslate"><span class="pre">mssql+pyodbc</span></code> URLs use.</p>
 <ul>
 <li><p>Example: <code class="docutils literal notranslate"><span class="pre">mssql://host:port/db?trusted_connection=true</span></code></p></li>
 </ul>

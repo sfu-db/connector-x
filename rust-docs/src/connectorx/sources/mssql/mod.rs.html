@@ -63,4 +63,37 @@
 <a href=#63 id=63 data-nosnippet>63</a>
 <a href=#64 id=64 data-nosnippet>64</a><span class="attr">#[cfg(feature = <span class="string">"src_mssql_tds"</span>)]
 <a href=#65 id=65 data-nosnippet>65</a></span><span class="kw">pub use </span><span class="self">self</span>::tds_impl::set_user_agent_info;
+<a href=#66 id=66 data-nosnippet>66</a>
+<a href=#67 id=67 data-nosnippet>67</a><span class="doccomment">/// Whether a `trusted_connection` URL parameter asks for integrated (Windows/Kerberos)
+<a href=#68 id=68 data-nosnippet>68</a>/// authentication.
+<a href=#69 id=69 data-nosnippet>69</a>///
+<a href=#70 id=70 data-nosnippet>70</a>/// Accepts `true`, `yes` and `1` in any case: ODBC connection strings and SQLAlchemy
+<a href=#71 id=71 data-nosnippet>71</a>/// `mssql+pyodbc` URLs write `Trusted_Connection=yes`, which used to fall back to SQL Server
+<a href=#72 id=72 data-nosnippet>72</a>/// authentication without a word (#233).
+<a href=#73 id=73 data-nosnippet>73</a></span><span class="attr">#[cfg_attr(
+<a href=#74 id=74 data-nosnippet>74</a>    all(
+<a href=#75 id=75 data-nosnippet>75</a>        not(feature = <span class="string">"src_mssql_tds"</span>),
+<a href=#76 id=76 data-nosnippet>76</a>        not(windows),
+<a href=#77 id=77 data-nosnippet>77</a>        not(feature = <span class="string">"integrated-auth-gssapi"</span>)
+<a href=#78 id=78 data-nosnippet>78</a>    ),
+<a href=#79 id=79 data-nosnippet>79</a>    allow(dead_code)
+<a href=#80 id=80 data-nosnippet>80</a>)]
+<a href=#81 id=81 data-nosnippet>81</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>is_trusted_connection(value: <span class="kw-2">&amp;</span>str) -&gt; bool {
+<a href=#82 id=82 data-nosnippet>82</a>    <span class="macro">matches!</span>(value.to_ascii_lowercase().as_str(), <span class="string">"true" </span>| <span class="string">"yes" </span>| <span class="string">"1"</span>)
+<a href=#83 id=83 data-nosnippet>83</a>}
+<a href=#84 id=84 data-nosnippet>84</a>
+<a href=#85 id=85 data-nosnippet>85</a><span class="attr">#[cfg(test)]
+<a href=#86 id=86 data-nosnippet>86</a></span><span class="kw">mod </span>tests {
+<a href=#87 id=87 data-nosnippet>87</a>    <span class="kw">use </span><span class="kw">super</span>::is_trusted_connection;
+<a href=#88 id=88 data-nosnippet>88</a>
+<a href=#89 id=89 data-nosnippet>89</a>    <span class="attr">#[test]
+<a href=#90 id=90 data-nosnippet>90</a>    </span><span class="kw">fn </span>trusted_connection_accepts_odbc_spellings() {
+<a href=#91 id=91 data-nosnippet>91</a>        <span class="kw">for </span>v <span class="kw">in </span>[<span class="string">"true"</span>, <span class="string">"TRUE"</span>, <span class="string">"TrUe"</span>, <span class="string">"yes"</span>, <span class="string">"Yes"</span>, <span class="string">"1"</span>] {
+<a href=#92 id=92 data-nosnippet>92</a>            <span class="macro">assert!</span>(is_trusted_connection(v), <span class="string">"{v}"</span>);
+<a href=#93 id=93 data-nosnippet>93</a>        }
+<a href=#94 id=94 data-nosnippet>94</a>        <span class="kw">for </span>v <span class="kw">in </span>[<span class="string">"false"</span>, <span class="string">"no"</span>, <span class="string">"0"</span>, <span class="string">""</span>, <span class="string">"y"</span>, <span class="string">"on"</span>] {
+<a href=#95 id=95 data-nosnippet>95</a>            <span class="macro">assert!</span>(!is_trusted_connection(v), <span class="string">"{v}"</span>);
+<a href=#96 id=96 data-nosnippet>96</a>        }
+<a href=#97 id=97 data-nosnippet>97</a>    }
+<a href=#98 id=98 data-nosnippet>98</a>}
 </code></pre></div></section></main></body></html>
