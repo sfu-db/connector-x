@@ -21,6 +21,12 @@ query = "SELECT * FROM table"                                   # query string
 cx.read_sql(conn, query)                                        # read data from Postgres
 ```
 
+If the connection URL has no password, ConnectorX looks it up in the [libpq password file](https://www.postgresql.org/docs/current/libpq-pgpass.html), like `psql` does: `PGPASSFILE` if set, otherwise `~/.pgpass` (`%APPDATA%\postgresql\pgpass.conf` on Windows). On Unix the file must not be readable by group or others (`chmod 0600`). A password in the URL always takes precedence.
+
+```py
+cx.read_sql('postgresql://username@server:port/database', query)  # password from ~/.pgpass
+```
+
 ## Postgres-Pandas Type Mapping
 
 | Postgres Type   |      Pandas Type          |  Comment                           |

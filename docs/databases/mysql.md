@@ -48,6 +48,7 @@ the system trust store.
 | MEDIUMINT       | int64, Int64(nullable)      |                                    |
 | INT             | int64, Int64(nullable)      |                                    |
 | BIGINT          | int64, Int64(nullable)      |                                    |
+| BIGINT UNSIGNED | uint64, UInt64(nullable)    |                                    |
 | FLOAT           | float64                     |                                    |
 | DOUBLE          | float64                     |                                    |
 | DECIMAL         | float64, object(Clickhouse) | Clickhouse return DECIMAL in string, cannot support precision larger than 28 |

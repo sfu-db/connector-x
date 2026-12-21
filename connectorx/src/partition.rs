@@ -222,7 +222,7 @@ pub fn get_col_range(source_conn: &SourceConn, query: &str, col: &str) -> OutRes
     get_col_range_with_pre_queries(source_conn, query, col, None)
 }
 
-/// Like `get_col_range`, but runs `pre_execution_queries` first (MySQL, Postgres and MsSQL only).
+/// Like `get_col_range`, but runs `pre_execution_queries` first (MySQL, Postgres, Oracle and MsSQL only).
 pub fn get_col_range_with_pre_queries(
     source_conn: &SourceConn,
     query: &str,
@@ -266,7 +266,9 @@ pub fn get_col_range_with_pre_queries(
             pre_execution_queries,
         )?),
         #[cfg(feature = "src_oracle")]
-        SourceType::Oracle => oracle_get_partition_range(&source_conn.conn, query, col),
+        SourceType::Oracle => {
+            oracle_get_partition_range(&source_conn.conn, query, col, pre_execution_queries)
+        }
         #[cfg(feature = "src_bigquery")]
         SourceType::BigQuery => bigquery_get_partition_range(&source_conn.conn, query, col),
         #[cfg(feature = "src_trino")]
@@ -666,8 +668,15 @@ fn mssql_get_partition_range(
 
 #[cfg(feature = "src_oracle")]
 #[throws(ConnectorXOutError)]
-fn oracle_get_partition_range(conn: &Url, query: &str, col: &str) -> (i64, i64) {
-    let source = OracleSource::new(conn.as_str(), 1)?;
+fn oracle_get_partition_range(
+    conn: &Url,
+    query: &str,
+    col: &str,
+    pre_execution_queries: Option<&[String]>,
+) -> (i64, i64) {
+    use crate::sources::Source;
+    let mut source = OracleSource::new(conn.as_str(), 1)?;
+    source.set_pre_execution_queries(pre_execution_queries);
     let conn = source.get_conn()?;
     let range_query = get_partition_range_query(query, col, &OracleDialect {})?;
     let row = conn.query_row(range_query.as_str(), &[])?;
