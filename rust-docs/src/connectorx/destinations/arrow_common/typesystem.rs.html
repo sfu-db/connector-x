@@ -80,69 +80,72 @@
 <a href=#80 id=80 data-nosnippet>80</a>    </span>Float64Array(bool),
 <a href=#81 id=81 data-nosnippet>81</a>    <span class="doccomment">/// Arrow `LargeList&lt;Decimal128(38, 10)&gt;`.
 <a href=#82 id=82 data-nosnippet>82</a>    </span>DecimalArray(bool),
-<a href=#83 id=83 data-nosnippet>83</a>}
-<a href=#84 id=84 data-nosnippet>84</a>
-<a href=#85 id=85 data-nosnippet>85</a><span class="macro">impl_typesystem!</span> {
-<a href=#86 id=86 data-nosnippet>86</a>    system = ArrowTypeSystem,
-<a href=#87 id=87 data-nosnippet>87</a>    mappings = {
-<a href=#88 id=88 data-nosnippet>88</a>        { Int8            =&gt; i8                        }
-<a href=#89 id=89 data-nosnippet>89</a>        { Int16           =&gt; i16                       }
-<a href=#90 id=90 data-nosnippet>90</a>        { Int32           =&gt; i32                       }
-<a href=#91 id=91 data-nosnippet>91</a>        { Int64           =&gt; i64                       }
-<a href=#92 id=92 data-nosnippet>92</a>        { UInt8           =&gt; u8                        }
-<a href=#93 id=93 data-nosnippet>93</a>        { UInt16          =&gt; u16                       }
-<a href=#94 id=94 data-nosnippet>94</a>        { UInt32          =&gt; u32                       }
-<a href=#95 id=95 data-nosnippet>95</a>        { UInt64          =&gt; u64                       }
-<a href=#96 id=96 data-nosnippet>96</a>        { Float32         =&gt; f32                       }
-<a href=#97 id=97 data-nosnippet>97</a>        { Float64         =&gt; f64                       }
-<a href=#98 id=98 data-nosnippet>98</a>        { Decimal         =&gt; Decimal                   }
-<a href=#99 id=99 data-nosnippet>99</a>        { Boolean         =&gt; bool                      }
-<a href=#100 id=100 data-nosnippet>100</a>        { LargeUtf8       =&gt; String                    }
-<a href=#101 id=101 data-nosnippet>101</a>        { LargeBinary     =&gt; Vec&lt;u8&gt;                   }
-<a href=#102 id=102 data-nosnippet>102</a>        { Date32          =&gt; NaiveDate                 }
-<a href=#103 id=103 data-nosnippet>103</a>        { Date64          =&gt; NaiveDateTime             }
-<a href=#104 id=104 data-nosnippet>104</a>        { Date64Micro     =&gt; NaiveDateTimeWrapperMicro }
-<a href=#105 id=105 data-nosnippet>105</a>        { Time64          =&gt; NaiveTime                 }
-<a href=#106 id=106 data-nosnippet>106</a>        { Time64Micro     =&gt; NaiveTimeWrapperMicro     }
-<a href=#107 id=107 data-nosnippet>107</a>        { DateTimeTz      =&gt; DateTime&lt;Utc&gt;             }
-<a href=#108 id=108 data-nosnippet>108</a>        { DateTimeTzMicro =&gt; DateTimeWrapperMicro      }
-<a href=#109 id=109 data-nosnippet>109</a>        { BoolArray       =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;bool&gt;&gt;         }
-<a href=#110 id=110 data-nosnippet>110</a>        { Utf8Array       =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;String&gt;&gt;       }
-<a href=#111 id=111 data-nosnippet>111</a>        { Int16Array      =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;i16&gt;&gt;          }
-<a href=#112 id=112 data-nosnippet>112</a>        { Int32Array      =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;i32&gt;&gt;          }
-<a href=#113 id=113 data-nosnippet>113</a>        { Int64Array      =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;i64&gt;&gt;          }
-<a href=#114 id=114 data-nosnippet>114</a>        { UInt16Array     =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;u16&gt;&gt;          }
-<a href=#115 id=115 data-nosnippet>115</a>        { UInt32Array     =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;u32&gt;&gt;          }
-<a href=#116 id=116 data-nosnippet>116</a>        { UInt64Array     =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;u64&gt;&gt;          }
-<a href=#117 id=117 data-nosnippet>117</a>        { Float32Array    =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;f32&gt;&gt;          }
-<a href=#118 id=118 data-nosnippet>118</a>        { Float64Array    =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;f64&gt;&gt;          }
-<a href=#119 id=119 data-nosnippet>119</a>        { DecimalArray    =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;Decimal&gt;&gt;      }
-<a href=#120 id=120 data-nosnippet>120</a>    }
-<a href=#121 id=121 data-nosnippet>121</a>}
-<a href=#122 id=122 data-nosnippet>122</a>
-<a href=#123 id=123 data-nosnippet>123</a><span class="doccomment">/// Text can also be written borrowed, so a source that hands out `&amp;str` (Postgres' binary
-<a href=#124 id=124 data-nosnippet>124</a>/// protocol does) doesn't allocate a `String` per value only to copy it into the builder (#1247).
-<a href=#125 id=125 data-nosnippet>125</a></span><span class="kw">impl </span><span class="kw">crate</span>::typesystem::TypeAssoc&lt;ArrowTypeSystem&gt; <span class="kw">for </span><span class="kw-2">&amp;</span>str {
-<a href=#126 id=126 data-nosnippet>126</a>    <span class="kw">fn </span>check(ts: ArrowTypeSystem) -&gt; <span class="kw">crate</span>::errors::Result&lt;()&gt; {
-<a href=#127 id=127 data-nosnippet>127</a>        <span class="kw">match </span>ts {
-<a href=#128 id=128 data-nosnippet>128</a>            ArrowTypeSystem::LargeUtf8(<span class="bool-val">false</span>) =&gt; <span class="prelude-val">Ok</span>(()),
-<a href=#129 id=129 data-nosnippet>129</a>            <span class="kw">_ </span>=&gt; <span class="macro">fehler::throw!</span>(<span class="kw">crate</span>::errors::ConnectorXError::TypeCheckFailed(
-<a href=#130 id=130 data-nosnippet>130</a>                <span class="macro">format!</span>(<span class="string">"{:?}"</span>, ts),
-<a href=#131 id=131 data-nosnippet>131</a>                std::any::type_name::&lt;<span class="kw-2">&amp;</span>str&gt;()
-<a href=#132 id=132 data-nosnippet>132</a>            )),
-<a href=#133 id=133 data-nosnippet>133</a>        }
-<a href=#134 id=134 data-nosnippet>134</a>    }
-<a href=#135 id=135 data-nosnippet>135</a>}
-<a href=#136 id=136 data-nosnippet>136</a>
-<a href=#137 id=137 data-nosnippet>137</a><span class="kw">impl </span><span class="kw">crate</span>::typesystem::TypeAssoc&lt;ArrowTypeSystem&gt; <span class="kw">for </span><span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt; {
-<a href=#138 id=138 data-nosnippet>138</a>    <span class="kw">fn </span>check(ts: ArrowTypeSystem) -&gt; <span class="kw">crate</span>::errors::Result&lt;()&gt; {
-<a href=#139 id=139 data-nosnippet>139</a>        <span class="kw">match </span>ts {
-<a href=#140 id=140 data-nosnippet>140</a>            ArrowTypeSystem::LargeUtf8(<span class="bool-val">true</span>) =&gt; <span class="prelude-val">Ok</span>(()),
-<a href=#141 id=141 data-nosnippet>141</a>            <span class="kw">_ </span>=&gt; <span class="macro">fehler::throw!</span>(<span class="kw">crate</span>::errors::ConnectorXError::TypeCheckFailed(
-<a href=#142 id=142 data-nosnippet>142</a>                <span class="macro">format!</span>(<span class="string">"{:?}"</span>, ts),
-<a href=#143 id=143 data-nosnippet>143</a>                std::any::type_name::&lt;<span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;&gt;()
-<a href=#144 id=144 data-nosnippet>144</a>            )),
-<a href=#145 id=145 data-nosnippet>145</a>        }
-<a href=#146 id=146 data-nosnippet>146</a>    }
-<a href=#147 id=147 data-nosnippet>147</a>}
+<a href=#83 id=83 data-nosnippet>83</a>    <span class="doccomment">/// Arrow `LargeList&lt;Date32&gt;`.
+<a href=#84 id=84 data-nosnippet>84</a>    </span>Date32Array(bool),
+<a href=#85 id=85 data-nosnippet>85</a>}
+<a href=#86 id=86 data-nosnippet>86</a>
+<a href=#87 id=87 data-nosnippet>87</a><span class="macro">impl_typesystem!</span> {
+<a href=#88 id=88 data-nosnippet>88</a>    system = ArrowTypeSystem,
+<a href=#89 id=89 data-nosnippet>89</a>    mappings = {
+<a href=#90 id=90 data-nosnippet>90</a>        { Int8            =&gt; i8                        }
+<a href=#91 id=91 data-nosnippet>91</a>        { Int16           =&gt; i16                       }
+<a href=#92 id=92 data-nosnippet>92</a>        { Int32           =&gt; i32                       }
+<a href=#93 id=93 data-nosnippet>93</a>        { Int64           =&gt; i64                       }
+<a href=#94 id=94 data-nosnippet>94</a>        { UInt8           =&gt; u8                        }
+<a href=#95 id=95 data-nosnippet>95</a>        { UInt16          =&gt; u16                       }
+<a href=#96 id=96 data-nosnippet>96</a>        { UInt32          =&gt; u32                       }
+<a href=#97 id=97 data-nosnippet>97</a>        { UInt64          =&gt; u64                       }
+<a href=#98 id=98 data-nosnippet>98</a>        { Float32         =&gt; f32                       }
+<a href=#99 id=99 data-nosnippet>99</a>        { Float64         =&gt; f64                       }
+<a href=#100 id=100 data-nosnippet>100</a>        { Decimal         =&gt; Decimal                   }
+<a href=#101 id=101 data-nosnippet>101</a>        { Boolean         =&gt; bool                      }
+<a href=#102 id=102 data-nosnippet>102</a>        { LargeUtf8       =&gt; String                    }
+<a href=#103 id=103 data-nosnippet>103</a>        { LargeBinary     =&gt; Vec&lt;u8&gt;                   }
+<a href=#104 id=104 data-nosnippet>104</a>        { Date32          =&gt; NaiveDate                 }
+<a href=#105 id=105 data-nosnippet>105</a>        { Date64          =&gt; NaiveDateTime             }
+<a href=#106 id=106 data-nosnippet>106</a>        { Date64Micro     =&gt; NaiveDateTimeWrapperMicro }
+<a href=#107 id=107 data-nosnippet>107</a>        { Time64          =&gt; NaiveTime                 }
+<a href=#108 id=108 data-nosnippet>108</a>        { Time64Micro     =&gt; NaiveTimeWrapperMicro     }
+<a href=#109 id=109 data-nosnippet>109</a>        { DateTimeTz      =&gt; DateTime&lt;Utc&gt;             }
+<a href=#110 id=110 data-nosnippet>110</a>        { DateTimeTzMicro =&gt; DateTimeWrapperMicro      }
+<a href=#111 id=111 data-nosnippet>111</a>        { BoolArray       =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;bool&gt;&gt;         }
+<a href=#112 id=112 data-nosnippet>112</a>        { Utf8Array       =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;String&gt;&gt;       }
+<a href=#113 id=113 data-nosnippet>113</a>        { Int16Array      =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;i16&gt;&gt;          }
+<a href=#114 id=114 data-nosnippet>114</a>        { Int32Array      =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;i32&gt;&gt;          }
+<a href=#115 id=115 data-nosnippet>115</a>        { Int64Array      =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;i64&gt;&gt;          }
+<a href=#116 id=116 data-nosnippet>116</a>        { UInt16Array     =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;u16&gt;&gt;          }
+<a href=#117 id=117 data-nosnippet>117</a>        { UInt32Array     =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;u32&gt;&gt;          }
+<a href=#118 id=118 data-nosnippet>118</a>        { UInt64Array     =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;u64&gt;&gt;          }
+<a href=#119 id=119 data-nosnippet>119</a>        { Float32Array    =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;f32&gt;&gt;          }
+<a href=#120 id=120 data-nosnippet>120</a>        { Float64Array    =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;f64&gt;&gt;          }
+<a href=#121 id=121 data-nosnippet>121</a>        { DecimalArray    =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;Decimal&gt;&gt;      }
+<a href=#122 id=122 data-nosnippet>122</a>        { Date32Array     =&gt; Vec&lt;<span class="prelude-ty">Option</span>&lt;NaiveDate&gt;&gt;    }
+<a href=#123 id=123 data-nosnippet>123</a>    }
+<a href=#124 id=124 data-nosnippet>124</a>}
+<a href=#125 id=125 data-nosnippet>125</a>
+<a href=#126 id=126 data-nosnippet>126</a><span class="doccomment">/// Text can also be written borrowed, so a source that hands out `&amp;str` (Postgres' binary
+<a href=#127 id=127 data-nosnippet>127</a>/// protocol does) doesn't allocate a `String` per value only to copy it into the builder (#1247).
+<a href=#128 id=128 data-nosnippet>128</a></span><span class="kw">impl </span><span class="kw">crate</span>::typesystem::TypeAssoc&lt;ArrowTypeSystem&gt; <span class="kw">for </span><span class="kw-2">&amp;</span>str {
+<a href=#129 id=129 data-nosnippet>129</a>    <span class="kw">fn </span>check(ts: ArrowTypeSystem) -&gt; <span class="kw">crate</span>::errors::Result&lt;()&gt; {
+<a href=#130 id=130 data-nosnippet>130</a>        <span class="kw">match </span>ts {
+<a href=#131 id=131 data-nosnippet>131</a>            ArrowTypeSystem::LargeUtf8(<span class="bool-val">false</span>) =&gt; <span class="prelude-val">Ok</span>(()),
+<a href=#132 id=132 data-nosnippet>132</a>            <span class="kw">_ </span>=&gt; <span class="macro">fehler::throw!</span>(<span class="kw">crate</span>::errors::ConnectorXError::TypeCheckFailed(
+<a href=#133 id=133 data-nosnippet>133</a>                <span class="macro">format!</span>(<span class="string">"{:?}"</span>, ts),
+<a href=#134 id=134 data-nosnippet>134</a>                std::any::type_name::&lt;<span class="kw-2">&amp;</span>str&gt;()
+<a href=#135 id=135 data-nosnippet>135</a>            )),
+<a href=#136 id=136 data-nosnippet>136</a>        }
+<a href=#137 id=137 data-nosnippet>137</a>    }
+<a href=#138 id=138 data-nosnippet>138</a>}
+<a href=#139 id=139 data-nosnippet>139</a>
+<a href=#140 id=140 data-nosnippet>140</a><span class="kw">impl </span><span class="kw">crate</span>::typesystem::TypeAssoc&lt;ArrowTypeSystem&gt; <span class="kw">for </span><span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt; {
+<a href=#141 id=141 data-nosnippet>141</a>    <span class="kw">fn </span>check(ts: ArrowTypeSystem) -&gt; <span class="kw">crate</span>::errors::Result&lt;()&gt; {
+<a href=#142 id=142 data-nosnippet>142</a>        <span class="kw">match </span>ts {
+<a href=#143 id=143 data-nosnippet>143</a>            ArrowTypeSystem::LargeUtf8(<span class="bool-val">true</span>) =&gt; <span class="prelude-val">Ok</span>(()),
+<a href=#144 id=144 data-nosnippet>144</a>            <span class="kw">_ </span>=&gt; <span class="macro">fehler::throw!</span>(<span class="kw">crate</span>::errors::ConnectorXError::TypeCheckFailed(
+<a href=#145 id=145 data-nosnippet>145</a>                <span class="macro">format!</span>(<span class="string">"{:?}"</span>, ts),
+<a href=#146 id=146 data-nosnippet>146</a>                std::any::type_name::&lt;<span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;&gt;()
+<a href=#147 id=147 data-nosnippet>147</a>            )),
+<a href=#148 id=148 data-nosnippet>148</a>        }
+<a href=#149 id=149 data-nosnippet>149</a>    }
+<a href=#150 id=150 data-nosnippet>150</a>}
 </code></pre></div></section></main></body></html>

@@ -674,8 +674,54 @@
 <a href=#674 id=674 data-nosnippet>674</a><span class="macro">impl_arrow_array_assoc!</span>(Vec&lt;<span class="prelude-ty">Option</span>&lt;f32&gt;&gt;, ArrowDataType::Float32, Float32Builder);
 <a href=#675 id=675 data-nosnippet>675</a><span class="macro">impl_arrow_array_assoc!</span>(Vec&lt;<span class="prelude-ty">Option</span>&lt;f64&gt;&gt;, ArrowDataType::Float64, Float64Builder);
 <a href=#676 id=676 data-nosnippet>676</a>
-<a href=#677 id=677 data-nosnippet>677</a><span class="attr">#[cfg(test)]
-<a href=#678 id=678 data-nosnippet>678</a>#[allow(clippy::duplicate_mod)]
-<a href=#679 id=679 data-nosnippet>679</a>#[path = <span class="string">"../arrow_assoc_tests.rs"</span>]
-<a href=#680 id=680 data-nosnippet>680</a></span><span class="kw">mod </span>tests;
+<a href=#677 id=677 data-nosnippet>677</a><span class="doccomment">/// Dates are stored as days since the epoch, so the list items need converting (#547).
+<a href=#678 id=678 data-nosnippet>678</a></span><span class="kw">fn </span>date_list_field(header: <span class="kw-2">&amp;</span>str, nullable: bool) -&gt; Field {
+<a href=#679 id=679 data-nosnippet>679</a>    Field::new(
+<a href=#680 id=680 data-nosnippet>680</a>        header,
+<a href=#681 id=681 data-nosnippet>681</a>        ArrowDataType::LargeList(std::sync::Arc::new(Field::new_list_field(
+<a href=#682 id=682 data-nosnippet>682</a>            ArrowDataType::Date32,
+<a href=#683 id=683 data-nosnippet>683</a>            <span class="bool-val">true</span>,
+<a href=#684 id=684 data-nosnippet>684</a>        ))),
+<a href=#685 id=685 data-nosnippet>685</a>        nullable,
+<a href=#686 id=686 data-nosnippet>686</a>    )
+<a href=#687 id=687 data-nosnippet>687</a>}
+<a href=#688 id=688 data-nosnippet>688</a>
+<a href=#689 id=689 data-nosnippet>689</a><span class="kw">impl </span>ArrowAssoc <span class="kw">for </span>Vec&lt;<span class="prelude-ty">Option</span>&lt;NaiveDate&gt;&gt; {
+<a href=#690 id=690 data-nosnippet>690</a>    <span class="kw">type </span>Builder = LargeListBuilder&lt;Date32Builder&gt;;
+<a href=#691 id=691 data-nosnippet>691</a>
+<a href=#692 id=692 data-nosnippet>692</a>    <span class="kw">fn </span>builder(nrows: usize) -&gt; <span class="self">Self</span>::Builder {
+<a href=#693 id=693 data-nosnippet>693</a>        LargeListBuilder::with_capacity(Date32Builder::new(), nrows)
+<a href=#694 id=694 data-nosnippet>694</a>    }
+<a href=#695 id=695 data-nosnippet>695</a>
+<a href=#696 id=696 data-nosnippet>696</a>    <span class="kw">fn </span>append(builder: <span class="kw-2">&amp;mut </span><span class="self">Self</span>::Builder, value: <span class="self">Self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#697 id=697 data-nosnippet>697</a>        builder.append_value(value.into_iter().map(|d| d.map(naive_date_to_arrow)));
+<a href=#698 id=698 data-nosnippet>698</a>        <span class="prelude-val">Ok</span>(())
+<a href=#699 id=699 data-nosnippet>699</a>    }
+<a href=#700 id=700 data-nosnippet>700</a>
+<a href=#701 id=701 data-nosnippet>701</a>    <span class="kw">fn </span>field(header: <span class="kw-2">&amp;</span>str) -&gt; Field {
+<a href=#702 id=702 data-nosnippet>702</a>        date_list_field(header, <span class="bool-val">false</span>)
+<a href=#703 id=703 data-nosnippet>703</a>    }
+<a href=#704 id=704 data-nosnippet>704</a>}
+<a href=#705 id=705 data-nosnippet>705</a>
+<a href=#706 id=706 data-nosnippet>706</a><span class="kw">impl </span>ArrowAssoc <span class="kw">for </span><span class="prelude-ty">Option</span>&lt;Vec&lt;<span class="prelude-ty">Option</span>&lt;NaiveDate&gt;&gt;&gt; {
+<a href=#707 id=707 data-nosnippet>707</a>    <span class="kw">type </span>Builder = LargeListBuilder&lt;Date32Builder&gt;;
+<a href=#708 id=708 data-nosnippet>708</a>
+<a href=#709 id=709 data-nosnippet>709</a>    <span class="kw">fn </span>builder(nrows: usize) -&gt; <span class="self">Self</span>::Builder {
+<a href=#710 id=710 data-nosnippet>710</a>        LargeListBuilder::with_capacity(Date32Builder::new(), nrows)
+<a href=#711 id=711 data-nosnippet>711</a>    }
+<a href=#712 id=712 data-nosnippet>712</a>
+<a href=#713 id=713 data-nosnippet>713</a>    <span class="kw">fn </span>append(builder: <span class="kw-2">&amp;mut </span><span class="self">Self</span>::Builder, value: <span class="self">Self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#714 id=714 data-nosnippet>714</a>        builder.append_option(value.map(|v| v.into_iter().map(|d| d.map(naive_date_to_arrow))));
+<a href=#715 id=715 data-nosnippet>715</a>        <span class="prelude-val">Ok</span>(())
+<a href=#716 id=716 data-nosnippet>716</a>    }
+<a href=#717 id=717 data-nosnippet>717</a>
+<a href=#718 id=718 data-nosnippet>718</a>    <span class="kw">fn </span>field(header: <span class="kw-2">&amp;</span>str) -&gt; Field {
+<a href=#719 id=719 data-nosnippet>719</a>        date_list_field(header, <span class="bool-val">true</span>)
+<a href=#720 id=720 data-nosnippet>720</a>    }
+<a href=#721 id=721 data-nosnippet>721</a>}
+<a href=#722 id=722 data-nosnippet>722</a>
+<a href=#723 id=723 data-nosnippet>723</a><span class="attr">#[cfg(test)]
+<a href=#724 id=724 data-nosnippet>724</a>#[allow(clippy::duplicate_mod)]
+<a href=#725 id=725 data-nosnippet>725</a>#[path = <span class="string">"../arrow_assoc_tests.rs"</span>]
+<a href=#726 id=726 data-nosnippet>726</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
