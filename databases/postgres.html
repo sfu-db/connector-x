@@ -464,6 +464,10 @@
 <span class="n">cx</span><span class="o">.</span><span class="n">read_sql</span><span class="p">(</span><span class="n">conn</span><span class="p">,</span> <span class="n">query</span><span class="p">)</span>                                        <span class="c1"># read data from Postgres</span>
 </pre></div>
 </div>
+<p>If the connection URL has no password, ConnectorX looks it up in the <a class="reference external" href="https://www.postgresql.org/docs/current/libpq-pgpass.html">libpq password file</a>, like <code class="docutils literal notranslate"><span class="pre">psql</span></code> does: <code class="docutils literal notranslate"><span class="pre">PGPASSFILE</span></code> if set, otherwise <code class="docutils literal notranslate"><span class="pre">~/.pgpass</span></code> (<code class="docutils literal notranslate"><span class="pre">%APPDATA%\postgresql\pgpass.conf</span></code> on Windows). On Unix the file must not be readable by group or others (<code class="docutils literal notranslate"><span class="pre">chmod</span> <span class="pre">0600</span></code>). A password in the URL always takes precedence.</p>
+<div class="highlight-py notranslate"><div class="highlight"><pre><span></span><span class="n">cx</span><span class="o">.</span><span class="n">read_sql</span><span class="p">(</span><span class="s1">'postgresql://username@server:port/database'</span><span class="p">,</span> <span class="n">query</span><span class="p">)</span>  <span class="c1"># password from ~/.pgpass</span>
+</pre></div>
+</div>
 </section>
 <section id="postgres-pandas-type-mapping">
 <h2>Postgres-Pandas Type Mapping<a class="headerlink" href="#postgres-pandas-type-mapping" title="Link to this heading">#</a></h2>
