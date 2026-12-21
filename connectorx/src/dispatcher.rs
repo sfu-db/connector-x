@@ -87,9 +87,11 @@ where
         if self.dst.needs_count() && total_rows.is_none() {
             debug!("Manually count rows of each partitioned query and sum up");
             // run queries
-            src_partitions
-                .par_iter_mut()
-                .try_for_each(|partition| -> Result<(), S::Error> { partition.result_rows() })?;
+            crate::thread_pool::install(|| {
+                src_partitions
+                    .par_iter_mut()
+                    .try_for_each(|partition| -> Result<(), S::Error> { partition.result_rows() })
+            })?;
 
             // get number of row of each partition from the source
             let part_rows: Vec<usize> = src_partitions
@@ -135,68 +137,70 @@ where
             .collect();
 
         debug!("Start writing");
-        // parse and write
-        dst_partitions
-            .into_par_iter()
-            .zip_eq(src_partitions)
-            .enumerate()
-            .try_for_each(|(i, (mut dst, mut src))| -> Result<(), TP::Error> {
-                #[cfg(feature = "fptr")]
-                let f: Vec<_> = src_schema
-                    .iter()
-                    .zip_eq(&dst_schema)
-                    .map(|(&src_ty, &dst_ty)| TP::processor(src_ty, dst_ty))
-                    .collect::<CXResult<Vec<_>>>()?;
+        // parse and write, on ConnectorX's own pool (see `crate::thread_pool`)
+        crate::thread_pool::install(|| {
+            dst_partitions
+                .into_par_iter()
+                .zip_eq(src_partitions)
+                .enumerate()
+                .try_for_each(|(i, (mut dst, mut src))| -> Result<(), TP::Error> {
+                    #[cfg(feature = "fptr")]
+                    let f: Vec<_> = src_schema
+                        .iter()
+                        .zip_eq(&dst_schema)
+                        .map(|(&src_ty, &dst_ty)| TP::processor(src_ty, dst_ty))
+                        .collect::<CXResult<Vec<_>>>()?;
 
-                let mut parser = src.parser()?;
+                    let mut parser = src.parser()?;
 
-                match dorder {
-                    DataOrder::RowMajor => loop {
-                        let (n, is_last) = parser.fetch_next()?;
-                        dst.aquire_row(n)?;
-                        for _ in 0..n {
+                    match dorder {
+                        DataOrder::RowMajor => loop {
+                            let (n, is_last) = parser.fetch_next()?;
+                            dst.aquire_row(n)?;
+                            for _ in 0..n {
+                                #[allow(clippy::needless_range_loop)]
+                                for col in 0..dst.ncols() {
+                                    #[cfg(feature = "fptr")]
+                                    f[col](&mut parser, &mut dst)?;
+
+                                    #[cfg(feature = "branch")]
+                                    {
+                                        let (s1, s2) = schemas[col];
+                                        TP::process(s1, s2, &mut parser, &mut dst)?;
+                                    }
+                                }
+                            }
+                            if is_last {
+                                break;
+                            }
+                        },
+                        DataOrder::ColumnMajor => loop {
+                            let (n, is_last) = parser.fetch_next()?;
+                            dst.aquire_row(n)?;
                             #[allow(clippy::needless_range_loop)]
                             for col in 0..dst.ncols() {
-                                #[cfg(feature = "fptr")]
-                                f[col](&mut parser, &mut dst)?;
-
-                                #[cfg(feature = "branch")]
-                                {
-                                    let (s1, s2) = schemas[col];
-                                    TP::process(s1, s2, &mut parser, &mut dst)?;
+                                for _ in 0..n {
+                                    #[cfg(feature = "fptr")]
+                                    f[col](&mut parser, &mut dst)?;
+                                    #[cfg(feature = "branch")]
+                                    {
+                                        let (s1, s2) = schemas[col];
+                                        TP::process(s1, s2, &mut parser, &mut dst)?;
+                                    }
                                 }
                             }
-                        }
-                        if is_last {
-                            break;
-                        }
-                    },
-                    DataOrder::ColumnMajor => loop {
-                        let (n, is_last) = parser.fetch_next()?;
-                        dst.aquire_row(n)?;
-                        #[allow(clippy::needless_range_loop)]
-                        for col in 0..dst.ncols() {
-                            for _ in 0..n {
-                                #[cfg(feature = "fptr")]
-                                f[col](&mut parser, &mut dst)?;
-                                #[cfg(feature = "branch")]
-                                {
-                                    let (s1, s2) = schemas[col];
-                                    TP::process(s1, s2, &mut parser, &mut dst)?;
-                                }
+                            if is_last {
+                                break;
                             }
-                        }
-                        if is_last {
-                            break;
-                        }
-                    },
-                }
+                        },
+                    }
 
-                debug!("Finalize partition {}", i);
-                dst.finalize()?;
-                debug!("Partition {} finished", i);
-                Ok(())
-            })?;
+                    debug!("Finalize partition {}", i);
+                    dst.finalize()?;
+                    debug!("Partition {} finished", i);
+                    Ok(())
+                })
+        })?;
 
         debug!("Writing finished");
 

@@ -6,12 +6,12 @@ use log::debug;
 use rayon::prelude::*;
 use std::marker::PhantomData;
 
-/// Set the number of threads in rayon's global thread pool. Panics if the global pool was already built.
+/// Set how many threads read partitions in parallel, for reads started afterwards.
+///
+/// ConnectorX reads on its own rayon pool rather than rayon's global one (see
+/// [`crate::thread_pool`]), so this sets that pool's size. It no longer panics when called twice.
 pub fn set_global_num_thread(num: usize) {
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(num)
-        .build_global()
-        .unwrap();
+    crate::thread_pool::set_num_threads(num);
 }
 
 /// The iterator that returns arrow in `RecordBatch`
@@ -94,72 +94,74 @@ where
             // channel (see `ArrowPartitionWriter::send_error`), so the consumer
             // learns about it without joining this thread. `Err(())` only tells
             // rayon to stop scheduling the remaining partitions.
-            let _ = dst_partitions
-                .into_par_iter()
-                .zip_eq(src_partitions)
-                .enumerate()
-                .try_for_each(|(i, (mut dst, mut src))| -> Result<(), ()> {
-                    let mut parser = match src.parser() {
-                        Ok(parser) => parser,
-                        Err(e) => {
-                            dst.send_error(TP::Error::from(e).into());
-                            return Err(());
-                        }
-                    };
+            let _ = crate::thread_pool::install(|| {
+                dst_partitions
+                    .into_par_iter()
+                    .zip_eq(src_partitions)
+                    .enumerate()
+                    .try_for_each(|(i, (mut dst, mut src))| -> Result<(), ()> {
+                        let mut parser = match src.parser() {
+                            Ok(parser) => parser,
+                            Err(e) => {
+                                dst.send_error(TP::Error::from(e).into());
+                                return Err(());
+                            }
+                        };
 
-                    let result = (|| -> Result<(), TP::Error> {
-                        match dorder {
-                            DataOrder::RowMajor => loop {
-                                let (n, is_last) = parser.fetch_next()?;
-                                dst.aquire_row(n)?;
-                                for _ in 0..n {
+                        let result = (|| -> Result<(), TP::Error> {
+                            match dorder {
+                                DataOrder::RowMajor => loop {
+                                    let (n, is_last) = parser.fetch_next()?;
+                                    dst.aquire_row(n)?;
+                                    for _ in 0..n {
+                                        #[allow(clippy::needless_range_loop)]
+                                        for col in 0..dst.ncols() {
+                                            {
+                                                let (s1, s2) = schemas[col];
+                                                TP::process(s1, s2, &mut parser, &mut dst)?;
+                                            }
+                                        }
+                                    }
+                                    if is_last {
+                                        break;
+                                    }
+                                },
+                                DataOrder::ColumnMajor => loop {
+                                    let (n, is_last) = parser.fetch_next()?;
+                                    dst.aquire_row(n)?;
                                     #[allow(clippy::needless_range_loop)]
                                     for col in 0..dst.ncols() {
-                                        {
-                                            let (s1, s2) = schemas[col];
-                                            TP::process(s1, s2, &mut parser, &mut dst)?;
+                                        for _ in 0..n {
+                                            {
+                                                let (s1, s2) = schemas[col];
+                                                TP::process(s1, s2, &mut parser, &mut dst)?;
+                                            }
                                         }
                                     }
-                                }
-                                if is_last {
-                                    break;
-                                }
-                            },
-                            DataOrder::ColumnMajor => loop {
-                                let (n, is_last) = parser.fetch_next()?;
-                                dst.aquire_row(n)?;
-                                #[allow(clippy::needless_range_loop)]
-                                for col in 0..dst.ncols() {
-                                    for _ in 0..n {
-                                        {
-                                            let (s1, s2) = schemas[col];
-                                            TP::process(s1, s2, &mut parser, &mut dst)?;
-                                        }
+                                    if is_last {
+                                        break;
                                     }
-                                }
-                                if is_last {
-                                    break;
-                                }
-                            },
-                        }
+                                },
+                            }
 
-                        debug!("Finalize partition {}", i);
-                        dst.finalize()?;
-                        debug!("Partition {} finished", i);
-                        Ok(())
-                    })();
+                            debug!("Finalize partition {}", i);
+                            dst.finalize()?;
+                            debug!("Partition {} finished", i);
+                            Ok(())
+                        })();
 
-                    match result {
-                        Ok(()) => Ok(()),
-                        Err(e) => {
-                            debug!("Partition {} failed: {:?}", i, e);
-                            // `parser` is still alive here on purpose; see
-                            // `ArrowPartitionWriter::send_error`.
-                            dst.send_error(e.into());
-                            Err(())
+                        match result {
+                            Ok(()) => Ok(()),
+                            Err(e) => {
+                                debug!("Partition {} failed: {:?}", i, e);
+                                // `parser` is still alive here on purpose; see
+                                // `ArrowPartitionWriter::send_error`.
+                                dst.send_error(e.into());
+                                Err(())
+                            }
                         }
-                    }
-                });
+                    })
+            });
 
             debug!("Writing finished");
         }));
