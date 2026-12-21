@@ -16,7 +16,7 @@
 <a href=#16 id=16 data-nosnippet>16</a><span class="kw">pub use </span><span class="self">self</span>::errors::{ArrowDestinationError, <span class="prelude-ty">Result</span>};
 <a href=#17 id=17 data-nosnippet>17</a><span class="kw">pub use </span><span class="self">self</span>::typesystem::ArrowTypeSystem;
 <a href=#18 id=18 data-nosnippet>18</a><span class="kw">use super</span>::{Consume, Destination, DestinationPartition};
-<a href=#19 id=19 data-nosnippet>19</a><span class="kw">use </span><span class="kw">crate</span>::constants::RECORD_BATCH_SIZE;
+<a href=#19 id=19 data-nosnippet>19</a><span class="kw">use </span><span class="kw">crate</span>::constants::{ARROW_INITIAL_CAPACITY, RECORD_BATCH_SIZE};
 <a href=#20 id=20 data-nosnippet>20</a><span class="kw">use </span><span class="kw">crate</span>::data_order::DataOrder;
 <a href=#21 id=21 data-nosnippet>21</a><span class="kw">use </span><span class="kw">crate</span>::errors::{ConnectorXOutError, OutResult};
 <a href=#22 id=22 data-nosnippet>22</a><span class="kw">use </span><span class="kw">crate</span>::typesystem::{Realize, TypeAssoc, TypeSystem};
@@ -202,146 +202,151 @@
 <a href=#202 id=202 data-nosnippet>202</a>    current_col: usize,
 <a href=#203 id=203 data-nosnippet>203</a>    arrow_schema: Arc&lt;Schema&gt;,
 <a href=#204 id=204 data-nosnippet>204</a>    batch_size: usize,
-<a href=#205 id=205 data-nosnippet>205</a>    sender: <span class="prelude-ty">Option</span>&lt;Sender&lt;Message&gt;&gt;,
-<a href=#206 id=206 data-nosnippet>206</a>}
-<a href=#207 id=207 data-nosnippet>207</a>
-<a href=#208 id=208 data-nosnippet>208</a><span class="comment">// unsafe impl Sync for ArrowPartitionWriter {}
+<a href=#205 id=205 data-nosnippet>205</a>    <span class="doccomment">/// Rows the next builders reserve; see [`ARROW_INITIAL_CAPACITY`].
+<a href=#206 id=206 data-nosnippet>206</a>    </span>capacity: usize,
+<a href=#207 id=207 data-nosnippet>207</a>    sender: <span class="prelude-ty">Option</span>&lt;Sender&lt;Message&gt;&gt;,
+<a href=#208 id=208 data-nosnippet>208</a>}
 <a href=#209 id=209 data-nosnippet>209</a>
-<a href=#210 id=210 data-nosnippet>210</a></span><span class="kw">impl </span>ArrowPartitionWriter {
-<a href=#211 id=211 data-nosnippet>211</a>    <span class="attr">#[throws(ArrowDestinationError)]
-<a href=#212 id=212 data-nosnippet>212</a>    </span><span class="kw">fn </span>new(
-<a href=#213 id=213 data-nosnippet>213</a>        schema: Vec&lt;ArrowTypeSystem&gt;,
-<a href=#214 id=214 data-nosnippet>214</a>        arrow_schema: Arc&lt;Schema&gt;,
-<a href=#215 id=215 data-nosnippet>215</a>        batch_size: usize,
-<a href=#216 id=216 data-nosnippet>216</a>        sender: Sender&lt;Message&gt;,
-<a href=#217 id=217 data-nosnippet>217</a>    ) -&gt; <span class="self">Self </span>{
-<a href=#218 id=218 data-nosnippet>218</a>        <span class="kw">let </span><span class="kw-2">mut </span>pw = ArrowPartitionWriter {
-<a href=#219 id=219 data-nosnippet>219</a>            schema,
-<a href=#220 id=220 data-nosnippet>220</a>            builders: <span class="prelude-val">None</span>,
-<a href=#221 id=221 data-nosnippet>221</a>            current_row: <span class="number">0</span>,
-<a href=#222 id=222 data-nosnippet>222</a>            current_col: <span class="number">0</span>,
-<a href=#223 id=223 data-nosnippet>223</a>            arrow_schema,
-<a href=#224 id=224 data-nosnippet>224</a>            batch_size,
-<a href=#225 id=225 data-nosnippet>225</a>            sender: <span class="prelude-val">Some</span>(sender),
-<a href=#226 id=226 data-nosnippet>226</a>        };
-<a href=#227 id=227 data-nosnippet>227</a>        pw.allocate()<span class="question-mark">?</span>;
-<a href=#228 id=228 data-nosnippet>228</a>        pw
-<a href=#229 id=229 data-nosnippet>229</a>    }
-<a href=#230 id=230 data-nosnippet>230</a>
-<a href=#231 id=231 data-nosnippet>231</a>    <span class="attr">#[throws(ArrowDestinationError)]
-<a href=#232 id=232 data-nosnippet>232</a>    </span><span class="kw">fn </span>allocate(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
-<a href=#233 id=233 data-nosnippet>233</a>        <span class="kw">let </span>builders = <span class="self">self
-<a href=#234 id=234 data-nosnippet>234</a>            </span>.schema
-<a href=#235 id=235 data-nosnippet>235</a>            .iter()
-<a href=#236 id=236 data-nosnippet>236</a>            .map(|dt| <span class="prelude-val">Ok</span>(Realize::&lt;FNewBuilder&gt;::realize(<span class="kw-2">*</span>dt)<span class="question-mark">?</span>(<span class="self">self</span>.batch_size)))
-<a href=#237 id=237 data-nosnippet>237</a>            .collect::&lt;<span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;&gt;()<span class="question-mark">?</span>;
-<a href=#238 id=238 data-nosnippet>238</a>        <span class="self">self</span>.builders.replace(builders);
-<a href=#239 id=239 data-nosnippet>239</a>    }
-<a href=#240 id=240 data-nosnippet>240</a>
-<a href=#241 id=241 data-nosnippet>241</a>    <span class="attr">#[throws(ArrowDestinationError)]
-<a href=#242 id=242 data-nosnippet>242</a>    </span><span class="kw">fn </span>flush(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
-<a href=#243 id=243 data-nosnippet>243</a>        <span class="kw">let </span>builders = <span class="self">self
-<a href=#244 id=244 data-nosnippet>244</a>            </span>.builders
-<a href=#245 id=245 data-nosnippet>245</a>            .take()
-<a href=#246 id=246 data-nosnippet>246</a>            .unwrap_or_else(|| <span class="macro">panic!</span>(<span class="string">"arrow builder is none when flush!"</span>));
-<a href=#247 id=247 data-nosnippet>247</a>        <span class="kw">let </span>columns = builders
-<a href=#248 id=248 data-nosnippet>248</a>            .into_iter()
-<a href=#249 id=249 data-nosnippet>249</a>            .zip(<span class="self">self</span>.schema.iter())
-<a href=#250 id=250 data-nosnippet>250</a>            .map(|(builder, <span class="kw-2">&amp;</span>dt)| Realize::&lt;FFinishBuilder&gt;::realize(dt)<span class="question-mark">?</span>(builder))
-<a href=#251 id=251 data-nosnippet>251</a>            .collect::&lt;std::result::Result&lt;Vec&lt;<span class="kw">_</span>&gt;, <span class="kw">crate</span>::errors::ConnectorXError&gt;&gt;()<span class="question-mark">?</span>;
-<a href=#252 id=252 data-nosnippet>252</a>        <span class="kw">let </span>rb = RecordBatch::try_new(Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.arrow_schema), columns)<span class="question-mark">?</span>;
-<a href=#253 id=253 data-nosnippet>253</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(sender) = <span class="kw-2">&amp;</span><span class="self">self</span>.sender {
-<a href=#254 id=254 data-nosnippet>254</a>            <span class="comment">// The consumer is gone (dropped, or already got an error from
-<a href=#255 id=255 data-nosnippet>255</a>            // another partition): stop instead of parsing the rest for nothing.
-<a href=#256 id=256 data-nosnippet>256</a>            </span>sender
-<a href=#257 id=257 data-nosnippet>257</a>                .send(<span class="prelude-val">Ok</span>(rb))
-<a href=#258 id=258 data-nosnippet>258</a>                .map_err(|<span class="kw">_</span>| <span class="macro">anyhow!</span>(<span class="string">"record batch receiver dropped"</span>))<span class="question-mark">?</span>;
-<a href=#259 id=259 data-nosnippet>259</a>        }
-<a href=#260 id=260 data-nosnippet>260</a>
-<a href=#261 id=261 data-nosnippet>261</a>        <span class="self">self</span>.current_row = <span class="number">0</span>;
-<a href=#262 id=262 data-nosnippet>262</a>        <span class="self">self</span>.current_col = <span class="number">0</span>;
-<a href=#263 id=263 data-nosnippet>263</a>    }
-<a href=#264 id=264 data-nosnippet>264</a>
-<a href=#265 id=265 data-nosnippet>265</a>    <span class="doccomment">/// Reports `err` to the consumer and closes this partition's side of the
-<a href=#266 id=266 data-nosnippet>266</a>    /// stream. Rows buffered since the last flush are discarded.
-<a href=#267 id=267 data-nosnippet>267</a>    ///
-<a href=#268 id=268 data-nosnippet>268</a>    /// Call this while the source's query is still alive: some drivers drain
-<a href=#269 id=269 data-nosnippet>269</a>    /// the remaining result set when the query is dropped (MySQL does), and
-<a href=#270 id=270 data-nosnippet>270</a>    /// the consumer should not have to wait for that.
-<a href=#271 id=271 data-nosnippet>271</a>    </span><span class="kw">pub fn </span>send_error(<span class="kw-2">&amp;mut </span><span class="self">self</span>, err: ConnectorXOutError) {
-<a href=#272 id=272 data-nosnippet>272</a>        <span class="self">self</span>.builders = <span class="prelude-val">None</span>;
-<a href=#273 id=273 data-nosnippet>273</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(sender) = <span class="self">self</span>.sender.take() {
-<a href=#274 id=274 data-nosnippet>274</a>            <span class="comment">// The consumer may already be gone; nothing else to do then.
-<a href=#275 id=275 data-nosnippet>275</a>            </span><span class="kw">let _ </span>= sender.send(<span class="prelude-val">Err</span>(err));
-<a href=#276 id=276 data-nosnippet>276</a>        }
-<a href=#277 id=277 data-nosnippet>277</a>    }
-<a href=#278 id=278 data-nosnippet>278</a>}
-<a href=#279 id=279 data-nosnippet>279</a>
-<a href=#280 id=280 data-nosnippet>280</a><span class="kw">impl</span>&lt;<span class="lifetime">'a</span>&gt; DestinationPartition&lt;<span class="lifetime">'a</span>&gt; <span class="kw">for </span>ArrowPartitionWriter {
-<a href=#281 id=281 data-nosnippet>281</a>    <span class="kw">type </span>TypeSystem = ArrowTypeSystem;
-<a href=#282 id=282 data-nosnippet>282</a>    <span class="kw">type </span>Error = ArrowDestinationError;
-<a href=#283 id=283 data-nosnippet>283</a>
-<a href=#284 id=284 data-nosnippet>284</a>    <span class="attr">#[throws(ArrowDestinationError)]
-<a href=#285 id=285 data-nosnippet>285</a>    </span><span class="kw">fn </span>finalize(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
-<a href=#286 id=286 data-nosnippet>286</a>        <span class="kw">if </span><span class="self">self</span>.builders.is_some() {
-<a href=#287 id=287 data-nosnippet>287</a>            <span class="self">self</span>.flush()<span class="question-mark">?</span>;
-<a href=#288 id=288 data-nosnippet>288</a>        }
-<a href=#289 id=289 data-nosnippet>289</a>        <span class="comment">// need to release the sender so receiver knows when the stream is exhasted
-<a href=#290 id=290 data-nosnippet>290</a>        </span>std::mem::drop(<span class="self">self</span>.sender.take());
-<a href=#291 id=291 data-nosnippet>291</a>    }
-<a href=#292 id=292 data-nosnippet>292</a>
-<a href=#293 id=293 data-nosnippet>293</a>    <span class="attr">#[throws(ArrowDestinationError)]
-<a href=#294 id=294 data-nosnippet>294</a>    </span><span class="kw">fn </span>aquire_row(<span class="kw-2">&amp;mut </span><span class="self">self</span>, _n: usize) -&gt; usize {
-<a href=#295 id=295 data-nosnippet>295</a>        <span class="self">self</span>.current_row
-<a href=#296 id=296 data-nosnippet>296</a>    }
-<a href=#297 id=297 data-nosnippet>297</a>
-<a href=#298 id=298 data-nosnippet>298</a>    <span class="kw">fn </span>ncols(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
-<a href=#299 id=299 data-nosnippet>299</a>        <span class="self">self</span>.schema.len()
-<a href=#300 id=300 data-nosnippet>300</a>    }
-<a href=#301 id=301 data-nosnippet>301</a>}
-<a href=#302 id=302 data-nosnippet>302</a>
-<a href=#303 id=303 data-nosnippet>303</a><span class="kw">impl</span>&lt;<span class="lifetime">'a</span>, T&gt; Consume&lt;T&gt; <span class="kw">for </span>ArrowPartitionWriter
-<a href=#304 id=304 data-nosnippet>304</a><span class="kw">where
-<a href=#305 id=305 data-nosnippet>305</a>    </span>T: TypeAssoc&lt;&lt;<span class="self">Self </span><span class="kw">as </span>DestinationPartition&lt;<span class="lifetime">'a</span>&gt;&gt;::TypeSystem&gt; + ArrowAssoc + <span class="lifetime">'static</span>,
-<a href=#306 id=306 data-nosnippet>306</a>{
-<a href=#307 id=307 data-nosnippet>307</a>    <span class="kw">type </span>Error = ArrowDestinationError;
-<a href=#308 id=308 data-nosnippet>308</a>
-<a href=#309 id=309 data-nosnippet>309</a>    <span class="attr">#[throws(ArrowDestinationError)]
-<a href=#310 id=310 data-nosnippet>310</a>    </span><span class="kw">fn </span>consume(<span class="kw-2">&amp;mut </span><span class="self">self</span>, value: T) {
-<a href=#311 id=311 data-nosnippet>311</a>        <span class="kw">let </span>col = <span class="self">self</span>.current_col;
-<a href=#312 id=312 data-nosnippet>312</a>        <span class="self">self</span>.current_col = (<span class="self">self</span>.current_col + <span class="number">1</span>) % <span class="self">self</span>.ncols();
-<a href=#313 id=313 data-nosnippet>313</a>        <span class="self">self</span>.schema[col].check::&lt;T&gt;()<span class="question-mark">?</span>;
-<a href=#314 id=314 data-nosnippet>314</a>
-<a href=#315 id=315 data-nosnippet>315</a>        <span class="kw">loop </span>{
-<a href=#316 id=316 data-nosnippet>316</a>            <span class="kw">match </span><span class="kw-2">&amp;mut </span><span class="self">self</span>.builders {
-<a href=#317 id=317 data-nosnippet>317</a>                <span class="prelude-val">Some</span>(builders) =&gt; {
-<a href=#318 id=318 data-nosnippet>318</a>                    &lt;T <span class="kw">as </span>ArrowAssoc&gt;::append(
-<a href=#319 id=319 data-nosnippet>319</a>                        builders[col]
-<a href=#320 id=320 data-nosnippet>320</a>                            .downcast_mut::&lt;T::Builder&gt;()
-<a href=#321 id=321 data-nosnippet>321</a>                            .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"cannot cast arrow builder for append"</span>))<span class="question-mark">?</span>,
-<a href=#322 id=322 data-nosnippet>322</a>                        value,
-<a href=#323 id=323 data-nosnippet>323</a>                    )<span class="question-mark">?</span>;
-<a href=#324 id=324 data-nosnippet>324</a>                    <span class="kw">break</span>;
-<a href=#325 id=325 data-nosnippet>325</a>                }
-<a href=#326 id=326 data-nosnippet>326</a>                <span class="prelude-val">None </span>=&gt; <span class="self">self</span>.allocate()<span class="question-mark">?</span>, <span class="comment">// allocate if builders are not initialized
-<a href=#327 id=327 data-nosnippet>327</a>            </span>}
-<a href=#328 id=328 data-nosnippet>328</a>        }
-<a href=#329 id=329 data-nosnippet>329</a>
-<a href=#330 id=330 data-nosnippet>330</a>        <span class="comment">// flush if exceed batch_size
-<a href=#331 id=331 data-nosnippet>331</a>        </span><span class="kw">if </span><span class="self">self</span>.current_col == <span class="number">0 </span>{
-<a href=#332 id=332 data-nosnippet>332</a>            <span class="self">self</span>.current_row += <span class="number">1</span>;
-<a href=#333 id=333 data-nosnippet>333</a>            <span class="kw">if </span><span class="self">self</span>.current_row &gt;= <span class="self">self</span>.batch_size {
-<a href=#334 id=334 data-nosnippet>334</a>                <span class="self">self</span>.flush()<span class="question-mark">?</span>;
-<a href=#335 id=335 data-nosnippet>335</a>                <span class="self">self</span>.allocate()<span class="question-mark">?</span>;
-<a href=#336 id=336 data-nosnippet>336</a>            }
-<a href=#337 id=337 data-nosnippet>337</a>        }
-<a href=#338 id=338 data-nosnippet>338</a>    }
-<a href=#339 id=339 data-nosnippet>339</a>}
-<a href=#340 id=340 data-nosnippet>340</a>
-<a href=#341 id=341 data-nosnippet>341</a><span class="comment">// The arrow and arrowstream versions of this module share one API, so they
-<a href=#342 id=342 data-nosnippet>342</a>// share their tests: both include the same file.
-<a href=#343 id=343 data-nosnippet>343</a></span><span class="attr">#[cfg(test)]
-<a href=#344 id=344 data-nosnippet>344</a>#[allow(clippy::duplicate_mod)]
-<a href=#345 id=345 data-nosnippet>345</a>#[path = <span class="string">"../destination_tests.rs"</span>]
-<a href=#346 id=346 data-nosnippet>346</a></span><span class="kw">mod </span>tests;
+<a href=#210 id=210 data-nosnippet>210</a><span class="comment">// unsafe impl Sync for ArrowPartitionWriter {}
+<a href=#211 id=211 data-nosnippet>211</a>
+<a href=#212 id=212 data-nosnippet>212</a></span><span class="kw">impl </span>ArrowPartitionWriter {
+<a href=#213 id=213 data-nosnippet>213</a>    <span class="attr">#[throws(ArrowDestinationError)]
+<a href=#214 id=214 data-nosnippet>214</a>    </span><span class="kw">fn </span>new(
+<a href=#215 id=215 data-nosnippet>215</a>        schema: Vec&lt;ArrowTypeSystem&gt;,
+<a href=#216 id=216 data-nosnippet>216</a>        arrow_schema: Arc&lt;Schema&gt;,
+<a href=#217 id=217 data-nosnippet>217</a>        batch_size: usize,
+<a href=#218 id=218 data-nosnippet>218</a>        sender: Sender&lt;Message&gt;,
+<a href=#219 id=219 data-nosnippet>219</a>    ) -&gt; <span class="self">Self </span>{
+<a href=#220 id=220 data-nosnippet>220</a>        <span class="kw">let </span><span class="kw-2">mut </span>pw = ArrowPartitionWriter {
+<a href=#221 id=221 data-nosnippet>221</a>            schema,
+<a href=#222 id=222 data-nosnippet>222</a>            builders: <span class="prelude-val">None</span>,
+<a href=#223 id=223 data-nosnippet>223</a>            current_row: <span class="number">0</span>,
+<a href=#224 id=224 data-nosnippet>224</a>            current_col: <span class="number">0</span>,
+<a href=#225 id=225 data-nosnippet>225</a>            arrow_schema,
+<a href=#226 id=226 data-nosnippet>226</a>            batch_size,
+<a href=#227 id=227 data-nosnippet>227</a>            capacity: batch_size.min(ARROW_INITIAL_CAPACITY),
+<a href=#228 id=228 data-nosnippet>228</a>            sender: <span class="prelude-val">Some</span>(sender),
+<a href=#229 id=229 data-nosnippet>229</a>        };
+<a href=#230 id=230 data-nosnippet>230</a>        pw.allocate()<span class="question-mark">?</span>;
+<a href=#231 id=231 data-nosnippet>231</a>        pw
+<a href=#232 id=232 data-nosnippet>232</a>    }
+<a href=#233 id=233 data-nosnippet>233</a>
+<a href=#234 id=234 data-nosnippet>234</a>    <span class="attr">#[throws(ArrowDestinationError)]
+<a href=#235 id=235 data-nosnippet>235</a>    </span><span class="kw">fn </span>allocate(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
+<a href=#236 id=236 data-nosnippet>236</a>        <span class="kw">let </span>builders = <span class="self">self
+<a href=#237 id=237 data-nosnippet>237</a>            </span>.schema
+<a href=#238 id=238 data-nosnippet>238</a>            .iter()
+<a href=#239 id=239 data-nosnippet>239</a>            .map(|dt| <span class="prelude-val">Ok</span>(Realize::&lt;FNewBuilder&gt;::realize(<span class="kw-2">*</span>dt)<span class="question-mark">?</span>(<span class="self">self</span>.capacity)))
+<a href=#240 id=240 data-nosnippet>240</a>            .collect::&lt;<span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;&gt;()<span class="question-mark">?</span>;
+<a href=#241 id=241 data-nosnippet>241</a>        <span class="self">self</span>.builders.replace(builders);
+<a href=#242 id=242 data-nosnippet>242</a>    }
+<a href=#243 id=243 data-nosnippet>243</a>
+<a href=#244 id=244 data-nosnippet>244</a>    <span class="attr">#[throws(ArrowDestinationError)]
+<a href=#245 id=245 data-nosnippet>245</a>    </span><span class="kw">fn </span>flush(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
+<a href=#246 id=246 data-nosnippet>246</a>        <span class="kw">let </span>builders = <span class="self">self
+<a href=#247 id=247 data-nosnippet>247</a>            </span>.builders
+<a href=#248 id=248 data-nosnippet>248</a>            .take()
+<a href=#249 id=249 data-nosnippet>249</a>            .unwrap_or_else(|| <span class="macro">panic!</span>(<span class="string">"arrow builder is none when flush!"</span>));
+<a href=#250 id=250 data-nosnippet>250</a>        <span class="kw">let </span>columns = builders
+<a href=#251 id=251 data-nosnippet>251</a>            .into_iter()
+<a href=#252 id=252 data-nosnippet>252</a>            .zip(<span class="self">self</span>.schema.iter())
+<a href=#253 id=253 data-nosnippet>253</a>            .map(|(builder, <span class="kw-2">&amp;</span>dt)| Realize::&lt;FFinishBuilder&gt;::realize(dt)<span class="question-mark">?</span>(builder))
+<a href=#254 id=254 data-nosnippet>254</a>            .collect::&lt;std::result::Result&lt;Vec&lt;<span class="kw">_</span>&gt;, <span class="kw">crate</span>::errors::ConnectorXError&gt;&gt;()<span class="question-mark">?</span>;
+<a href=#255 id=255 data-nosnippet>255</a>        <span class="kw">let </span>rb = RecordBatch::try_new(Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.arrow_schema), columns)<span class="question-mark">?</span>;
+<a href=#256 id=256 data-nosnippet>256</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(sender) = <span class="kw-2">&amp;</span><span class="self">self</span>.sender {
+<a href=#257 id=257 data-nosnippet>257</a>            <span class="comment">// The consumer is gone (dropped, or already got an error from
+<a href=#258 id=258 data-nosnippet>258</a>            // another partition): stop instead of parsing the rest for nothing.
+<a href=#259 id=259 data-nosnippet>259</a>            </span>sender
+<a href=#260 id=260 data-nosnippet>260</a>                .send(<span class="prelude-val">Ok</span>(rb))
+<a href=#261 id=261 data-nosnippet>261</a>                .map_err(|<span class="kw">_</span>| <span class="macro">anyhow!</span>(<span class="string">"record batch receiver dropped"</span>))<span class="question-mark">?</span>;
+<a href=#262 id=262 data-nosnippet>262</a>        }
+<a href=#263 id=263 data-nosnippet>263</a>
+<a href=#264 id=264 data-nosnippet>264</a>        <span class="self">self</span>.current_row = <span class="number">0</span>;
+<a href=#265 id=265 data-nosnippet>265</a>        <span class="self">self</span>.current_col = <span class="number">0</span>;
+<a href=#266 id=266 data-nosnippet>266</a>    }
+<a href=#267 id=267 data-nosnippet>267</a>
+<a href=#268 id=268 data-nosnippet>268</a>    <span class="doccomment">/// Reports `err` to the consumer and closes this partition's side of the
+<a href=#269 id=269 data-nosnippet>269</a>    /// stream. Rows buffered since the last flush are discarded.
+<a href=#270 id=270 data-nosnippet>270</a>    ///
+<a href=#271 id=271 data-nosnippet>271</a>    /// Call this while the source's query is still alive: some drivers drain
+<a href=#272 id=272 data-nosnippet>272</a>    /// the remaining result set when the query is dropped (MySQL does), and
+<a href=#273 id=273 data-nosnippet>273</a>    /// the consumer should not have to wait for that.
+<a href=#274 id=274 data-nosnippet>274</a>    </span><span class="kw">pub fn </span>send_error(<span class="kw-2">&amp;mut </span><span class="self">self</span>, err: ConnectorXOutError) {
+<a href=#275 id=275 data-nosnippet>275</a>        <span class="self">self</span>.builders = <span class="prelude-val">None</span>;
+<a href=#276 id=276 data-nosnippet>276</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(sender) = <span class="self">self</span>.sender.take() {
+<a href=#277 id=277 data-nosnippet>277</a>            <span class="comment">// The consumer may already be gone; nothing else to do then.
+<a href=#278 id=278 data-nosnippet>278</a>            </span><span class="kw">let _ </span>= sender.send(<span class="prelude-val">Err</span>(err));
+<a href=#279 id=279 data-nosnippet>279</a>        }
+<a href=#280 id=280 data-nosnippet>280</a>    }
+<a href=#281 id=281 data-nosnippet>281</a>}
+<a href=#282 id=282 data-nosnippet>282</a>
+<a href=#283 id=283 data-nosnippet>283</a><span class="kw">impl</span>&lt;<span class="lifetime">'a</span>&gt; DestinationPartition&lt;<span class="lifetime">'a</span>&gt; <span class="kw">for </span>ArrowPartitionWriter {
+<a href=#284 id=284 data-nosnippet>284</a>    <span class="kw">type </span>TypeSystem = ArrowTypeSystem;
+<a href=#285 id=285 data-nosnippet>285</a>    <span class="kw">type </span>Error = ArrowDestinationError;
+<a href=#286 id=286 data-nosnippet>286</a>
+<a href=#287 id=287 data-nosnippet>287</a>    <span class="attr">#[throws(ArrowDestinationError)]
+<a href=#288 id=288 data-nosnippet>288</a>    </span><span class="kw">fn </span>finalize(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
+<a href=#289 id=289 data-nosnippet>289</a>        <span class="kw">if </span><span class="self">self</span>.builders.is_some() {
+<a href=#290 id=290 data-nosnippet>290</a>            <span class="self">self</span>.flush()<span class="question-mark">?</span>;
+<a href=#291 id=291 data-nosnippet>291</a>        }
+<a href=#292 id=292 data-nosnippet>292</a>        <span class="comment">// need to release the sender so receiver knows when the stream is exhasted
+<a href=#293 id=293 data-nosnippet>293</a>        </span>std::mem::drop(<span class="self">self</span>.sender.take());
+<a href=#294 id=294 data-nosnippet>294</a>    }
+<a href=#295 id=295 data-nosnippet>295</a>
+<a href=#296 id=296 data-nosnippet>296</a>    <span class="attr">#[throws(ArrowDestinationError)]
+<a href=#297 id=297 data-nosnippet>297</a>    </span><span class="kw">fn </span>aquire_row(<span class="kw-2">&amp;mut </span><span class="self">self</span>, _n: usize) -&gt; usize {
+<a href=#298 id=298 data-nosnippet>298</a>        <span class="self">self</span>.current_row
+<a href=#299 id=299 data-nosnippet>299</a>    }
+<a href=#300 id=300 data-nosnippet>300</a>
+<a href=#301 id=301 data-nosnippet>301</a>    <span class="kw">fn </span>ncols(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
+<a href=#302 id=302 data-nosnippet>302</a>        <span class="self">self</span>.schema.len()
+<a href=#303 id=303 data-nosnippet>303</a>    }
+<a href=#304 id=304 data-nosnippet>304</a>}
+<a href=#305 id=305 data-nosnippet>305</a>
+<a href=#306 id=306 data-nosnippet>306</a><span class="kw">impl</span>&lt;<span class="lifetime">'a</span>, T&gt; Consume&lt;T&gt; <span class="kw">for </span>ArrowPartitionWriter
+<a href=#307 id=307 data-nosnippet>307</a><span class="kw">where
+<a href=#308 id=308 data-nosnippet>308</a>    </span>T: TypeAssoc&lt;&lt;<span class="self">Self </span><span class="kw">as </span>DestinationPartition&lt;<span class="lifetime">'a</span>&gt;&gt;::TypeSystem&gt; + ArrowAssoc + <span class="lifetime">'static</span>,
+<a href=#309 id=309 data-nosnippet>309</a>{
+<a href=#310 id=310 data-nosnippet>310</a>    <span class="kw">type </span>Error = ArrowDestinationError;
+<a href=#311 id=311 data-nosnippet>311</a>
+<a href=#312 id=312 data-nosnippet>312</a>    <span class="attr">#[throws(ArrowDestinationError)]
+<a href=#313 id=313 data-nosnippet>313</a>    </span><span class="kw">fn </span>consume(<span class="kw-2">&amp;mut </span><span class="self">self</span>, value: T) {
+<a href=#314 id=314 data-nosnippet>314</a>        <span class="kw">let </span>col = <span class="self">self</span>.current_col;
+<a href=#315 id=315 data-nosnippet>315</a>        <span class="self">self</span>.current_col = (<span class="self">self</span>.current_col + <span class="number">1</span>) % <span class="self">self</span>.ncols();
+<a href=#316 id=316 data-nosnippet>316</a>        <span class="self">self</span>.schema[col].check::&lt;T&gt;()<span class="question-mark">?</span>;
+<a href=#317 id=317 data-nosnippet>317</a>
+<a href=#318 id=318 data-nosnippet>318</a>        <span class="kw">loop </span>{
+<a href=#319 id=319 data-nosnippet>319</a>            <span class="kw">match </span><span class="kw-2">&amp;mut </span><span class="self">self</span>.builders {
+<a href=#320 id=320 data-nosnippet>320</a>                <span class="prelude-val">Some</span>(builders) =&gt; {
+<a href=#321 id=321 data-nosnippet>321</a>                    &lt;T <span class="kw">as </span>ArrowAssoc&gt;::append(
+<a href=#322 id=322 data-nosnippet>322</a>                        builders[col]
+<a href=#323 id=323 data-nosnippet>323</a>                            .downcast_mut::&lt;T::Builder&gt;()
+<a href=#324 id=324 data-nosnippet>324</a>                            .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"cannot cast arrow builder for append"</span>))<span class="question-mark">?</span>,
+<a href=#325 id=325 data-nosnippet>325</a>                        value,
+<a href=#326 id=326 data-nosnippet>326</a>                    )<span class="question-mark">?</span>;
+<a href=#327 id=327 data-nosnippet>327</a>                    <span class="kw">break</span>;
+<a href=#328 id=328 data-nosnippet>328</a>                }
+<a href=#329 id=329 data-nosnippet>329</a>                <span class="prelude-val">None </span>=&gt; <span class="self">self</span>.allocate()<span class="question-mark">?</span>, <span class="comment">// allocate if builders are not initialized
+<a href=#330 id=330 data-nosnippet>330</a>            </span>}
+<a href=#331 id=331 data-nosnippet>331</a>        }
+<a href=#332 id=332 data-nosnippet>332</a>
+<a href=#333 id=333 data-nosnippet>333</a>        <span class="comment">// flush if exceed batch_size
+<a href=#334 id=334 data-nosnippet>334</a>        </span><span class="kw">if </span><span class="self">self</span>.current_col == <span class="number">0 </span>{
+<a href=#335 id=335 data-nosnippet>335</a>            <span class="self">self</span>.current_row += <span class="number">1</span>;
+<a href=#336 id=336 data-nosnippet>336</a>            <span class="kw">if </span><span class="self">self</span>.current_row &gt;= <span class="self">self</span>.batch_size {
+<a href=#337 id=337 data-nosnippet>337</a>                <span class="self">self</span>.flush()<span class="question-mark">?</span>;
+<a href=#338 id=338 data-nosnippet>338</a>                <span class="comment">// A full batch: more rows are likely, so reserve a whole batch from now on.
+<a href=#339 id=339 data-nosnippet>339</a>                </span><span class="self">self</span>.capacity = <span class="self">self</span>.batch_size;
+<a href=#340 id=340 data-nosnippet>340</a>                <span class="self">self</span>.allocate()<span class="question-mark">?</span>;
+<a href=#341 id=341 data-nosnippet>341</a>            }
+<a href=#342 id=342 data-nosnippet>342</a>        }
+<a href=#343 id=343 data-nosnippet>343</a>    }
+<a href=#344 id=344 data-nosnippet>344</a>}
+<a href=#345 id=345 data-nosnippet>345</a>
+<a href=#346 id=346 data-nosnippet>346</a><span class="comment">// The arrow and arrowstream versions of this module share one API, so they
+<a href=#347 id=347 data-nosnippet>347</a>// share their tests: both include the same file.
+<a href=#348 id=348 data-nosnippet>348</a></span><span class="attr">#[cfg(test)]
+<a href=#349 id=349 data-nosnippet>349</a>#[allow(clippy::duplicate_mod)]
+<a href=#350 id=350 data-nosnippet>350</a>#[path = <span class="string">"../destination_tests.rs"</span>]
+<a href=#351 id=351 data-nosnippet>351</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
