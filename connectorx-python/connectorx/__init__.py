@@ -313,7 +313,7 @@ def read_sql(
     pre_execution_query
       SQL query or list of SQL queries executed before main query; can be used to set runtime
       configurations using SET statements (ALTER SESSION or PL/SQL blocks on Oracle); only
-      applicable for source "Postgres", "MySQL" and "Oracle".
+      applicable for source "Postgres", "MySQL", "Oracle" and "MsSQL".
     batch_size
       the maximum size of each batch when return type is `arrow_stream`.
 
