@@ -37,6 +37,8 @@ cx.read_sql('postgresql://username@server:port/database', query)  # password fro
 
 - **Balanced ranges:** when the query reads one table and `partition_on` is one of its columns, the ranges are placed using the column's statistics in `pg_stats` (its histogram and most common values), so the partitions hold about the same number of rows even when the values are skewed or have gaps. Without statistics (run `ANALYZE`), or when they don't cover the column's current range, the range is split into equal widths.
 
+- **No range query when the statistics suffice:** without `partition_range`, ConnectorX normally runs `MIN`/`MAX` of the partition column over the whole query first, which for a join executes it once more. When the partition column is a column of one of the query's tables (joins included) and the query has no `WHERE`, `HAVING` or `LIMIT`, the range is estimated from `pg_stats` instead, at no cost. With a `WHERE` clause the range is looked up, since the filter may narrow it. Either way, the first and last partitions are open-ended (`col < b1`, `col >= bn`), so rows outside the range seen or estimated are still read. Rows where the partition column is NULL are not read, as before. A `partition_range` you give is applied as given.
+
 - **One consistent snapshot:** with more than one partition, every partition, and the queries for the schema and the row count, read from the same exported snapshot (`pg_export_snapshot()`). The combined result is the table as of one moment, even while it is being written to. On servers that can't export a snapshot, such as Redshift, the partitions run in separate transactions as before.
 
 ## Postgres-Pandas Type Mapping

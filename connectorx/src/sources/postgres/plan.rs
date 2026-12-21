@@ -3,8 +3,8 @@
 //! (#1239). `crate::partition` runs the catalog queries and calls these.
 
 use sqlparser::ast::{
-    BinaryOperator, Expr, GroupByExpr, Ident, ObjectNamePart, Query, SelectItem, SetExpr,
-    Statement, TableFactor,
+    BinaryOperator, Expr, GroupByExpr, Ident, ObjectNamePart, Query, SelectItem,
+    SelectItemQualifiedWildcardKind, SetExpr, Statement, TableFactor,
 };
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
@@ -300,6 +300,160 @@ impl PlainTableScan {
     }
 }
 
+/// Where a result column's values come from: a column of one of the base tables the query
+/// reads, possibly through joins. Used to look up that column's statistics (#1237, #1239).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColumnOrigin {
+    /// Tables the column could belong to, as written: one when the reference is qualified,
+    /// every table in `FROM` when it isn't (the caller keeps the one that has the column).
+    pub tables: Vec<String>,
+    /// The column name, normalized like Postgres does.
+    pub column: String,
+    /// The query has no `WHERE`, `HAVING`, `LIMIT`, `OFFSET` or `FETCH`, so the column's values
+    /// should span about the same range as the table's. Joins are assumed not to narrow it.
+    pub unfiltered: bool,
+}
+
+impl ColumnOrigin {
+    /// Trace result column `col` of `sql` back to a base-table column, or `None` when it is
+    /// computed, comes from a subquery or CTE, or the query isn't a single `SELECT`.
+    pub fn resolve(sql: &str, col: &str) -> Option<Self> {
+        let mut ast = Parser::parse_sql(&PostgreSqlDialect {}, sql).ok()?;
+        if ast.len() != 1 {
+            return None;
+        }
+        let Statement::Query(query) = ast.remove(0) else {
+            return None;
+        };
+        if query.with.is_some() {
+            return None;
+        }
+        let SetExpr::Select(select) = query.body.as_ref() else {
+            return None;
+        };
+        // (name as written, the identifiers a column reference may be qualified with)
+        let mut tables: Vec<(String, Vec<Ident>)> = vec![];
+        for twj in &select.from {
+            for factor in
+                std::iter::once(&twj.relation).chain(twj.joins.iter().map(|j| &j.relation))
+            {
+                let TableFactor::Table {
+                    name,
+                    alias,
+                    args: None,
+                    ..
+                } = factor
+                else {
+                    return None;
+                };
+                let parts: Option<Vec<Ident>> = name
+                    .0
+                    .iter()
+                    .map(|part| match part {
+                        ObjectNamePart::Identifier(ident) => Some(ident.clone()),
+                        ObjectNamePart::Function(_) => None,
+                    })
+                    .collect();
+                let qualifier = match alias {
+                    Some(alias) if !alias.columns.is_empty() => return None,
+                    Some(alias) => vec![alias.name.clone()],
+                    None => parts?,
+                };
+                tables.push((name.to_string(), qualifier));
+            }
+        }
+        if tables.is_empty() {
+            return None;
+        }
+        let matches = |prefix: &[Ident], qualifier: &[Ident]| {
+            prefix.len() <= qualifier.len()
+                && prefix
+                    .iter()
+                    .zip(&qualifier[qualifier.len() - prefix.len()..])
+                    .all(|(a, b)| normalize(a) == normalize(b))
+        };
+        let reference = |expr: &Expr| -> Option<(Vec<String>, String)> {
+            match expr {
+                Expr::Identifier(ident) => Some((
+                    tables.iter().map(|(name, _)| name.clone()).collect(),
+                    normalize(ident),
+                )),
+                Expr::CompoundIdentifier(idents) => {
+                    let (last, prefix) = idents.split_last()?;
+                    let owners: Vec<String> = tables
+                        .iter()
+                        .filter(|(_, qualifier)| matches(prefix, qualifier))
+                        .map(|(name, _)| name.clone())
+                        .collect();
+                    (owners.len() == 1).then(|| (owners, normalize(last)))
+                }
+                _ => None,
+            }
+        };
+        let col = col.to_lowercase();
+        let mut origin = None;
+        let mut wildcard_tables: Vec<String> = vec![];
+        for item in &select.projection {
+            match item {
+                SelectItem::ExprWithAlias { expr, alias } if normalize(alias) == col => {
+                    origin = reference(expr);
+                    break;
+                }
+                SelectItem::UnnamedExpr(expr) => {
+                    let named = match expr {
+                        Expr::Identifier(ident) => Some(normalize(ident)),
+                        Expr::CompoundIdentifier(idents) => idents.last().map(normalize),
+                        _ => None,
+                    };
+                    if named.as_deref() == Some(col.as_str()) {
+                        origin = reference(expr);
+                        break;
+                    }
+                }
+                SelectItem::Wildcard(_) => {
+                    wildcard_tables.extend(tables.iter().map(|(name, _)| name.clone()))
+                }
+                SelectItem::QualifiedWildcard(
+                    SelectItemQualifiedWildcardKind::ObjectName(name),
+                    _,
+                ) => {
+                    let prefix: Vec<Ident> = name
+                        .0
+                        .iter()
+                        .filter_map(|part| part.as_ident().cloned())
+                        .collect();
+                    wildcard_tables.extend(
+                        tables
+                            .iter()
+                            .filter(|(_, qualifier)| matches(&prefix, qualifier))
+                            .map(|(name, _)| name.clone()),
+                    );
+                }
+                _ => {}
+            }
+        }
+        let (tables, column) = match origin {
+            Some(found) => found,
+            None if !wildcard_tables.is_empty() => {
+                wildcard_tables.dedup();
+                (wildcard_tables, col)
+            }
+            None => return None,
+        };
+        let unfiltered = select.selection.is_none()
+            && select.having.is_none()
+            && select.prewhere.is_none()
+            && select.qualify.is_none()
+            && query.limit_clause.is_none()
+            && query.fetch.is_none();
+        Some(Self {
+            tables,
+            column,
+            unfiltered,
+        })
+    }
+}
+
 /// What `pg_stats` says about the distribution of a numeric column.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColumnStats {
@@ -392,11 +546,22 @@ impl ColumnStats {
     }
 
     /// The smallest and largest values the statistics know about.
-    fn span(&self) -> Option<(f64, f64)> {
+    pub fn span(&self) -> Option<(f64, f64)> {
         let values = self.histogram.iter().chain(self.mcv.iter().map(|(v, _)| v));
         let lo = values.clone().copied().reduce(f64::min)?;
         let hi = values.copied().reduce(f64::max)?;
         Some((lo, hi))
+    }
+
+    /// The range of values the statistics know about, widened to integers: an estimate of the
+    /// column's MIN and MAX that costs no query (#1237). It comes from a sample, so the real
+    /// extremes can lie outside it; the caller leaves the outer partitions open.
+    pub fn estimated_range(&self) -> Option<(i64, i64)> {
+        let (lo, hi) = self.span()?;
+        if !(lo.is_finite() && hi.is_finite()) || lo < i64::MIN as f64 || hi >= i64::MAX as f64 {
+            return None;
+        }
+        Some((lo.floor() as i64, hi.ceil() as i64))
     }
 
     /// Split `[min, max]` into `num` ranges holding about the same number of rows. Returns
@@ -608,5 +773,60 @@ mod tests {
         assert_eq!(bounds.len(), 5);
         assert!(bounds.windows(2).all(|w| w[0] <= w[1]), "{bounds:?}");
         assert!(stats.balanced_bounds(0, i64::MAX, 2).is_none());
+    }
+
+    #[test]
+    fn resolves_columns_through_joins() {
+        let sql = "SELECT l.*, o.o_orderdate, o.o_orderkey AS okey FROM s.lineitem l JOIN s.orders o ON o.o_orderkey = l.l_orderkey";
+        let origin = ColumnOrigin::resolve(sql, "l_orderkey").unwrap();
+        assert_eq!(origin.tables, vec!["s.lineitem"]);
+        assert_eq!(origin.column, "l_orderkey");
+        assert!(origin.unfiltered);
+        let origin = ColumnOrigin::resolve(sql, "OKEY").unwrap();
+        assert_eq!(
+            (origin.tables, origin.column.as_str()),
+            (vec!["s.orders".to_string()], "o_orderkey")
+        );
+        let origin = ColumnOrigin::resolve(sql, "o_orderdate").unwrap();
+        assert_eq!(origin.tables, vec!["s.orders"]);
+
+        let star = ColumnOrigin::resolve("SELECT * FROM a, b WHERE a.id = b.id", "id").unwrap();
+        assert_eq!(star.tables, vec!["a", "b"]);
+        assert!(!star.unfiltered);
+        let bare = ColumnOrigin::resolve("SELECT id, name FROM a JOIN b USING (id)", "id").unwrap();
+        assert_eq!(bare.tables, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn leaves_computed_columns_unresolved() {
+        for (sql, col) in [
+            ("SELECT id + 1 AS k FROM t", "k"),
+            ("SELECT max(id) AS id FROM t", "id"),
+            ("SELECT * FROM (SELECT id FROM t) s", "id"),
+            ("WITH c AS (SELECT id FROM t) SELECT * FROM c", "id"),
+            ("SELECT id FROM a UNION SELECT id FROM b", "id"),
+            ("SELECT x.id FROM t", "id"),
+            ("SELECT a FROM t", "b"),
+        ] {
+            assert!(ColumnOrigin::resolve(sql, col).is_none(), "{sql}");
+        }
+        assert!(
+            !ColumnOrigin::resolve("SELECT * FROM t LIMIT 5", "id")
+                .unwrap()
+                .unfiltered
+        );
+        assert!(
+            ColumnOrigin::resolve("SELECT id, count(*) FROM t GROUP BY id", "id")
+                .unwrap()
+                .unfiltered
+        );
+    }
+
+    #[test]
+    fn estimates_the_range_from_the_stats() {
+        let stats =
+            ColumnStats::from_pg_stats(0.0, Some("{-7.5}"), Some(&[0.1]), Some("{1,50,99.2}"))
+                .unwrap();
+        assert_eq!(stats.estimated_range(), Some((-8, 100)));
     }
 }
