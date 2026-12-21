@@ -72,7 +72,10 @@ con.execute(f"CREATE TABLE pg.{schema}.lineitem AS SELECT * FROM lineitem")
 print(f"{schema}.lineitem:", con.execute(f"SELECT count(*) FROM pg.{schema}.lineitem").fetchone()[0],
       f"rows in {time.time() - t:.0f}s")
 EOF
-  docker exec "$PG" psql -q -U postgres -d tpch -c "VACUUM ANALYZE sf${sf//./_}.lineitem"
+  # Index the partition column, as the MySQL table does: without it every ConnectorX partition
+  # query is a full sequential scan of lineitem.
+  docker exec "$PG" psql -q -U postgres -d tpch \
+    -c "CREATE INDEX ON sf${sf//./_}.lineitem (l_orderkey)" -c "VACUUM ANALYZE sf${sf//./_}.lineitem"
   ;;
 
 load-mysql)
