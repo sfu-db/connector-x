@@ -364,12 +364,56 @@ impl_produce!(
     i32,
     i16,
     f64,
-    Box<str>,
     NaiveDate,
     NaiveTime,
     NaiveDateTime,
     Vec<u8>,
 );
+
+/// A text column's value as text (#439). SQLite types values, not columns, so a column
+/// declared `TEXT` can hold a BLOB, e.g. JSON written as bytes. The column type is fixed before
+/// reading, so such a value is read as text when its bytes are valid UTF-8, and is otherwise an
+/// error that names the column.
+#[throws(SQLiteSourceError)]
+fn text_value(row: &Row<'_>, col: usize) -> Option<Box<str>> {
+    match row.get_ref(col)? {
+        rusqlite::types::ValueRef::Blob(bytes) => match std::str::from_utf8(bytes) {
+            Ok(text) => Some(text.into()),
+            Err(_) => {
+                let name = row.as_ref().column_name(col).unwrap_or("?");
+                throw!(anyhow!(
+                    "column {name} (index {col}) is read as text, but a value is a BLOB that is \
+                     not valid UTF-8; select it with CAST({name} AS BLOB) to read it as binary"
+                ))
+            }
+        },
+        _ => row.get(col)?,
+    }
+}
+
+impl<'r> Produce<'r, Box<str>> for SQLiteSourcePartitionParser<'_> {
+    type Error = SQLiteSourceError;
+
+    #[throws(SQLiteSourceError)]
+    fn produce(&'r mut self) -> Box<str> {
+        let (row, col) = self.next_loc()?;
+        match row.get_ref(col)? {
+            // Keep rusqlite's error for a NULL in a non-null column.
+            rusqlite::types::ValueRef::Null => row.get(col)?,
+            _ => text_value(row, col)?.expect("a non-NULL value"),
+        }
+    }
+}
+
+impl<'r> Produce<'r, Option<Box<str>>> for SQLiteSourcePartitionParser<'_> {
+    type Error = SQLiteSourceError;
+
+    #[throws(SQLiteSourceError)]
+    fn produce(&'r mut self) -> Option<Box<str>> {
+        let (row, col) = self.next_loc()?;
+        text_value(row, col)?
+    }
+}
 
 #[cfg(all(test, feature = "dst_arrow"))]
 mod tests;
