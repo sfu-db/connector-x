@@ -5,6 +5,7 @@ mod datetime;
 mod float64;
 mod int64;
 mod string;
+mod uint64;
 // TODO: use macro for integers
 
 use crate::errors::Result;
@@ -19,6 +20,7 @@ use pyo3::{exceptions::PyRuntimeError, intern, types::PyAnyMethods, PyAny, PyRes
 use std::any::TypeId;
 use std::sync::Mutex;
 pub use string::StringBlock;
+pub use uint64::UInt64Block;
 
 // A global GIL lock for Python object allocations like string, bytes and list
 lazy_static! {

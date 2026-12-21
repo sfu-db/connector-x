@@ -305,7 +305,7 @@ def test_mysql_types_binary(mysql_url: str) -> None:
             "test_int24_unsigned": pd.Series([None, 16777215, 0], dtype="Int64"),
             "test_long_unsigned": pd.Series([None, 4294967295, 0], dtype="Int64"),
             "test_longlong_unsigned": pd.Series(
-                [None, 18446744070000001024.0, 0.0], dtype="float"
+                [None, 18446744073709551615, 0], dtype="UInt64"
             ),
             "test_long_notnull": pd.Series([1, 2147483647, -2147483648], dtype="int64"),
             "test_short_unsigned_notnull": pd.Series([1, 65535, 0], dtype="int64"),
@@ -385,7 +385,7 @@ def test_mysql_types_text(mysql_url: str) -> None:
             "test_int24_unsigned": pd.Series([None, 16777215, 0], dtype="Int64"),
             "test_long_unsigned": pd.Series([None, 4294967295, 0], dtype="Int64"),
             "test_longlong_unsigned": pd.Series(
-                [None, 18446744070000001024.0, 0.0], dtype="float"
+                [None, 18446744073709551615, 0], dtype="UInt64"
             ),
             "test_long_notnull": pd.Series([1, 2147483647, -2147483648], dtype="int64"),
             "test_short_unsigned_notnull": pd.Series([1, 65535, 0], dtype="int64"),
@@ -425,6 +425,33 @@ def test_mysql_types_text(mysql_url: str) -> None:
             ),
             "test_bit": pd.Series(
                 [b'\x17', b'\x18', None]
+            ),
+        },
+    )
+    assert_frame_equal(df, expected, check_names=True)
+
+
+@pytest.mark.parametrize("protocol", ["binary", "text"])
+@pytest.mark.parametrize("partition", [False, True])
+def test_mysql_bigint_unsigned_not_null(mysql_url: str, protocol: str, partition: bool) -> None:
+    # COALESCE with a non-NULL fallback makes MySQL report the column NOT NULL, so this
+    # takes the plain numpy uint64 path rather than the masked UInt64 one.
+    query = (
+        "SELECT test_int, CAST(18446744073709551615 - COALESCE(test_int, 0) AS UNSIGNED)"
+        " AS test_u64 FROM test_table"
+    )
+    kwargs = (
+        {"partition_on": "test_int", "partition_range": (0, 10), "partition_num": 3}
+        if partition
+        else {}
+    )
+    df = read_sql(mysql_url, query, protocol=protocol, **kwargs)
+    df.sort_values(by="test_int", inplace=True, ignore_index=True)
+    expected = pd.DataFrame(
+        data={
+            "test_int": pd.Series([1, 2, 3, 4, 5, 6], dtype="Int64"),
+            "test_u64": pd.Series(
+                [18446744073709551615 - i for i in range(1, 7)], dtype="uint64"
             ),
         },
     )
@@ -500,7 +527,7 @@ def test_mysql_single_pre_execution_queries(mysql_url: str) -> None:
     expected = pd.DataFrame(
         index=range(1),
         data={
-            "max_execution_time": pd.Series([2151], dtype="float64")
+            "max_execution_time": pd.Series([2151], dtype="UInt64")
         },
     )
     assert_frame_equal(df, expected, check_names=True)
@@ -516,8 +543,8 @@ def test_mysql_multiple_pre_execution_queries(mysql_url: str) -> None:
     expected = pd.DataFrame(
         index=range(1),
         data={
-            "max_execution_time": pd.Series([2151], dtype="float64"),
-            "wait_timeout": pd.Series([2252], dtype="float64")
+            "max_execution_time": pd.Series([2151], dtype="UInt64"),
+            "wait_timeout": pd.Series([2252], dtype="UInt64")
         },
     )
     assert_frame_equal(df, expected, check_names=True)
@@ -536,7 +563,7 @@ def test_mysql_partitioned_pre_execution_queries(mysql_url: str) -> None:
         index=range(2),
         data={
             "name": pd.Series(["max_execution_time", "wait_timeout"], dtype="object"),
-            "setting": pd.Series([2151, 2252], dtype="float64"),
+            "setting": pd.Series([2151, 2252], dtype="UInt64"),
         },
     ).sort_values(by=['name']).reset_index(drop=True)
 

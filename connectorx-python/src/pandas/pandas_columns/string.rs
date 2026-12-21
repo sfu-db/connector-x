@@ -258,21 +258,24 @@ impl StringColumn {
             return;
         }
 
-        let guard = if force {
-            GIL_MUTEX
-                .lock()
-                .map_err(|e| anyhow!("mutex poisoned {}", e))?
-        } else {
-            match GIL_MUTEX.try_lock() {
-                Ok(guard) => guard,
-                Err(_) => return,
-            }
-        };
-
         // NOTE: from Python 3.12, we have to allocate the string with a real Python<'py> token
         // previous `let py = unsafe { Python::assume_gil_acquired() }` approach will lead to segment fault when partition is enabled
         let mut string_infos = Vec::with_capacity(self.string_lengths.len());
-        Python::attach(|py| {
+        // Attach to the interpreter first and take GIL_MUTEX inside, the same order as the bytes
+        // and array columns. Taking the mutex first could deadlock against a thread that holds
+        // the GIL and waits for the mutex (#1117).
+        let flushed = Python::attach(|py| -> Result<bool, ConnectorXPythonError> {
+            let _guard = if force {
+                GIL_MUTEX
+                    .lock()
+                    .map_err(|e| anyhow!("mutex poisoned {}", e))?
+            } else {
+                match GIL_MUTEX.try_lock() {
+                    Ok(guard) => guard,
+                    Err(_) => return Ok(false),
+                }
+            };
+
             let mut start = 0;
             for (i, &len) in self.string_lengths.iter().enumerate() {
                 if len != usize::MAX {
@@ -291,10 +294,11 @@ impl StringColumn {
                     unsafe { *self.data.add(self.row_idx[i]) = PyString::none(py) };
                 }
             }
-        });
-
-        // unlock GIL
-        std::mem::drop(guard);
+            Ok(true)
+        })?;
+        if !flushed {
+            return;
+        }
 
         if !string_infos.is_empty() {
             let mut start = 0;
