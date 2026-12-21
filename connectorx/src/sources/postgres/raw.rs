@@ -97,10 +97,7 @@ impl RawConn {
         if let Some(reason) = unsupported(config) {
             return Connect::Unsupported(reason);
         }
-        let mut stream = match open(config)? {
-            Some(stream) => stream,
-            None => return Connect::Unsupported("the host is a Unix socket on this platform"),
-        };
+        let mut stream = open(config)?;
 
         if config.get_ssl_mode() != SslMode::Disable {
             // Ask for TLS the way `tokio_postgres` does; only a refusal lets us go on.
@@ -413,9 +410,9 @@ fn unsupported(config: &Config) -> Option<&'static str> {
     None
 }
 
-/// Open the socket. `None` for a Unix socket where there are none.
+/// Open the socket. (`Host::Unix` exists only on Unix; elsewhere every host is TCP.)
 #[throws(PostgresSourceError)]
-fn open(config: &Config) -> Option<Stream> {
+fn open(config: &Config) -> Stream {
     let port = config.get_ports().first().copied().unwrap_or(DEFAULT_PORT);
     let timeout = config.get_connect_timeout().copied();
     match &config.get_hosts()[0] {
@@ -431,7 +428,7 @@ fn open(config: &Config) -> Option<Stream> {
                 match attempt {
                     Ok(stream) => {
                         stream.set_nodelay(true)?;
-                        return Some(Stream::Tcp(stream));
+                        return Stream::Tcp(stream);
                     }
                     Err(e) => last_error = Some(e),
                 }
@@ -444,10 +441,8 @@ fn open(config: &Config) -> Option<Stream> {
         #[cfg(unix)]
         Host::Unix(dir) => {
             let path = dir.join(format!(".s.PGSQL.{port}"));
-            Some(Stream::Unix(std::os::unix::net::UnixStream::connect(path)?))
+            Stream::Unix(std::os::unix::net::UnixStream::connect(path)?)
         }
-        #[cfg(not(unix))]
-        Host::Unix(_) => None,
     }
 }
 
