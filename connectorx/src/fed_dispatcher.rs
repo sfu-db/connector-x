@@ -34,36 +34,38 @@ pub fn run(
 
     debug!("fetch queries from remote");
     let (sender, receiver) = channel();
-    fed_plan.into_par_iter().enumerate().try_for_each_with(
-        sender,
-        |s, (i, p)| -> Result<(), ConnectorXOutError> {
-            match p.db_name.as_str() {
-                "LOCAL" => {
-                    s.send((p.sql, None)).expect("send error local");
-                }
-                _ => {
-                    debug!("start query {}: {}", i, p.sql);
-                    let mut queries = vec![];
-                    p.sql.split(';').for_each(|ss| {
-                        queries.push(CXQuery::naked(ss));
-                    });
-                    let source_conn = &db_conn_map[p.db_name.as_str()]
-                        .conn_str_info
-                        .as_ref()
-                        .unwrap();
+    crate::thread_pool::install(|| {
+        fed_plan.into_par_iter().enumerate().try_for_each_with(
+            sender,
+            |s, (i, p)| -> Result<(), ConnectorXOutError> {
+                match p.db_name.as_str() {
+                    "LOCAL" => {
+                        s.send((p.sql, None)).expect("send error local");
+                    }
+                    _ => {
+                        debug!("start query {}: {}", i, p.sql);
+                        let mut queries = vec![];
+                        p.sql.split(';').for_each(|ss| {
+                            queries.push(CXQuery::naked(ss));
+                        });
+                        let source_conn = &db_conn_map[p.db_name.as_str()]
+                            .conn_str_info
+                            .as_ref()
+                            .unwrap();
 
-                    let destination = get_arrow(source_conn, None, queries.as_slice(), None)?;
-                    let rbs = destination.arrow()?;
+                        let destination = get_arrow(source_conn, None, queries.as_slice(), None)?;
+                        let rbs = destination.arrow()?;
 
-                    let provider = MemTable::try_new(rbs[0].schema(), vec![rbs])?;
-                    s.send((p.db_alias, Some(Arc::new(provider))))
-                        .unwrap_or_else(|_| panic!("send error {}", i));
-                    debug!("query {} finished", i);
+                        let provider = MemTable::try_new(rbs[0].schema(), vec![rbs])?;
+                        s.send((p.db_alias, Some(Arc::new(provider))))
+                            .unwrap_or_else(|_| panic!("send error {}", i));
+                        debug!("query {} finished", i);
+                    }
                 }
-            }
-            Ok(())
-        },
-    )?;
+                Ok(())
+            },
+        )
+    })?;
 
     let ctx = SessionContext::new();
     let mut alias_names: Vec<String> = vec![];

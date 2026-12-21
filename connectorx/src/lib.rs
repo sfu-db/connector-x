@@ -180,6 +180,7 @@ pub mod source_router;
 pub mod sources;
 #[doc(hidden)]
 pub mod sql;
+pub mod thread_pool;
 pub mod transports;
 #[doc(hidden)]
 pub mod utils;
