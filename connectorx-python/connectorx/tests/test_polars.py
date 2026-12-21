@@ -26,3 +26,28 @@ def test_polars(postgres_url: str) -> None:
 
     df = df.sort('test_int')
     assert df.equals(expected, null_equal=True)
+
+
+def test_polars_date_array(postgres_url: str) -> None:
+    """A Postgres `date[]` column becomes a list of dates (#547)."""
+    import datetime
+
+    import pytest
+
+    query = (
+        "SELECT * FROM (VALUES"
+        " (1, ARRAY['2024-02-29', '1970-01-01', NULL]::date[]),"
+        " (2, ARRAY[]::date[]),"
+        " (3, NULL::date[])) AS t(id, d) ORDER BY id"
+    )
+    for protocol in ["binary", "csv", "cursor"]:
+        df = read_sql(postgres_url, query, return_type="polars", protocol=protocol)
+        assert df.schema["d"] == pl.List(pl.Date), protocol
+        assert df["d"].to_list() == [
+            [datetime.date(2024, 2, 29), datetime.date(1970, 1, 1), None],
+            [],
+            None,
+        ], protocol
+    # pandas output doesn't support Postgres arrays: a clear error, not a panic.
+    with pytest.raises(RuntimeError, match="DateArray"):
+        read_sql(postgres_url, query, return_type="pandas")

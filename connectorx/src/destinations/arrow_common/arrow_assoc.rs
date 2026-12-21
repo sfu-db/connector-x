@@ -674,6 +674,52 @@ impl_arrow_array_assoc!(Vec<Option<u64>>, ArrowDataType::UInt64, UInt64Builder);
 impl_arrow_array_assoc!(Vec<Option<f32>>, ArrowDataType::Float32, Float32Builder);
 impl_arrow_array_assoc!(Vec<Option<f64>>, ArrowDataType::Float64, Float64Builder);
 
+/// Dates are stored as days since the epoch, so the list items need converting (#547).
+fn date_list_field(header: &str, nullable: bool) -> Field {
+    Field::new(
+        header,
+        ArrowDataType::LargeList(std::sync::Arc::new(Field::new_list_field(
+            ArrowDataType::Date32,
+            true,
+        ))),
+        nullable,
+    )
+}
+
+impl ArrowAssoc for Vec<Option<NaiveDate>> {
+    type Builder = LargeListBuilder<Date32Builder>;
+
+    fn builder(nrows: usize) -> Self::Builder {
+        LargeListBuilder::with_capacity(Date32Builder::new(), nrows)
+    }
+
+    fn append(builder: &mut Self::Builder, value: Self) -> Result<()> {
+        builder.append_value(value.into_iter().map(|d| d.map(naive_date_to_arrow)));
+        Ok(())
+    }
+
+    fn field(header: &str) -> Field {
+        date_list_field(header, false)
+    }
+}
+
+impl ArrowAssoc for Option<Vec<Option<NaiveDate>>> {
+    type Builder = LargeListBuilder<Date32Builder>;
+
+    fn builder(nrows: usize) -> Self::Builder {
+        LargeListBuilder::with_capacity(Date32Builder::new(), nrows)
+    }
+
+    fn append(builder: &mut Self::Builder, value: Self) -> Result<()> {
+        builder.append_option(value.map(|v| v.into_iter().map(|d| d.map(naive_date_to_arrow))));
+        Ok(())
+    }
+
+    fn field(header: &str) -> Field {
+        date_list_field(header, true)
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::duplicate_mod)]
 #[path = "../arrow_assoc_tests.rs"]

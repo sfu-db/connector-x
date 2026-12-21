@@ -528,3 +528,55 @@ fn small_result_does_not_pin_full_batch_buffers() {
         "a 1-row result holds {bytes} bytes of Arrow buffers"
     );
 }
+
+/// `date[]` columns become `LargeList<Date32>` with every protocol (#547).
+#[test]
+fn test_postgres_datearray_arrow() {
+    use arrow::array::{Array, Date32Array};
+
+    let _ = env_logger::builder().is_test(true).try_init();
+    let query = "SELECT * FROM (VALUES \
+        (1, ARRAY['2024-02-29', '1970-01-01', NULL]::date[]), \
+        (2, ARRAY[]::date[]), \
+        (3, NULL::date[]), \
+        (4, ARRAY['1969-12-31']::date[])) AS t(id, d) ORDER BY id";
+    let days = |y, m, d| {
+        (chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap()
+            - chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap())
+        .num_days() as i32
+    };
+    let expected: Vec<Option<Vec<Option<i32>>>> = vec![
+        Some(vec![Some(days(2024, 2, 29)), Some(0), None]),
+        Some(vec![]),
+        None,
+        Some(vec![Some(-1)]),
+    ];
+
+    for protocol in ["binary", "csv", "cursor", "simple"] {
+        let mut source_conn = SourceConn::try_from(test_db::postgres_url().as_str()).unwrap();
+        source_conn.set_protocol(protocol);
+        let destination =
+            get_arrow(&source_conn, None, &[CXQuery::naked(query)], None).expect(protocol);
+        let records = destination.arrow().unwrap();
+        let got: Vec<Option<Vec<Option<i32>>>> = records
+            .iter()
+            .flat_map(|rb| {
+                let list = rb
+                    .column(1)
+                    .as_any()
+                    .downcast_ref::<LargeListArray>()
+                    .unwrap();
+                (0..list.len())
+                    .map(|i| {
+                        (!list.is_null(i)).then(|| {
+                            let items = list.value(i);
+                            let items = items.as_any().downcast_ref::<Date32Array>().unwrap();
+                            items.iter().collect()
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(got, expected, "protocol {protocol}");
+    }
+}
