@@ -306,3 +306,27 @@ fn text_column_with_blob_values() {
     );
     assert_eq!(rb.column(1).as_binary::<i64>().value(1), &[0xff, 0x00]);
 }
+
+/// A JSON column is read as text, even when every value is NULL (#488), and
+/// numbers stored in it come back as their text.
+#[test]
+fn json_columns_are_text() {
+    let db = TempDb::new(
+        "json",
+        "CREATE TABLE records (name TEXT, access_list JSON, doc JSON);
+         INSERT INTO records VALUES
+             ('hi', NULL, '{\"a\": [1, 2]}'),
+             ('bye', NULL, 5),
+             ('yes', NULL, 1.5),
+             ('no', NULL, NULL);",
+    );
+    let rb = read(&db, &["SELECT * FROM records"]);
+    assert_eq!(rb.schema().field(1).data_type(), &DataType::Utf8);
+    assert_eq!(rb.schema().field(2).data_type(), &DataType::Utf8);
+    assert_eq!(rb.column(1).null_count(), 4);
+    let doc = rb.column(2).as_string::<i32>();
+    assert_eq!(doc.value(0), "{\"a\": [1, 2]}");
+    assert_eq!(doc.value(1), "5");
+    assert_eq!(doc.value(2), "1.5");
+    assert!(doc.is_null(3));
+}
