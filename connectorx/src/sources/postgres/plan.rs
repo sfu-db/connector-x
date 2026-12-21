@@ -3,8 +3,8 @@
 //! (#1239). `crate::partition` runs the catalog queries and calls these.
 
 use sqlparser::ast::{
-    BinaryOperator, Expr, GroupByExpr, Ident, ObjectNamePart, Query, SelectItem,
-    SetExpr, Statement, TableFactor,
+    BinaryOperator, Expr, GroupByExpr, Ident, ObjectNamePart, Query, SelectItem, SetExpr,
+    Statement, TableFactor,
 };
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
@@ -231,7 +231,8 @@ impl PlainTableScan {
             Expr::Identifier(ident) => Some(normalize(ident)),
             Expr::CompoundIdentifier(idents) => {
                 let (last, prefix) = idents.split_last()?;
-                let qualifier = &self.qualifier[self.qualifier.len().saturating_sub(prefix.len())..];
+                let qualifier =
+                    &self.qualifier[self.qualifier.len().saturating_sub(prefix.len())..];
                 let same = prefix.len() <= self.qualifier.len()
                     && prefix
                         .iter()
@@ -363,7 +364,12 @@ impl ColumnStats {
     /// Estimated fraction of rows whose value is below `x`.
     fn below(&self, x: f64) -> f64 {
         let mcv_mass: f64 = self.mcv.iter().map(|&(_, f)| f).sum();
-        let mcv_below: f64 = self.mcv.iter().filter(|&&(v, _)| v < x).map(|&(_, f)| f).sum();
+        let mcv_below: f64 = self
+            .mcv
+            .iter()
+            .filter(|&&(v, _)| v < x)
+            .map(|&(_, f)| f)
+            .sum();
         let h = &self.histogram;
         let hist_below = if h.len() < 2 {
             0.0
@@ -434,7 +440,8 @@ impl ColumnStats {
             // just before the jump, when that is closer to the target, gives the value a
             // partition of its own instead of adding it to the rows below it.
             let previous = *bounds.last().unwrap();
-            if lo > previous && target - self.below((lo - 1) as f64) < self.below(lo as f64) - target
+            if lo > previous
+                && target - self.below((lo - 1) as f64) < self.below(lo as f64) - target
             {
                 lo -= 1;
             }
@@ -494,7 +501,8 @@ mod tests {
 
     #[test]
     fn page_ranges_cover_the_table() {
-        let scan = PlainTableScan::parse("SELECT * FROM t WHERE a = 1 OR b = 2 ORDER BY a").unwrap();
+        let scan =
+            PlainTableScan::parse("SELECT * FROM t WHERE a = 1 OR b = 2 ORDER BY a").unwrap();
         let queries = scan.page_range_queries(100, 3);
         assert_eq!(
             queries,
@@ -509,7 +517,10 @@ mod tests {
     #[test]
     fn page_ranges_use_the_alias_and_handle_one_partition() {
         let scan = PlainTableScan::parse("SELECT l.a FROM s.lineitem l").unwrap();
-        assert_eq!(scan.page_range_queries(10, 1), vec!["SELECT l.a FROM s.lineitem l"]);
+        assert_eq!(
+            scan.page_range_queries(10, 1),
+            vec!["SELECT l.a FROM s.lineitem l"]
+        );
         assert_eq!(
             scan.page_range_queries(10, 2)[1],
             "SELECT l.a FROM s.lineitem l WHERE l.ctid >= '(5,0)'::tid"
@@ -554,8 +565,7 @@ mod tests {
     #[test]
     fn balances_a_skewed_histogram() {
         // Half the rows between 0 and 10, the other half spread up to 1000.
-        let stats =
-            ColumnStats::from_pg_stats(0.0, None, None, Some("{0,5,10,500,1000}")).unwrap();
+        let stats = ColumnStats::from_pg_stats(0.0, None, None, Some("{0,5,10,500,1000}")).unwrap();
         let bounds = stats.balanced_bounds(0, 1000, 4).unwrap();
         assert_eq!(bounds, vec![0, 5, 10, 500, 1001]);
     }
