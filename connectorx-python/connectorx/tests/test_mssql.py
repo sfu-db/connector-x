@@ -1,6 +1,7 @@
 import pandas as pd
 import pytest
 from pandas.testing import assert_frame_equal
+import connectorx as cx
 from connectorx import ConnectionUrl
 
 from .. import read_sql
@@ -546,3 +547,93 @@ def test_mssql_decimal_pandas_unchanged(mssql_url: str) -> None:
     assert df['test_decimal'][0] == 1.0
     assert df['test_decimal'][1] == 2.0
     assert pd.isna(df['test_decimal'][2])
+
+def test_mssql_wrong_password_reports_login_error(mssql_url: str) -> None:
+    # A failed login used to surface only as "Timed out ..." after bb8's 30 s retry loop (#432).
+    import time
+    from urllib.parse import urlsplit, urlunsplit
+
+    import connectorx as cx
+
+    if cx.mssql_driver != "mssql-tds":
+        pytest.skip("the tiberius driver still reports a timeout")
+    parts = urlsplit(mssql_url)
+    netloc = f"{parts.username}:wrong-password@{parts.hostname}"
+    if parts.port:
+        netloc += f":{parts.port}"
+    bad_url = urlunsplit(parts._replace(netloc=netloc))
+
+    start = time.monotonic()
+    with pytest.raises(RuntimeError, match="(?i)login failed"):
+        read_sql(bad_url, "SELECT 1 AS x")
+    assert time.monotonic() - start < 20
+
+
+def test_mssql_wide_decimal_with_trailing_zeros(mssql_url: str) -> None:
+    # decimal(38,20) values arrive with 20 decimal digits, past rust_decimal's 96-bit mantissa (#425).
+    import connectorx as cx
+
+    if cx.mssql_driver != "mssql-tds":
+        pytest.skip("only the mssql-tds driver normalises wide decimals")
+    query = "SELECT CAST(2800003753376.2 AS decimal(38,20)) AS test_decimal"
+    df = read_sql(mssql_url, query)
+    expected = pd.DataFrame(
+        data={"test_decimal": pd.Series([2800003753376.2], dtype="float64")}
+    )
+    assert_frame_equal(df, expected, check_names=True)
+
+
+MSSQL_ISOLATION_QUERY = (
+    "SELECT transaction_isolation_level AS level FROM sys.dm_exec_sessions WHERE session_id = @@SPID"
+)
+
+
+@pytest.mark.parametrize("driver", ["mssql-tds", "tiberius"])
+@pytest.mark.parametrize("return_type", ["pandas", "arrow", "arrow_stream"])
+def test_mssql_pre_execution_query(mssql_url: str, driver: str, return_type: str) -> None:
+    # pre_execution_query used to be ignored for MsSQL (#645).
+    # transaction_isolation_level 1 is READ UNCOMMITTED; the default, READ COMMITTED, is 2.
+    previous = cx.mssql_driver
+    cx.mssql_driver = driver
+    try:
+        result = read_sql(
+            mssql_url,
+            MSSQL_ISOLATION_QUERY,
+            pre_execution_query="SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED",
+            return_type=return_type,
+        )
+        default = read_sql(mssql_url, MSSQL_ISOLATION_QUERY, return_type="pandas")
+    finally:
+        cx.mssql_driver = previous
+    if return_type == "arrow":
+        result = result.to_pandas()
+    elif return_type == "arrow_stream":
+        result = result.read_all().to_pandas()
+    assert result["level"].tolist() == [1]
+    assert default["level"].tolist() == [2]
+
+
+@pytest.mark.parametrize("driver", ["mssql-tds", "tiberius"])
+def test_mssql_partitioned_pre_execution_queries(mssql_url: str, driver: str) -> None:
+    # Every partition's connection, and the partition-range query, run the pre-execution queries.
+    query = (
+        "SELECT test_int, (SELECT transaction_isolation_level FROM sys.dm_exec_sessions"
+        " WHERE session_id = @@SPID) AS level FROM test_table"
+    )
+    previous = cx.mssql_driver
+    cx.mssql_driver = driver
+    try:
+        df = read_sql(
+            mssql_url,
+            query,
+            partition_on="test_int",
+            partition_num=3,
+            pre_execution_query=[
+                "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED",
+                "SET NOCOUNT ON",
+            ],
+        )
+    finally:
+        cx.mssql_driver = previous
+    assert len(df) > 0
+    assert set(df["level"]) == {1}

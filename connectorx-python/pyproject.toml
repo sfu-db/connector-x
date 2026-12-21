@@ -81,3 +81,14 @@ include = [
     { path = "connectorx/dependencies/", format = "sdist"},
     { path = "LICENSE", format = "sdist"},
 ]
+# In the sdist, maturin puts the Rust core crate (../connectorx) and this Python package in the
+# same `connectorx/` directory. Keep the crate's files out of wheels built from the sdist; none of
+# these paths exist in a wheel built from the repository.
+exclude = [
+    { path = "connectorx/Cargo.toml", format = "wheel" },
+    { path = "connectorx/README.md", format = "wheel" },
+    { path = "connectorx/src/**/*", format = "wheel" },
+    { path = "connectorx/examples/**/*", format = "wheel" },
+    { path = "connectorx/tests/**/*.rs", format = "wheel" },
+    { path = "connectorx/tests/data/**/*", format = "wheel" },
+]

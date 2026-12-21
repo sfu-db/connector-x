@@ -43,6 +43,22 @@ pub struct MsSQLSource {
     queries: Vec<CXQuery<String>>,
     names: Vec<String>,
     schema: Vec<MsSQLTypeSystem>,
+    pre_execution_queries: Vec<String>,
+}
+
+/// Takes a connection from the pool and runs the pre-execution queries on it.
+async fn pooled_conn<'a>(
+    pool: &'a Pool<ConnectionManager>,
+    pre_queries: &[String],
+) -> Result<Conn<'a>, MsSQLSourceError> {
+    let mut conn = pool.get().await?;
+    for pre_query in pre_queries {
+        conn.simple_query(pre_query.as_str())
+            .await?
+            .into_results()
+            .await?;
+    }
+    Ok(conn)
 }
 
 /// Builds a `tiberius` [`Config`] from an `mssql://` connection URL.
@@ -75,7 +91,7 @@ pub fn mssql_config(url: &Url) -> Config {
     #[cfg(any(windows, feature = "integrated-auth-gssapi"))]
     match params.get("trusted_connection") {
         // pefer trusted_connection if set to true
-        Some(v) if v == "true" => {
+        Some(v) if super::is_trusted_connection(v) => {
             debug!("mssql auth through trusted connection!");
             config.authentication(AuthMethod::Integrated);
         }
@@ -132,6 +148,7 @@ impl MsSQLSource {
             queries: vec![],
             names: vec![],
             schema: vec![],
+            pre_execution_queries: vec![],
         }
     }
 }
@@ -160,11 +177,19 @@ where
         self.origin_query = query;
     }
 
+    fn set_pre_execution_queries(&mut self, pre_execution_queries: Option<&[String]>) {
+        self.pre_execution_queries = pre_execution_queries
+            .map(<[String]>::to_vec)
+            .unwrap_or_default();
+    }
+
     #[throws(MsSQLSourceError)]
     fn fetch_metadata(&mut self) {
         assert!(!self.queries.is_empty());
 
-        let mut conn = self.rt.block_on(self.pool.get())?;
+        let mut conn = self
+            .rt
+            .block_on(pooled_conn(&self.pool, &self.pre_execution_queries))?;
         let first_query = &self.queries[0];
         let (names, types) = match self.rt.block_on(conn.query(first_query.as_str(), &[])) {
             Ok(mut stream) => match self.rt.block_on(async { stream.columns().await }) {
@@ -206,7 +231,9 @@ where
             Some(q) => {
                 let cxq = CXQuery::Naked(q.clone());
                 let cquery = count_query(&cxq, &MsSqlDialect {})?;
-                let mut conn = self.rt.block_on(self.pool.get())?;
+                let mut conn = self
+                    .rt
+                    .block_on(pooled_conn(&self.pool, &self.pre_execution_queries))?;
 
                 let stream = self.rt.block_on(conn.query(cquery.as_str(), &[]))?;
                 let row = self
@@ -233,12 +260,10 @@ where
     fn partition(self) -> Vec<Self::Partition> {
         let mut ret = vec![];
         for query in self.queries {
-            ret.push(MsSQLSourcePartition::new(
-                self.pool.clone(),
-                self.rt.clone(),
-                &query,
-                &self.schema,
-            ));
+            let mut partition =
+                MsSQLSourcePartition::new(self.pool.clone(), self.rt.clone(), &query, &self.schema);
+            partition.pre_execution_queries = self.pre_execution_queries.clone();
+            ret.push(partition);
         }
         ret
     }
@@ -252,6 +277,7 @@ pub struct MsSQLSourcePartition {
     schema: Vec<MsSQLTypeSystem>,
     nrows: usize,
     ncols: usize,
+    pre_execution_queries: Vec<String>,
 }
 
 impl MsSQLSourcePartition {
@@ -269,6 +295,7 @@ impl MsSQLSourcePartition {
             schema: schema.to_vec(),
             nrows: 0,
             ncols: schema.len(),
+            pre_execution_queries: vec![],
         }
     }
 }
@@ -281,7 +308,9 @@ impl SourcePartition for MsSQLSourcePartition {
     #[throws(MsSQLSourceError)]
     fn result_rows(&mut self) {
         let cquery = count_query(&self.query, &MsSqlDialect {})?;
-        let mut conn = self.rt.block_on(self.pool.get())?;
+        let mut conn = self
+            .rt
+            .block_on(pooled_conn(&self.pool, &self.pre_execution_queries))?;
 
         let stream = self.rt.block_on(conn.query(cquery.as_str(), &[]))?;
         let row = self
@@ -295,7 +324,9 @@ impl SourcePartition for MsSQLSourcePartition {
 
     #[throws(MsSQLSourceError)]
     fn parser<'a>(&'a mut self) -> Self::Parser<'a> {
-        let conn = self.rt.block_on(self.pool.get())?;
+        let conn = self
+            .rt
+            .block_on(pooled_conn(&self.pool, &self.pre_execution_queries))?;
         let rows: OwningHandle<Conn<'a>, DummyBox<QueryStream<'a>>> =
             OwningHandle::new_with_fn(Box::new(conn), |conn: *const Conn<'a>| unsafe {
                 let conn = &mut *(conn as *mut Conn<'a>);

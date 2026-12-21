@@ -222,7 +222,7 @@ pub fn get_col_range(source_conn: &SourceConn, query: &str, col: &str) -> OutRes
     get_col_range_with_pre_queries(source_conn, query, col, None)
 }
 
-/// Like `get_col_range`, but runs `pre_execution_queries` first (MySQL and Postgres only).
+/// Like `get_col_range`, but runs `pre_execution_queries` first (MySQL, Postgres, Oracle and MsSQL only).
 pub fn get_col_range_with_pre_queries(
     source_conn: &SourceConn,
     query: &str,
@@ -241,24 +241,34 @@ pub fn get_col_range_with_pre_queries(
             mysql_get_partition_range(&source_conn.conn, query, col, pre_execution_queries)
         }
         #[cfg(all(feature = "src_mssql_tiberius", not(feature = "src_mssql_tds")))]
-        SourceType::MsSQL => mssql_get_partition_range(&source_conn.conn, query, col),
+        SourceType::MsSQL => {
+            mssql_get_partition_range(&source_conn.conn, query, col, pre_execution_queries)
+        }
         #[cfg(all(feature = "src_mssql_tiberius", feature = "src_mssql_tds"))]
         SourceType::MsSQL => match crate::sources::mssql::active_driver() {
             crate::sources::mssql::MsSQLDriverKind::Tiberius => {
-                mssql_get_partition_range(&source_conn.conn, query, col)
+                mssql_get_partition_range(&source_conn.conn, query, col, pre_execution_queries)
             }
-            crate::sources::mssql::MsSQLDriverKind::MssqlTds => Ok(
-                crate::sources::mssql::tds_get_partition_range(&source_conn.conn, query, col)?,
-            ),
+            crate::sources::mssql::MsSQLDriverKind::MssqlTds => {
+                Ok(crate::sources::mssql::tds_get_partition_range(
+                    &source_conn.conn,
+                    query,
+                    col,
+                    pre_execution_queries,
+                )?)
+            }
         },
         #[cfg(all(feature = "src_mssql_tds", not(feature = "src_mssql_tiberius")))]
         SourceType::MsSQL => Ok(crate::sources::mssql::tds_get_partition_range(
             &source_conn.conn,
             query,
             col,
+            pre_execution_queries,
         )?),
         #[cfg(feature = "src_oracle")]
-        SourceType::Oracle => oracle_get_partition_range(&source_conn.conn, query, col),
+        SourceType::Oracle => {
+            oracle_get_partition_range(&source_conn.conn, query, col, pre_execution_queries)
+        }
         #[cfg(feature = "src_bigquery")]
         SourceType::BigQuery => bigquery_get_partition_range(&source_conn.conn, query, col),
         #[cfg(feature = "src_trino")]
@@ -580,13 +590,27 @@ fn mysql_get_partition_range(
 
 #[cfg(feature = "src_mssql_tiberius")]
 #[throws(ConnectorXOutError)]
-fn mssql_get_partition_range(conn: &Url, query: &str, col: &str) -> (i64, i64) {
+fn mssql_get_partition_range(
+    conn: &Url,
+    query: &str,
+    col: &str,
+    pre_execution_queries: Option<&[String]>,
+) -> (i64, i64) {
     let rt = Runtime::new().expect("Failed to create runtime");
     let config = mssql_config(conn)?;
     let tcp = rt.block_on(TcpStream::connect(config.get_addr()))?;
     tcp.set_nodelay(true)?;
 
     let mut client = rt.block_on(Client::connect(config, tcp.compat_write()))?;
+    for pre_query in pre_execution_queries.unwrap_or_default() {
+        rt.block_on(async {
+            client
+                .simple_query(pre_query.as_str())
+                .await?
+                .into_results()
+                .await
+        })?;
+    }
 
     let range_query = get_partition_range_query(query, col, &MsSqlDialect {})?;
     let query_result = rt.block_on(client.query(range_query.as_str(), &[]))?;
@@ -644,8 +668,15 @@ fn mssql_get_partition_range(conn: &Url, query: &str, col: &str) -> (i64, i64) {
 
 #[cfg(feature = "src_oracle")]
 #[throws(ConnectorXOutError)]
-fn oracle_get_partition_range(conn: &Url, query: &str, col: &str) -> (i64, i64) {
-    let source = OracleSource::new(conn.as_str(), 1)?;
+fn oracle_get_partition_range(
+    conn: &Url,
+    query: &str,
+    col: &str,
+    pre_execution_queries: Option<&[String]>,
+) -> (i64, i64) {
+    use crate::sources::Source;
+    let mut source = OracleSource::new(conn.as_str(), 1)?;
+    source.set_pre_execution_queries(pre_execution_queries);
     let conn = source.get_conn()?;
     let range_query = get_partition_range_query(query, col, &OracleDialect {})?;
     let row = conn.query_row(range_query.as_str(), &[])?;

@@ -196,6 +196,9 @@ impl<'a> From<(&'a ColumnType, &'a ColumnFlags, u16)> for MySQLTypeSystem {
             ColumnType::MYSQL_TYPE_JSON => Json(null_ok),
             ColumnType::MYSQL_TYPE_VARCHAR => VarChar(null_ok),
             ColumnType::MYSQL_TYPE_BIT => Bit(null_ok),
+            // The type of a bare `NULL` literal, e.g. `SELECT NULL AS x`. The column can only hold
+            // NULL, so read it as nullable text (#521).
+            ColumnType::MYSQL_TYPE_NULL => VarChar(true),
             _ => unimplemented!("{}", format!("{:?}", ty)),
         }
     }
@@ -208,6 +211,16 @@ mod tests {
 
     fn map(ty: ColumnType, flags: ColumnFlags, charset: u16) -> MySQLTypeSystem {
         MySQLTypeSystem::from((&ty, &flags, charset))
+    }
+
+    #[test]
+    fn maps_null_type_to_nullable_varchar() {
+        for flags in [ColumnFlags::empty(), ColumnFlags::BINARY_FLAG] {
+            assert!(matches!(
+                map(ColumnType::MYSQL_TYPE_NULL, flags, 63),
+                MySQLTypeSystem::VarChar(true)
+            ));
+        }
     }
 
     #[test]
