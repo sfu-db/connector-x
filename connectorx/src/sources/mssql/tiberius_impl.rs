@@ -6,7 +6,7 @@
 
 use super::driver;
 use super::errors::MsSQLSourceError;
-use super::typesystem::{FloatN, IntN, MsSQLTypeSystem};
+use super::typesystem::{FloatN, IntN, MsSQLTypeSystem, TiberiusDateTimeUtc};
 use crate::constants::DB_BUFFER_SIZE;
 use crate::utils::OwningHandle;
 use crate::{
@@ -467,5 +467,28 @@ impl_produce!(
     NaiveDateTime,
     NaiveDate,
     NaiveTime,
-    DateTime<Utc>,
 );
+
+impl<'r, 'a> Produce<'r, DateTime<Utc>> for MsSQLSourceParser<'a> {
+    type Error = MsSQLSourceError;
+
+    #[throws(MsSQLSourceError)]
+    fn produce(&'r mut self) -> DateTime<Utc> {
+        let (ridx, cidx) = self.next_loc()?;
+        let value: TiberiusDateTimeUtc = self.rowbuf[ridx]
+            .try_get(cidx)?
+            .ok_or_else(|| anyhow!("MsSQL get None at position: ({}, {})", ridx, cidx))?;
+        value.0
+    }
+}
+
+impl<'r, 'a> Produce<'r, Option<DateTime<Utc>>> for MsSQLSourceParser<'a> {
+    type Error = MsSQLSourceError;
+
+    #[throws(MsSQLSourceError)]
+    fn produce(&'r mut self) -> Option<DateTime<Utc>> {
+        let (ridx, cidx) = self.next_loc()?;
+        let value: Option<TiberiusDateTimeUtc> = self.rowbuf[ridx].try_get(cidx)?;
+        value.map(|v| v.0)
+    }
+}
