@@ -75,6 +75,13 @@ impl Source for MsSQLSource {
         }
     }
 
+    fn set_pre_execution_queries(&mut self, pre_execution_queries: Option<&[String]>) {
+        match self {
+            MsSQLSource::Tiberius(s) => s.set_pre_execution_queries(pre_execution_queries),
+            MsSQLSource::MssqlTds(s) => s.set_pre_execution_queries(pre_execution_queries),
+        }
+    }
+
     fn fetch_metadata(&mut self) -> Result<(), Self::Error> {
         match self {
             MsSQLSource::Tiberius(s) => s.fetch_metadata(),

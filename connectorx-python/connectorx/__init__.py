@@ -312,7 +312,8 @@ def read_sql(
       strategy of rewriting the federated query for join pushdown.
     pre_execution_query
       SQL query or list of SQL queries executed before main query; can be used to set runtime
-      configurations using SET statements; only applicable for source "Postgres" and "MySQL".
+      configurations using SET statements (ALTER SESSION or PL/SQL blocks on Oracle); only
+      applicable for source "Postgres", "MySQL", "Oracle" and "MsSQL".
     batch_size
       the maximum size of each batch when return type is `arrow_stream`.
 
