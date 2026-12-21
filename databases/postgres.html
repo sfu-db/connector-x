@@ -450,6 +450,11 @@
 <li><p><code class="docutils literal notranslate"><span class="pre">csv</span></code>: <a class="reference external" href="https://www.postgresql.org/docs/current/sql-copy.html">Postgres CSV COPY protocol</a>, recommend to use when network is slow (<code class="docutils literal notranslate"><span class="pre">csv</span></code> usually results in smaller size than <code class="docutils literal notranslate"><span class="pre">binary</span></code>).</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">cursor</span></code>: Conventional wire protocol (slowest one), recommend to use only when <code class="docutils literal notranslate"><span class="pre">binary</span></code> and <code class="docutils literal notranslate"><span class="pre">csv</span></code> is not supported by the source (e.g. Redshift).</p></li>
 </ul>
+<p>With <code class="docutils literal notranslate"><span class="pre">binary</span></code>, each partition reads the <code class="docutils literal notranslate"><span class="pre">COPY</span></code> output straight from the socket, which takes about
+half the client CPU of going through <code class="docutils literal notranslate"><span class="pre">tokio_postgres</span></code>. This applies to plaintext connections to a
+single host with trust, password, MD5 or SCRAM-SHA-256 authentication. Anything else, including
+a server that offers TLS, reads through <code class="docutils literal notranslate"><span class="pre">tokio_postgres</span></code> as before; <code class="docutils literal notranslate"><span class="pre">RUST_LOG=connectorx=debug</span></code>
+logs which path a read takes.</p>
 </section>
 <section id="postgres-connection">
 <h2>Postgres Connection<a class="headerlink" href="#postgres-connection" title="Link to this heading">#</a></h2>

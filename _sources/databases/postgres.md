@@ -5,6 +5,12 @@
 * `csv`: [Postgres CSV COPY protocol](https://www.postgresql.org/docs/current/sql-copy.html), recommend to use when network is slow (`csv` usually results in smaller size than `binary`).
 * `cursor`: Conventional wire protocol (slowest one), recommend to use only when `binary` and `csv` is not supported by the source (e.g. Redshift).
 
+With `binary`, each partition reads the `COPY` output straight from the socket, which takes about
+half the client CPU of going through `tokio_postgres`. This applies to plaintext connections to a
+single host with trust, password, MD5 or SCRAM-SHA-256 authentication. Anything else, including
+a server that offers TLS, reads through `tokio_postgres` as before; `RUST_LOG=connectorx=debug`
+logs which path a read takes.
+
 ## Postgres Connection
 ```{hint}
 Adding `sslmode=require` to connection uri parameter force SSL connection. Example: `postgresql://username:password@host:port/db?sslmode=require`. `sslmode=disable` to disable SSL connection.
