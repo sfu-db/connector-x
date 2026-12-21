@@ -1908,6 +1908,7 @@ dependencies = [
  "bb8 0.7.1",
  "bb8 0.9.1",
  "bb8-tiberius",
+ "bytes",
  "chrono",
  "chrono-tz",
  "cidr",
