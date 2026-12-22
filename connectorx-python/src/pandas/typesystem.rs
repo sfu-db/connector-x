@@ -45,6 +45,9 @@ pub enum PandasArrayType {
     BooleanArray,
     DatetimeArray,
     DatetimeArrayMicro,
+    // An object block of Python `str` (or `None`). Python decides whether to keep it as is
+    // or convert it to pandas' default string dtype (pandas >= 3).
+    StringArray,
 }
 
 impl From<PandasBlockType> for PandasArrayType {
@@ -55,6 +58,7 @@ impl From<PandasBlockType> for PandasArrayType {
             PandasBlockType::UInt64(true) => PandasArrayType::IntegerArray,
             PandasBlockType::DateTime => PandasArrayType::DatetimeArray,
             PandasBlockType::DateTimeMicro => PandasArrayType::DatetimeArrayMicro,
+            PandasBlockType::String => PandasArrayType::StringArray,
             _ => PandasArrayType::NumpyArray,
         }
     }

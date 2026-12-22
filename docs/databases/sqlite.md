@@ -23,6 +23,8 @@ query = 'SELECT * FROM `database.dataset.table`'            # query string
 cx.read_sql(conn, query)                                    # read data from SQLite
 ```
 
+`?connect_timeout=<seconds>` after the path bounds how long ConnectorX keeps retrying a database file it can't open (30 seconds by default). See [Connection timeout](../api.md#connection-timeout).
+
 ### SQLite Type Mapping
 | SQLite Type      |      Pandas Type            |  Comment                           |
 |:----------------:|:---------------------------:|:----------------------------------:|

@@ -55,6 +55,8 @@ its low-level types are not interchangeable with backend-specific types.
     * Example: `mssql://host:port/db?trust_server_certificate=true&encrypt=true`
 * By adding `trust_server_certificate_ca=/path/to/ca-cert.crt` to connection uri parameter, the SQLServer certificate will be validated against the given CA certificate in addition to the system-truststore.
     * Example: `mssql://host:port/db?encrypt=true&trust_server_certificate_ca=/path/to/ca-cert.crt`
+* By adding `connect_timeout=<seconds>` to connection uri parameter, connecting gives up after that many seconds instead of waiting up to 30 seconds for the connection pool. See [Connection timeout](../api.md#connection-timeout).
+    * Example: `mssql://host:port/db?connect_timeout=5`
 
 ### Microsoft Entra ID access token
 

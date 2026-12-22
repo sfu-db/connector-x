@@ -13,6 +13,8 @@ query = 'SELECT * FROM table'                                   # query string
 cx.read_sql(conn, query)                                        # read data from Oracle
 ```
 
+Add `connect_timeout=<seconds>` to give up connecting sooner than the default 30 seconds, e.g. `oracle://username:password@server:port/database?connect_timeout=5`. See [Connection timeout](../api.md#connection-timeout).
+
 ### Oracle TNS Alias (DNS) Connection
 ```py
 import connectorx as cx

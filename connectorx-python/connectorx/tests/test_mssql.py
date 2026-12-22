@@ -7,6 +7,7 @@ import connectorx as cx
 from connectorx import ConnectionUrl
 
 from .. import read_sql
+from . import STR_DTYPE
 
 
 def test_mssql_driver_switch() -> None:
@@ -105,7 +106,7 @@ def test_mssql_manual_partition(mssql_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -125,7 +126,7 @@ def test_mssql_without_partition(mssql_url: str) -> None:
             "test_int": pd.Series([1, 2, 0, 3, 4, 1314], dtype="int64"),
             "test_nullint": pd.Series([3, None, 5, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["str1", "str2", "a", "b", "c", None], dtype="object"
+                ["str1", "str2", "a", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([None, 2.2, 3.1, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -143,7 +144,7 @@ def test_mssql_limit_without_partition(mssql_url: str) -> None:
         data={
             "test_int": pd.Series([1, 2, 0], dtype="int64"),
             "test_nullint": pd.Series([3, None, 5], dtype="Int64"),
-            "test_str": pd.Series(["str1", "str2", "a"], dtype="object"),
+            "test_str": pd.Series(["str1", "str2", "a"], dtype=STR_DTYPE),
             "test_float": pd.Series([None, 2.2, 3.1], dtype="float64"),
             "test_bool": pd.Series([True, False, None], dtype="boolean"),
         },
@@ -159,7 +160,7 @@ def test_mssql_limit_large_without_partition(mssql_url: str) -> None:
             "test_int": pd.Series([1, 2, 0, 3, 4, 1314], dtype="int64"),
             "test_nullint": pd.Series([3, None, 5, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["str1", "str2", "a", "b", "c", None], dtype="object"
+                ["str1", "str2", "a", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([None, 2.2, 3.1, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -184,7 +185,7 @@ def test_mssql_with_partition(mssql_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -209,7 +210,7 @@ def test_mssql_limit_with_partition(mssql_url: str) -> None:
         data={
             "test_int": pd.Series([0, 1, 2], dtype="int64"),
             "test_nullint": pd.Series([5, 3, None], dtype="Int64"),
-            "test_str": pd.Series(["a", "str1", "str2"], dtype="object"),
+            "test_str": pd.Series(["a", "str1", "str2"], dtype=STR_DTYPE),
             "test_float": pd.Series([3.1, None, 2.20], dtype="float64"),
             "test_bool": pd.Series([None, True, False], dtype="boolean"),
         },
@@ -232,7 +233,7 @@ def test_mssql_limit_large_with_partition(mssql_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -257,7 +258,7 @@ def test_mssql_with_partition_without_partition_range(mssql_url: str) -> None:
         data={
             "test_int": pd.Series([0, 4], dtype="int64"),
             "test_nullint": pd.Series([5, 9], dtype="Int64"),
-            "test_str": pd.Series(["a", "c"], dtype="object"),
+            "test_str": pd.Series(["a", "c"], dtype=STR_DTYPE),
             "test_float": pd.Series([3.1, 7.8], dtype="float64"),
             "test_bool": pd.Series([None, None], dtype="boolean"),
         },
@@ -280,7 +281,7 @@ def test_mssql_with_partition_and_selection(mssql_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -306,7 +307,7 @@ def test_mssql_with_partition_and_projection(mssql_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="int64"),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
         },
     )
@@ -340,7 +341,7 @@ def test_mssql_empty_result(mssql_url: str) -> None:
         data={
             "test_int": pd.Series([], dtype="int64"),
             "test_nullint": pd.Series([], dtype="Int64"),
-            "test_str": pd.Series([], dtype="object"),
+            "test_str": pd.Series([], dtype=STR_DTYPE),
             "test_float": pd.Series([], dtype="float64"),
             "test_bool": pd.Series([], dtype="boolean"),
         }
@@ -354,7 +355,7 @@ def test_mssql_empty_result_on_partition(mssql_url: str) -> None:
         data={
             "test_int": pd.Series([], dtype="int64"),
             "test_nullint": pd.Series([], dtype="Int64"),
-            "test_str": pd.Series([], dtype="object"),
+            "test_str": pd.Series([], dtype=STR_DTYPE),
             "test_float": pd.Series([], dtype="float64"),
             "test_bool": pd.Series([], dtype="boolean"),
         }
@@ -368,7 +369,7 @@ def test_mssql_empty_result_on_some_partition(mssql_url: str) -> None:
         data={
             "test_int": pd.Series([0], dtype="int64"),
             "test_nullint": pd.Series([5], dtype="Int64"),
-            "test_str": pd.Series(["a"], dtype="object"),
+            "test_str": pd.Series(["a"], dtype=STR_DTYPE),
             "test_float": pd.Series([3.1], dtype="float"),
             "test_bool": pd.Series([None], dtype="boolean"),
         }
@@ -393,7 +394,7 @@ def test_mssql_types(mssql_url: str) -> None:
             "test_date": pd.Series(
                 ["1999-07-25", None, "9999-12-31"], dtype="datetime64[us]"
             ),
-            "test_time": pd.Series(["00:00:00", "23:59:59", None], dtype="object"),
+            "test_time": pd.Series(["00:00:00", "23:59:59", None], dtype=STR_DTYPE),
             "test_datetime": pd.Series(
                 [None, "2020-12-31 23:59:59", "2021-01-28 11:30:30"],
                 dtype="datetime64[us]",
@@ -412,22 +413,22 @@ def test_mssql_types(mssql_url: str) -> None:
             ),
             "test_new_decimal": pd.Series([1.1, 2.2, None], dtype="float"),
             "test_decimal": pd.Series([1, 2, None], dtype="float"),
-            "test_varchar": pd.Series([None, "varchar2", "varchar3"], dtype="object"),
-            "test_char": pd.Series([None, "char2     ", "char3     "], dtype="object"),
+            "test_varchar": pd.Series([None, "varchar2", "varchar3"], dtype=STR_DTYPE),
+            "test_char": pd.Series([None, "char2     ", "char3     "], dtype=STR_DTYPE),
             "test_varbinary": pd.Series([None, b"1234", b""], dtype="object"),
             "test_binary": pd.Series(
                 [None, b"12\x00\x00\x00", b"\x00\x00\x00\x00\x00"], dtype="object"
             ),
-            "test_nchar": pd.Series(["1234", None, "12  "], dtype="object"),
-            "test_text": pd.Series(["text", "t", None], dtype="object"),
-            "test_ntext": pd.Series(["ntext", "nt", None], dtype="object"),
+            "test_nchar": pd.Series(["1234", None, "12  "], dtype=STR_DTYPE),
+            "test_text": pd.Series(["text", "t", None], dtype=STR_DTYPE),
+            "test_ntext": pd.Series(["ntext", "nt", None], dtype=STR_DTYPE),
             "test_uuid": pd.Series(
                 [
                     "86b494cc-96b2-11eb-9298-3e22fbb9fe9d",
                     None,
                     "86b49b84-96b2-11eb-9298-3e22fbb9fe9d",
                 ],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
             "test_money": pd.Series(
                 [None, 922337203685477.5807, -922337203685477.5808], dtype="float"
@@ -446,7 +447,7 @@ def test_mssql_unicode(mssql_url: str) -> None:
         index=range(4),
         data={
             "test_hello": pd.Series(
-                ["你好", "こんにちは", "Здра́вствуйте", "😁😂😜"], dtype="object"
+                ["你好", "こんにちは", "Здра́вствуйте", "😁😂😜"], dtype=STR_DTYPE
             ),
         },
     )
@@ -460,7 +461,7 @@ def test_mssql_cte(mssql_url: str) -> None:
         index=range(4),
         data={
             "test_int": pd.Series([0, 2, 3, 4], dtype="int64"),
-            "test_str": pd.Series(["a", "str2", "b", "c"], dtype="object"),
+            "test_str": pd.Series(["a", "str2", "b", "c"], dtype=STR_DTYPE),
         },
     )
     assert_frame_equal(df, expected, check_names=True)
@@ -472,7 +473,7 @@ def test_mssql_offset(mssql_url: str) -> None:
         data={
             "test_int": pd.Series([1], dtype="int64"),
             "test_nullint": pd.Series([3], dtype="Int64"),
-            "test_str": pd.Series(["str1"], dtype="object"),
+            "test_str": pd.Series(["str1"], dtype=STR_DTYPE),
             "test_float": pd.Series([None], dtype="float"),
             "test_bool": pd.Series([True], dtype="boolean"),
         }

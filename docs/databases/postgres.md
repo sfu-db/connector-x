@@ -33,6 +33,8 @@ If the connection URL has no password, ConnectorX looks it up in the [libpq pass
 cx.read_sql('postgresql://username@server:port/database', query)  # password from ~/.pgpass
 ```
 
+Add `connect_timeout=<seconds>` to give up connecting sooner than the default 30 seconds, e.g. `postgresql://username:password@server:port/database?connect_timeout=5`. See [Connection timeout](../api.md#connection-timeout).
+
 ### Unix sockets
 
 To connect over a Unix-domain socket (Linux and macOS), leave the host empty and give the

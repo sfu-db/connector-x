@@ -20,6 +20,13 @@ connectorx.read_sql(conn: Union[str, Dict[str, str]], query: Union[List[str], st
 - `source_options: Optional[MsSqlOptions]`: Database-specific options that are not part of the connection string. Currently `connectorx.MsSqlOptions` for source "MsSQL", e.g. `MsSqlOptions(access_token=token)` to authenticate with a Microsoft Entra ID (Azure AD) access token with the default `mssql-tds` driver. See [MsSQL](./databases/mssql.md#microsoft-entra-id-access-token).
 - `batch_size: Optional[int]`: The maximum number of rows of each batch when `return_type=arrow_stream`.
 
+## Connection timeout
+Add `connect_timeout=<seconds>` to the connection string to bound how long ConnectorX waits for its database connections, e.g. `postgresql://username:password@server:port/database?connect_timeout=5`. The value is a whole number of seconds; 0 means no limit on the connect itself, as in libpq, so the 30-second default applies. Anything else is an error. Without it, the wait is 30 seconds.
+
+While it waits, ConnectorX keeps retrying a connection that fails, so with wrong credentials or an unreachable server `read_sql` raises the error only when the timeout runs out. The error includes the last reason a connection failed, e.g. `timed out waiting for connection: db error: FATAL: password authentication failed for user "username"`.
+
+`connect_timeout` works for PostgreSQL, MySQL, SQLite, Oracle and SQL Server. On PostgreSQL it is also libpq's own parameter, and it bounds each connection attempt too. On MySQL it bounds the TCP connect too, unless the URL sets the driver's `tcp_connect_timeout_ms`. On SQL Server it bounds the first connection, which ConnectorX opens before any other. Pressing Ctrl+C does not interrupt the wait.
+
 ## Errors
 - Errors raised while reading the data, such as a failed connection, an invalid query or a value that cannot be converted, are raised as `RuntimeError` for every `return_type`. Invalid arguments are raised as `ValueError` before any query is sent.
 - With `return_type="arrow_stream"`, an error that happens after the stream has started is raised when the next batch is taken from the reader, not by `read_sql`. Batches received before the error stay valid, and the reader ends after the error.

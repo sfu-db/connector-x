@@ -86,6 +86,11 @@ pub fn rewrite_tls_args(
     // For more details on this approach, see the conversation here:
     // https://github.com/sfackler/rust-postgres/pull/774#discussion_r641784774
 
+    // tokio-postgres reads `connect_timeout` itself, taking 0 (and negatives) as no timeout.
+    // ConnectorX also uses it for the pool's wait, so check it first: 0 is accepted as in
+    // libpq, negative and non-integer values are errors.
+    crate::utils::connect_timeout(conn)?;
+
     let params: HashMap<String, String> = conn.query_pairs().into_owned().collect();
 
     let sslcert = params.get("sslcert").map(PathBuf::from);
@@ -247,5 +252,35 @@ mod tests {
         assert_eq!(config.get_hosts().len(), 2);
         assert_eq!(config.get_ssl_mode(), SslMode::Require);
         assert!(connector.is_some());
+    }
+
+    /// tokio-postgres keeps `connect_timeout`; 0 means no timeout, as in libpq; negative and
+    /// non-integer values are errors (tokio-postgres alone would take negatives as no timeout).
+    #[test]
+    fn connect_timeout_is_kept_and_checked() {
+        let url =
+            Url::parse("postgresql://localhost/db?sslmode=disable&connect_timeout=4").unwrap();
+        let (config, _) = rewrite_tls_args(&url).unwrap();
+        assert_eq!(
+            config.get_connect_timeout(),
+            Some(&std::time::Duration::from_secs(4))
+        );
+        let url =
+            Url::parse("postgresql://localhost/db?sslmode=disable&connect_timeout=0").unwrap();
+        assert_eq!(
+            rewrite_tls_args(&url).unwrap().0.get_connect_timeout(),
+            None
+        );
+        for value in ["-1", "x"] {
+            let url = Url::parse(&format!(
+                "postgresql://localhost/db?sslmode=disable&connect_timeout={value}"
+            ))
+            .unwrap();
+            let Err(err) = rewrite_tls_args(&url) else {
+                panic!("connect_timeout={value} should be rejected");
+            };
+            let err = err.to_string();
+            assert!(err.contains("connect_timeout"), "{value}: {err}");
+        }
     }
 }
