@@ -428,6 +428,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#how-to-choose-the-partition-column">How to choose the partition column?</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#how-to-print-log-in-python">How to print log in Python?</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#why-is-my-query-slow-on-connectorx">Why is my query slow on ConnectorX?</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#what-dtype-do-string-columns-have-in-pandas">What dtype do string columns have in pandas?</a></li>
 </ul>
             </nav>
         </div>
@@ -475,6 +476,10 @@
 <span class="n">df</span> <span class="o">=</span> <span class="n">table</span><span class="o">.</span><span class="n">to_pandas</span><span class="p">(</span><span class="n">split_blocks</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">date_as_object</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
 </pre></div>
 </div>
+</section>
+<section id="what-dtype-do-string-columns-have-in-pandas">
+<h2>What dtype do string columns have in pandas?<a class="headerlink" href="#what-dtype-do-string-columns-have-in-pandas" title="Link to this heading">#</a></h2>
+<p>With <code class="docutils literal notranslate"><span class="pre">return_type=&quot;pandas&quot;</span></code>, columns that hold Python <code class="docutils literal notranslate"><span class="pre">str</span></code> (char, varchar, text, uuid, json and the like, listed as <code class="docutils literal notranslate"><span class="pre">object</span></code> in the type mapping tables) come back with the dtype pandas itself gives Python strings: <code class="docutils literal notranslate"><span class="pre">object</span></code> on pandas 2, and pandas’ default <code class="docutils literal notranslate"><span class="pre">str</span></code> dtype (<code class="docutils literal notranslate"><span class="pre">pd.StringDtype(na_value=np.nan)</span></code>, missing values are <code class="docutils literal notranslate"><span class="pre">NaN</span></code>) on pandas 3, the same as <code class="docutils literal notranslate"><span class="pre">return_type=&quot;arrow&quot;</span></code> followed by <code class="docutils literal notranslate"><span class="pre">.to_pandas()</span></code>. Binary columns stay <code class="docutils literal notranslate"><span class="pre">object</span></code> holding <code class="docutils literal notranslate"><span class="pre">bytes</span></code>. To get <code class="docutils literal notranslate"><span class="pre">object</span></code> back on pandas 3, convert with <code class="docutils literal notranslate"><span class="pre">df.astype({&quot;col&quot;:</span> <span class="pre">object})</span></code>.</p>
 </section>
 </section>
 
@@ -539,6 +544,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#how-to-choose-the-partition-column">How to choose the partition column?</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#how-to-print-log-in-python">How to print log in Python?</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#why-is-my-query-slow-on-connectorx">Why is my query slow on ConnectorX?</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#what-dtype-do-string-columns-have-in-pandas">What dtype do string columns have in pandas?</a></li>
 </ul>
   </nav></div>
 
