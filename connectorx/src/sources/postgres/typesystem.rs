@@ -131,10 +131,12 @@ impl_typesystem! {
     }
 }
 
-impl<'a> From<&'a Type> for PostgresTypeSystem {
-    fn from(ty: &'a Type) -> PostgresTypeSystem {
+impl PostgresTypeSystem {
+    /// The ConnectorX type for a Postgres column type, or `None` when ConnectorX
+    /// has no mapping for it (e.g. `interval`, `xml`, Redshift's `SUPER`, #492).
+    pub fn from_pg_type(ty: &Type) -> Option<PostgresTypeSystem> {
         use PostgresTypeSystem::*;
-        match ty.name() {
+        Some(match ty.name() {
             "int2" => Int2(true),
             "int4" => Int4(true),
             "int8" => Int8(true),
@@ -179,9 +181,32 @@ impl<'a> From<&'a Type> for PostgresTypeSystem {
             "sparsevec" => SparseVec(true),
             _ => match ty.kind() {
                 postgres::types::Kind::Enum(_) => Enum(true),
-                _ => unimplemented!("{}", ty.name()),
+                _ => return None,
             },
-        }
+        })
+    }
+
+    /// Like [`Self::from_pg_type`], but an unsupported type is an error that names
+    /// the column and how to read it anyway, instead of a panic (#492).
+    pub(crate) fn for_column(
+        column: &str,
+        ty: &Type,
+    ) -> Result<PostgresTypeSystem, crate::errors::ConnectorXError> {
+        Self::from_pg_type(ty).ok_or_else(|| {
+            crate::errors::ConnectorXError::Other(anyhow::anyhow!(
+                "column `{column}` has Postgres type `{}`, which ConnectorX cannot read; \
+                 cast it in the query, e.g. `{column}::text`",
+                ty.name()
+            ))
+        })
+    }
+}
+
+/// Panics on a type ConnectorX cannot read; [`PostgresTypeSystem::from_pg_type`]
+/// returns `None` instead.
+impl<'a> From<&'a Type> for PostgresTypeSystem {
+    fn from(ty: &'a Type) -> PostgresTypeSystem {
+        PostgresTypeSystem::from_pg_type(ty).unwrap_or_else(|| unimplemented!("{}", ty.name()))
     }
 }
 
@@ -205,6 +230,29 @@ impl From<PostgresTypePairs<'_>> for Type {
 mod tests {
     use super::{PostgresTypePairs, PostgresTypeSystem};
     use postgres::types::Type;
+
+    #[test]
+    fn unsupported_types_are_errors_not_panics() {
+        // A type ConnectorX has no mapping for, like Redshift's SUPER (#492).
+        let sup = Type::new(
+            "super".into(),
+            4000,
+            postgres::types::Kind::Simple,
+            "pg_catalog".into(),
+        );
+        for ty in [Type::INTERVAL, Type::XML, sup] {
+            assert!(PostgresTypeSystem::from_pg_type(&ty).is_none(), "{ty}");
+            let err = PostgresTypeSystem::for_column("c", &ty)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(&format!("`{}`", ty.name())), "{err}");
+            assert!(err.contains("`c::text`"), "{err}");
+        }
+        assert!(matches!(
+            PostgresTypeSystem::for_column("c", &Type::INT4),
+            Ok(PostgresTypeSystem::Int4(true))
+        ));
+    }
 
     #[test]
     fn unknown_maps_to_text() {

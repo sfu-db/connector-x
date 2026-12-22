@@ -1514,6 +1514,31 @@ fn build_decimal_array(vals: Vec<Option<i128>>) -> Decimal128Array {
     builder.finish()
 }
 
+/// A column of a type ConnectorX cannot read is an error that names it and the
+/// cast to use, not a panic (#492); with the cast, the query works.
+#[test]
+fn unsupported_type_is_an_error() {
+    let Some(dburl) = postgres_url_or_skip() else {
+        return;
+    };
+    let source_conn = SourceConn::try_from(dburl.as_str()).unwrap();
+    let query = "SELECT interval '1 day' AS gap";
+    let err = match get_arrow(&source_conn, None, &[CXQuery::naked(query)], None) {
+        Ok(_) => panic!("expected an error for an interval column"),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        err.contains("column `gap` has Postgres type `interval`"),
+        "{err}"
+    );
+    assert!(err.contains("`gap::text`"), "{err}");
+
+    assert_eq!(
+        query_single_string(&dburl, "SELECT (interval '1 day')::text AS gap"),
+        "1 day"
+    );
+}
+
 fn query_single_string(url: &str, query: &str) -> String {
     let source_conn = SourceConn::try_from(url).unwrap();
     let destination = get_arrow(&source_conn, None, &[CXQuery::naked(query)], None).unwrap();
