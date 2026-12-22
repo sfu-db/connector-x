@@ -5,6 +5,7 @@ import pytest
 from pandas.testing import assert_frame_equal
 
 from .. import read_sql
+from . import STR_DTYPE
 
 
 @pytest.fixture(scope="module")  # type: ignore
@@ -32,7 +33,7 @@ def test_fed_spj(db1_url: str, db2_url: str) -> None:
             "TEST_INT": pd.Series([0, 1, 2, 3, 4], dtype="int32"),
             "TEST_BOOL": pd.Series([None, True, False, False, None], dtype="object"),
             "TEST_LANGUAGE": pd.Series(
-                ["English", "中文", "日本語", "русский", "Emoji"], dtype="object"
+                ["English", "中文", "日本語", "русский", "Emoji"], dtype=STR_DTYPE
             ),
         },
     )
@@ -71,7 +72,7 @@ def test_fed_spj_benefit(db1_url: str, db2_url: str) -> None:
             "TEST_INT": pd.Series([0, 1, 2, 3, 4], dtype="int32"),
             "TEST_BOOL": pd.Series([None, True, False, False, None], dtype="object"),
             "TEST_LANGUAGE": pd.Series(
-                ["English", "中文", "日本語", "русский", "Emoji"], dtype="object"
+                ["English", "中文", "日本語", "русский", "Emoji"], dtype=STR_DTYPE
             ),
         },
     )

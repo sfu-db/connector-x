@@ -3,6 +3,7 @@ import pytest
 from pandas.testing import assert_frame_equal
 
 from .. import read_sql, ConnectionUrl
+from . import STR_DTYPE
 
 
 # oracle_url fixture is now defined in conftest.py
@@ -38,7 +39,7 @@ def test_oracle_aggregation(oracle_url: str) -> None:
     expected = pd.DataFrame(
         data={
             "AVG(TEST_INT)": pd.Series([1, 2, 5, 1168.5], dtype="float64"),
-            "TEST_CHAR": pd.Series(["str1 ", "str2 ", "str05", None], dtype="object"),
+            "TEST_CHAR": pd.Series(["str1 ", "str2 ", "str05", None], dtype=STR_DTYPE),
         },
     )
     assert_frame_equal(df, expected, check_names=True)
@@ -52,7 +53,7 @@ def test_oracle_partition_on_aggregation(oracle_url: str) -> None:
         index=range(4),
         data={
             "CID": pd.Series([1, 2, 5, 2337], dtype="float64"),
-            "TEST_CHAR": pd.Series(["str1 ", "str2 ", "str05", None], dtype="object"),
+            "TEST_CHAR": pd.Series(["str1 ", "str2 ", "str05", None], dtype=STR_DTYPE),
         },
     )
     assert_frame_equal(df, expected, check_names=True)
@@ -63,7 +64,7 @@ def test_oracle_aggregation2(oracle_url: str) -> None:
     df = read_sql(oracle_url, query)
     expected = pd.DataFrame(
         data={
-            "TEST_CHAR": pd.Series(["str05", "str1 ", "str2 ", None], dtype="object"),
+            "TEST_CHAR": pd.Series(["str05", "str1 ", "str2 ", None], dtype=STR_DTYPE),
         },
     )
     df.sort_values(by="TEST_CHAR", inplace=True, ignore_index=True)
@@ -93,7 +94,7 @@ def test_oracle_manual_partition(oracle_url: str) -> None:
         data={
             "TEST_INT": pd.Series([1, 2, 4, 5, 2333], dtype="Int64"),
             "TEST_CHAR": pd.Series(
-                ["str1 ", "str2 ", None, "str05", None], dtype="object"
+                ["str1 ", "str2 ", None, "str05", None], dtype=STR_DTYPE
             ),
             "TEST_FLOAT": pd.Series([1.1, 2.2, -4.44, None, None], dtype="float64"),
         },
@@ -108,7 +109,7 @@ def test_oracle_without_partition(oracle_url: str) -> None:
         data={
             "TEST_INT": pd.Series([1, 2, 2333, 4, 5], dtype="Int64"),
             "TEST_CHAR": pd.Series(
-                ["str1 ", "str2 ", None, None, "str05"], dtype="object"
+                ["str1 ", "str2 ", None, None, "str05"], dtype=STR_DTYPE
             ),
             "TEST_FLOAT": pd.Series([1.1, 2.2, None, -4.44, None], dtype="float64"),
         },
@@ -122,7 +123,7 @@ def test_oracle_limit_without_partition(oracle_url: str) -> None:
     expected = pd.DataFrame(
         data={
             "TEST_INT": pd.Series([1, 2, 2333], dtype="Int64"),
-            "TEST_CHAR": pd.Series(["str1 ", "str2 ", None], dtype="object"),
+            "TEST_CHAR": pd.Series(["str1 ", "str2 ", None], dtype=STR_DTYPE),
             "TEST_FLOAT": pd.Series([1.1, 2.2, None], dtype="float64"),
         },
     )
@@ -136,7 +137,7 @@ def test_oracle_limit_large_without_partition(oracle_url: str) -> None:
         data={
             "TEST_INT": pd.Series([1, 2, 2333, 4, 5], dtype="Int64"),
             "TEST_CHAR": pd.Series(
-                ["str1 ", "str2 ", None, None, "str05"], dtype="object"
+                ["str1 ", "str2 ", None, None, "str05"], dtype=STR_DTYPE
             ),
             "TEST_FLOAT": pd.Series([1.1, 2.2, None, -4.44, None], dtype="float64"),
         },
@@ -157,7 +158,7 @@ def test_oracle_with_partition(oracle_url: str) -> None:
         data={
             "TEST_INT": pd.Series([1, 2, 4, 5, 2333], dtype="Int64"),
             "TEST_CHAR": pd.Series(
-                ["str1 ", "str2 ", None, "str05", None], dtype="object"
+                ["str1 ", "str2 ", None, "str05", None], dtype=STR_DTYPE
             ),
             "TEST_FLOAT": pd.Series([1.1, 2.2, -4.44, None, None], dtype="float64"),
         },
@@ -177,7 +178,7 @@ def test_oracle_with_partition_without_partition_range(oracle_url: str) -> None:
     expected = pd.DataFrame(
         data={
             "TEST_INT": pd.Series([1, 2], dtype="Int64"),
-            "TEST_CHAR": pd.Series(["str1 ", "str2 "], dtype="object"),
+            "TEST_CHAR": pd.Series(["str1 ", "str2 "], dtype=STR_DTYPE),
             "TEST_FLOAT": pd.Series([1.1, 2.2], dtype="float64"),
         },
     )
@@ -198,7 +199,7 @@ def test_oracle_with_partition_and_selection(oracle_url: str) -> None:
         data={
             "TEST_INT": pd.Series([1, 2, 4, 5, 2333], dtype="Int64"),
             "TEST_CHAR": pd.Series(
-                ["str1 ", "str2 ", None, "str05", None], dtype="object"
+                ["str1 ", "str2 ", None, "str05", None], dtype=STR_DTYPE
             ),
             "TEST_FLOAT": pd.Series([1.1, 2.2, -4.44, None, None], dtype="float64"),
         },
@@ -264,15 +265,15 @@ def test_oracle_types(oracle_url: str) -> None:
             "TEST_BINARY_DOUBLE": pd.Series(
                 [9999.99991, -111111.2345, -111111.2345, None], dtype="float64"
             ),
-            "TEST_CHAR": pd.Series(["char1", "char2", "char2", None], dtype="object"),
+            "TEST_CHAR": pd.Series(["char1", "char2", "char2", None], dtype=STR_DTYPE),
             "TEST_VARCHAR": pd.Series(
-                ["varchar1", "varchar222", "varchar222", None], dtype="object"
+                ["varchar1", "varchar222", "varchar222", None], dtype=STR_DTYPE
             ),
             "TEST_NCHAR": pd.Series(
-                ["y123  ", "aab123", "aab123", None], dtype="object"
+                ["y123  ", "aab123", "aab123", None], dtype=STR_DTYPE
             ),
             "TEST_NVARCHAR": pd.Series(
-                ["aK>?KJ@#$%", ")>KDS)(F*&%J", ")>KDS)(F*&%J", None], dtype="object"
+                ["aK>?KJ@#$%", ")>KDS)(F*&%J", ")>KDS)(F*&%J", None], dtype=STR_DTYPE
             ),
             "TEST_DATE": pd.Series(
                     ["2019-05-21", "2020-05-21", "9999-12-31", None], dtype="datetime64[us]"
@@ -314,7 +315,7 @@ def test_oracle_types(oracle_url: str) -> None:
                 dtype="datetime64[ns]",
             ),
             "TEST_CLOB": pd.Series(
-                ["13ab", "13ab", "13ab", None], dtype="object"
+                ["13ab", "13ab", "13ab", None], dtype=STR_DTYPE
             ),
             "TEST_BLOB": pd.Series(
                 [ b'9\xaf', b'9\xaf', b'9\xaf', None], dtype="object"
@@ -340,7 +341,7 @@ def test_oracle_empty_result(oracle_url: str) -> None:
     expected = pd.DataFrame(
         data={
             "TEST_INT": pd.Series([], dtype="Int64"),
-            "TEST_CHAR": pd.Series([], dtype="object"),
+            "TEST_CHAR": pd.Series([], dtype=STR_DTYPE),
             "TEST_FLOAT": pd.Series([], dtype="float64"),
         }
     )
@@ -353,7 +354,7 @@ def test_oracle_empty_result_on_partition(oracle_url: str) -> None:
     expected = pd.DataFrame(
         data={
             "TEST_INT": pd.Series([], dtype="Int64"),
-            "TEST_CHAR": pd.Series([], dtype="object"),
+            "TEST_CHAR": pd.Series([], dtype=STR_DTYPE),
             "TEST_FLOAT": pd.Series([], dtype="float64"),
         }
     )
@@ -366,7 +367,7 @@ def test_oracle_empty_result_on_some_partition(oracle_url: str) -> None:
     expected = pd.DataFrame(
         data={
             "TEST_INT": pd.Series([1], dtype="Int64"),
-            "TEST_CHAR": pd.Series(["str1 "], dtype="object"),
+            "TEST_CHAR": pd.Series(["str1 "], dtype=STR_DTYPE),
             "TEST_FLOAT": pd.Series([1.1], dtype="float64"),
         }
     )
@@ -381,7 +382,7 @@ def test_oracle_cte(oracle_url: str) -> None:
         index=range(2),
         data={
             "TEST_INT": pd.Series([1, 2], dtype="Int64"),
-            "TEST_STR": pd.Series(["str1 ", "str2 "], dtype="object"),
+            "TEST_STR": pd.Series(["str1 ", "str2 "], dtype=STR_DTYPE),
         },
     )
     assert_frame_equal(df, expected, check_names=True)

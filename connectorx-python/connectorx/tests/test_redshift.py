@@ -6,6 +6,7 @@ import pytest
 from pandas.testing import assert_frame_equal
 
 from .. import read_sql, ConnectionUrl
+from . import STR_DTYPE
 
 
 @pytest.fixture(scope="module")  # type: ignore
@@ -26,7 +27,7 @@ def test_redshift_without_partition(redshift_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="Int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -56,7 +57,7 @@ def test_redshift_with_partition(redshift_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="Int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -77,9 +78,9 @@ def test_redshift_types(redshift_url: str) -> None:
         index=range(4),
         data={
             "test_int16": pd.Series([0, 1, 2, 3], dtype="Int64"),
-            "test_char": pd.Series(["a", "b", "c", "d"], dtype="object"),
+            "test_char": pd.Series(["a", "b", "c", "d"], dtype=STR_DTYPE),
             "test_time": pd.Series(
-                ["08:12:40", "10:03:00", "23:00:10", "18:30:00"], dtype="object"
+                ["08:12:40", "10:03:00", "23:00:10", "18:30:00"], dtype=STR_DTYPE
             ),
             "test_datetime": pd.Series(
                 [
@@ -116,7 +117,7 @@ def test_read_sql_on_utf8(redshift_url: str) -> None:
                     "Extra",
                     "Mixed",
                 ],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
             "test_hello": pd.Series(
                 [
@@ -129,7 +130,7 @@ def test_read_sql_on_utf8(redshift_url: str) -> None:
                     "y̆",
                     "Ha好ち😁ðy̆",
                 ],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
         },
     )

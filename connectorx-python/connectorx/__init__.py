@@ -500,6 +500,15 @@ def reconstruct_arrow(result: _ArrowInfos) -> pa.Table:
     return pa.Table.from_batches(rbs)
 
 
+def _default_str_dtype(pd):
+    """The dtype pandas itself gives a column of Python strings.
+
+    ``object`` on pandas < 3; pandas' ``str`` dtype (``StringDtype(na_value=nan)``)
+    on pandas >= 3, or on pandas 2 with ``future.infer_string`` turned on.
+    """
+    return pd.Series(["a"]).dtype
+
+
 def reconstruct_pandas(df_infos: _DataframeInfos) -> pd.DataFrame:
     import pandas as pd
 
@@ -509,6 +518,7 @@ def reconstruct_pandas(df_infos: _DataframeInfos) -> pd.DataFrame:
 
     nrows = data[0][0].shape[-1] if isinstance(data[0], tuple) else data[0].shape[-1]
     arrays = []
+    str_dtype = None
     for binfo, block_data in zip(block_infos, data):
         if binfo.dt == 0:  # NumpyArray
             arrays.append((block_data, binfo.cids))
@@ -532,6 +542,17 @@ def reconstruct_pandas(df_infos: _DataframeInfos) -> pd.DataFrame:
             )
         elif binfo.dt == 4:  # DatetimeArray (us)
             arrays.append((pd.array(block_data, dtype="datetime64[us]"), binfo.cids))
+        elif binfo.dt == 5:  # StringArray: object block of str / None
+            if str_dtype is None:
+                str_dtype = _default_str_dtype(pd)
+            if str_dtype == object:
+                arrays.append((block_data, binfo.cids))
+            else:
+                # pandas >= 3 (or future.infer_string): one string array per column
+                arrays.extend(
+                    (pd.array(col, dtype=str_dtype), cid)
+                    for col, cid in zip(block_data, binfo.cids)
+                )
         else:
             raise ValueError(f"unknown dt: {binfo.dt}")
 
