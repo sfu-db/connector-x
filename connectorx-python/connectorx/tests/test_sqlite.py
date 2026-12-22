@@ -1,4 +1,5 @@
 import warnings
+import pytest
 
 import numpy as np
 import pandas as pd
@@ -426,3 +427,32 @@ def test_sqlite_str_dtype(sqlite_db: str) -> None:
 
     arrow_df = read_sql(sqlite_db, query, return_type="arrow").to_pandas()
     assert arrow_df["test_str"].dtype == df["test_str"].dtype
+
+
+@pytest.mark.parametrize("partition_num", [1, 2, 3])
+@pytest.mark.parametrize("return_type", ["pandas", "arrow", "polars"])
+def test_sqlite_partition_skips_null_keys(
+    tmp_path, return_type: str, partition_num: int
+) -> None:
+    # A partitioned read leaves out rows whose partition key is NULL. With one partition, pandas
+    # used to size its frame from the unpartitioned count and return a row of zeros for each
+    # such row (#1277).
+    import sqlite3
+
+    db = tmp_path / "null_keys.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE t (id INTEGER, v INTEGER)")
+        conn.executemany(
+            "INSERT INTO t VALUES (?, ?)", [(1, 10), (2, 20), (None, 30), (4, 40)]
+        )
+    result = read_sql(
+        f"sqlite://{db}",
+        "SELECT id, v FROM t",
+        partition_on="id",
+        partition_num=partition_num,
+        return_type=return_type,
+    )
+    if return_type != "pandas":
+        result = result.to_pandas()
+    df = result.sort_values("v").reset_index(drop=True)
+    assert df.values.tolist() == [[1, 10], [2, 20], [4, 40]]
