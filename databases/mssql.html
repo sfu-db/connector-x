@@ -494,6 +494,7 @@ its low-level types are not interchangeable with backend-specific types.</p>
 <li><p>Example: <code class="docutils literal notranslate"><span class="pre">mssql://host:port/db?trusted_connection=true</span></code></p></li>
 </ul>
 </li>
+<li><p>Windows domain logins (<code class="docutils literal notranslate"><span class="pre">DOMAIN\user</span></code>, written <code class="docutils literal notranslate"><span class="pre">DOMAIN%5Cuser</span></code> in the URL) use NTLM, which ConnectorX does not support with a username and password: such a URL is rejected before connecting. Use a SQL Server login, or <code class="docutils literal notranslate"><span class="pre">trusted_connection=true</span></code> without credentials in the URL to log in as the current Windows or Kerberos user. The one exception is the Tiberius driver on Windows (<code class="docutils literal notranslate"><span class="pre">cx.mssql_driver</span> <span class="pre">=</span> <span class="pre">&quot;tiberius&quot;</span></code>), which logs in to a domain account with NTLM.</p></li>
 <li><p>By adding <code class="docutils literal notranslate"><span class="pre">encrypt=true</span></code> to connection uri parameter, SQLServer will use SSL encryption.</p>
 <ul>
 <li><p>Example: <code class="docutils literal notranslate"><span class="pre">mssql://host:port/db?encrypt=true&amp;trusted_connection=true</span></code></p></li>
