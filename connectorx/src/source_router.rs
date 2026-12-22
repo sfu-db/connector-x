@@ -141,6 +141,10 @@ mod tests {
     use std::convert::TryFrom;
 
     /// The path the SQLite source opens: everything after `sqlite://`, percent-decoded.
+    ///
+    /// `urlencoding` is an optional dependency that only some sources enable, so
+    /// this helper and the tests that use it need the SQLite feature (#1258).
+    #[cfg(feature = "src_sqlite")]
     fn sqlite_path(conn: &str) -> String {
         let source_conn = SourceConn::try_from(conn).unwrap();
         urlencoding::decode(&source_conn.conn.as_str()[9..])
@@ -150,6 +154,7 @@ mod tests {
 
     /// Relative paths keep every `..` (#671), and other paths are unchanged.
     #[test]
+    #[cfg(feature = "src_sqlite")]
     fn sqlite_paths_keep_dot_segments() {
         for path in [
             "../../app/db.sqlite",
@@ -172,6 +177,7 @@ mod tests {
 
     /// The protocol parameter is still found and removed after the path is protected.
     #[test]
+    #[cfg(feature = "src_sqlite")]
     fn sqlite_relative_path_with_protocol() {
         let source_conn = SourceConn::try_from("sqlite://../../db.sqlite?cxprotocol=text").unwrap();
         assert_eq!(source_conn.proto, "text");

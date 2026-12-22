@@ -79,6 +79,9 @@ impl TryFrom<(Option<&str>, Type)> for SQLiteTypeSystem {
                     "date" => Date(true),
                     "time" => Time(true),
                     "datetime" | "timestamp" => Timestamp(true),
+                    // JSON is stored as text, but its NUMERIC affinity matches none of the
+                    // rules below, so an all-NULL JSON column had no type to infer (#488).
+                    "json" => Text(true),
                     _ if decl_type.contains("int") => Int8(true),
                     _ if decl_type.contains("char")
                         || decl_type.contains("clob")

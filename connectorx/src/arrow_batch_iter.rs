@@ -49,12 +49,22 @@ where
     >,
 {
     /// Prepare the dispatcher for `queries` and return an iterator that has not started fetching yet.
+    ///
+    /// Unless `dst` was given a bound with
+    /// [`with_max_buffered_batches`](ArrowStreamDestination::with_max_buffered_batches), at most
+    /// one finished batch per query waits for the consumer; the partitions pause until it
+    /// catches up.
     pub fn new(
         src: S,
         mut dst: ArrowStreamDestination,
         origin_query: Option<String>,
         queries: &[CXQuery<String>],
     ) -> Result<Self, TP::Error> {
+        // The consumer reads while the partitions are written, so the batch channel can be
+        // bounded: one finished batch per partition waiting, plus the one each partition is
+        // building. A slow consumer then holds back the partitions instead of letting
+        // finished batches pile up in memory (#854). A bound set on `dst` beforehand wins.
+        dst.bound_by_default(queries.len());
         let dispatcher = Dispatcher::<_, _, TP>::new(src, &mut dst, queries, origin_query);
         let (dorder, src_parts, dst_parts, src_schema, dst_schema) = dispatcher.prepare()?;
 
@@ -309,6 +319,51 @@ mod tests {
         assert_eq!(sizes, vec![1, 1, 2, 2, 2]);
         ids.sort();
         assert_eq!(ids, vec![0, 0, 1, 1, 2, 2, 3, 4]);
+    }
+
+    /// With the default bound, a consumer slower than the partitions still gets every row,
+    /// with several partitions waiting on the same channel (#854).
+    #[test]
+    fn a_slow_consumer_gets_every_row() {
+        let mut it = iter(&[40, 25, 33], 2);
+        it.prepare();
+        let mut ids = vec![];
+        for batch in it.by_ref() {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            ids.extend_from_slice(
+                batch
+                    .unwrap()
+                    .column(0)
+                    .as_primitive::<Int64Type>()
+                    .values(),
+            );
+        }
+        assert_eq!(ids.len(), 40 + 25 + 33);
+    }
+
+    /// The iterator bounds the channel unless the destination already has a bound.
+    #[test]
+    fn the_iterator_bounds_the_channel_by_default() {
+        let schema = [DummyTypeSystem::I64(false), DummyTypeSystem::String(true)];
+        let queries = vec![CXQuery::naked("200,2")];
+        let dst = ArrowStreamDestination::new_with_batch_size(1);
+        let mut it = ArrowBatchIter::<_, DummyStreamTransport>::new(
+            DummySource::new(&["id", "name"], &schema),
+            dst,
+            None,
+            &queries,
+        )
+        .unwrap();
+        it.prepare();
+        // Take one batch and stop reading: the single partition can be at most one batch
+        // ahead plus the one it is sending, so it can't have finished all 200 rows.
+        let first = it.next().unwrap().unwrap();
+        assert_eq!(first.num_rows(), 1);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!it.handle.as_ref().unwrap().is_finished());
+        // Reading on drains the rest.
+        let rest: usize = it.by_ref().map(|b| b.unwrap().num_rows()).sum();
+        assert_eq!(rest, 199);
     }
 
     #[test]

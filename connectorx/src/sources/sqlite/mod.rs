@@ -373,7 +373,7 @@ impl_produce!(
 /// A text column's value as text (#439). SQLite types values, not columns, so a column
 /// declared `TEXT` can hold a BLOB, e.g. JSON written as bytes. The column type is fixed before
 /// reading, so such a value is read as text when its bytes are valid UTF-8, and is otherwise an
-/// error that names the column.
+/// error that names the column. INTEGER and REAL values are written out as text.
 #[throws(SQLiteSourceError)]
 fn text_value(row: &Row<'_>, col: usize) -> Option<Box<str>> {
     match row.get_ref(col)? {
@@ -387,6 +387,10 @@ fn text_value(row: &Row<'_>, col: usize) -> Option<Box<str>> {
                 ))
             }
         },
+        // A column read as text can hold numbers too, e.g. a JSON column (NUMERIC
+        // affinity) where `5` or `1.5` is stored as INTEGER or REAL (#488).
+        rusqlite::types::ValueRef::Integer(i) => Some(i.to_string().into()),
+        rusqlite::types::ValueRef::Real(f) => Some(f.to_string().into()),
         _ => row.get(col)?,
     }
 }
