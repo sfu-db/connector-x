@@ -17,4 +17,5 @@ chapters:
     - file: databases/sqlite
     - file: databases/clickhouse
     - file: databases/vertica
+    - file: databases/tdengine
   - file: freq_questions

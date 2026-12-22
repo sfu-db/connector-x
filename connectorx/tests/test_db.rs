@@ -23,6 +23,7 @@ static MSSQL_INIT: Once = Once::new();
 static TRINO_INIT: Once = Once::new();
 static CLICKHOUSE_INIT: Once = Once::new();
 static ORACLE_INIT: Once = Once::new();
+static TDENGINE_INIT: Once = Once::new();
 
 fn scripts_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../scripts")
@@ -418,4 +419,70 @@ EXIT;\n"
     });
 
     env::var("ORACLE_URL").expect("ORACLE_URL must be set")
+}
+
+/// Run the statements of `scripts/tdengine.sql` (one per `;`) against `url`, retrying while a
+/// freshly started server is not ready yet.
+#[cfg(feature = "src_tdengine")]
+fn seed_tdengine(url: &str) {
+    use connectorx::sources::tdengine::TDengineClient;
+
+    let client = TDengineClient::from_url(&url::Url::parse(url).expect("parse TDengine URL"))
+        .expect("build TDengine client");
+    let script = fs::read_to_string(scripts_dir().join("tdengine.sql")).expect("read tdengine.sql");
+    let statements = script
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let deadline = Instant::now() + Duration::from_secs(180);
+    for statement in statements
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        loop {
+            match client.query(statement) {
+                Ok(_) => break,
+                Err(e) if Instant::now() < deadline => {
+                    eprintln!("TDengine not ready ({e}), retrying: {statement}");
+                    thread::sleep(Duration::from_secs(1));
+                }
+                Err(e) => panic!("TDengine seed statement failed: {statement}: {e}"),
+            }
+        }
+    }
+}
+
+/// URL of a TDengine server (taosAdapter) with `scripts/tdengine.sql` loaded: `TDENGINE_URL`
+/// when set, otherwise a `tdengine/tdengine` container started for the test run. The script
+/// drops and recreates the `cx_test` and `cx_test_ns` databases.
+#[cfg(feature = "src_tdengine")]
+pub fn tdengine_url() -> String {
+    TDENGINE_INIT.call_once(|| {
+        if let Ok(url) = env::var("TDENGINE_URL") {
+            seed_tdengine(&url);
+            return;
+        }
+
+        let image = GenericImage::new("tdengine/tdengine", "latest")
+            .with_exposed_port(6041.tcp())
+            .with_startup_timeout(Duration::from_secs(180));
+        let container = image.start().expect("start tdengine testcontainer");
+        let host = container
+            .get_host()
+            .expect("get tdengine container host")
+            .to_string();
+        let port = container
+            .get_host_port_ipv4(6041)
+            .expect("get tdengine exposed port");
+        wait_for_tcp_ready(&host, port, Duration::from_secs(120), "tdengine");
+
+        let url = format!("taos://root:taosdata@{host}:{port}");
+        seed_tdengine(&url);
+        env::set_var("TDENGINE_URL", url);
+        std::mem::forget(container);
+    });
+
+    env::var("TDENGINE_URL").expect("TDENGINE_URL must be set")
 }

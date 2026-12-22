@@ -29,6 +29,8 @@ pub enum SourceType {
     Trino,
     /// `clickhouse://`.
     ClickHouse,
+    /// `taos://`, `taosws://` or `taoswss://` (TDengine through taosAdapter).
+    TDengine,
     /// Any other scheme.
     Unknown,
 }
@@ -91,6 +93,7 @@ impl TryFrom<&str> for SourceConn {
             "duckdb" => Ok(SourceConn::new(SourceType::DuckDB, url, proto)),
             "trino" => Ok(SourceConn::new(SourceType::Trino, url, proto)),
             "clickhouse" => Ok(SourceConn::new(SourceType::ClickHouse, url, proto)),
+            "taos" | "taosws" | "taoswss" => Ok(SourceConn::new(SourceType::TDengine, url, proto)),
             _ => Ok(SourceConn::new(SourceType::Unknown, url, proto)),
         }
     }
@@ -320,6 +323,10 @@ mod tests {
             ("duckdb:///tmp/x.duckdb", DuckDB),
             ("trino://h/catalog", Trino),
             ("clickhouse://h/db", ClickHouse),
+            ("taos://h:6041/db", TDengine),
+            ("taosws://h/db", TDengine),
+            ("taoswss://h/db", TDengine),
+            ("taos+https://h/db", TDengine),
             ("nosuchdb://h/db", Unknown),
         ] {
             let conn = SourceConn::try_from(url).unwrap();

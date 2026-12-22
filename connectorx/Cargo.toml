@@ -94,6 +94,9 @@ datafusion = { version = "56", optional = true }
 trino-rust-client = { version = "0.13", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 clickhouse = { version = "0.15", features = ["lz4"], optional = true }
+# TDengine source: taosAdapter's REST interface, see src/sources/tdengine.
+ureq = { version = "3", optional = true }
+base64 = { version = "0.22", optional = true }
 cidr-02 = { version = "0.2", package = "cidr", optional = true }
 pgvector = { version = "0.4", features = [
   "postgres",
@@ -130,6 +133,7 @@ all = [
   "src_dummy",
   "src_trino",
   "src_clickhouse",
+  "src_tdengine",
   "dst_arrow",
   "dst_polars",
   "federation",
@@ -217,6 +221,14 @@ src_clickhouse = [
   "chrono-tz",
   "regex",
   "rustc-hash",
+]
+src_tdengine = [
+  "ureq",
+  "base64",
+  "hex",
+  "serde",
+  "urlencoding",
+  "rust_decimal",
 ]
 federation = ["j4rs"]
 fed_exec = ["datafusion", "tokio"]

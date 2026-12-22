@@ -616,6 +616,7 @@ _ServerBackendT = TypeVar(
     bound=Literal[
         "redshift",
         "clickhouse",
+        "taos",
         "postgres",
         "postgresql",
         "mysql",

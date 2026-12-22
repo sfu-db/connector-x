@@ -344,6 +344,12 @@ pub fn get_col_range_with_pre_queries(
         SourceType::Trino => trino_get_partition_range(&source_conn.conn, query, col),
         #[cfg(feature = "src_clickhouse")]
         SourceType::ClickHouse => clickhouse_get_partition_range(&source_conn.conn, query, col),
+        #[cfg(feature = "src_tdengine")]
+        SourceType::TDengine => Ok(crate::sources::tdengine::get_partition_range(
+            &source_conn.conn,
+            query,
+            col,
+        )?),
         _ => Err(ConnectorXOutError::SourceNotSupport(format!(
             "{:?}",
             source_conn.ty
@@ -405,6 +411,14 @@ pub fn get_part_query_bounds(
         SourceType::ClickHouse => {
             single_col_partition_query_bounds(query, col, lower, upper, &ClickHouseDialect {})?
         }
+        #[cfg(feature = "src_tdengine")]
+        SourceType::TDengine => single_col_partition_query_bounds(
+            query,
+            col,
+            lower,
+            upper,
+            &sqlparser::dialect::GenericDialect {},
+        )?,
         _ => throw!(ConnectorXOutError::SourceNotSupport(format!(
             "{:?}",
             source_conn.ty
