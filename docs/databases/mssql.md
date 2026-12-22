@@ -57,6 +57,36 @@ its low-level types are not interchangeable with backend-specific types.
     * Example: `mssql://host:port/db?encrypt=true&trust_server_certificate_ca=/path/to/ca-cert.crt`
 * By adding `connect_timeout=<seconds>` to connection uri parameter, connecting gives up after that many seconds instead of waiting up to 30 seconds for the connection pool. See [Connection timeout](../api.md#connection-timeout).
     * Example: `mssql://host:port/db?connect_timeout=5`
+* `encoding_errors=strict|replace` chooses what happens to a `VARCHAR`, `CHAR` or `TEXT` value holding bytes that are not valid in its column's code page. See [Bytes invalid in a column's code page](#bytes-invalid-in-a-columns-code-page).
+    * Example: `mssql://host:port/db?encoding_errors=replace`
+
+### Bytes invalid in a column's code page
+
+SQL Server stores non-Unicode `VARCHAR`, `CHAR` and `TEXT` values as bytes in
+the code page of the column's collation, e.g. code page 950 (Big5) for
+`Chinese_Taiwan_Stroke_CI_AS`, and ConnectorX decodes them with that code page.
+SQL Server doesn't check those bytes, so a column can hold bytes the code page
+can't decode, typically UTF-8 or another encoding written by an application.
+The `encoding_errors` URL parameter says what to do with such a value, using
+the names of Python's `bytes.decode(errors=...)`:
+
+| `encoding_errors` | Effect |
+|:------------------|:-------|
+| `strict` (default) | The read fails with an error naming the column and its code page. No value is changed without notice. |
+| `replace` | Each invalid byte sequence becomes U+FFFD (`�`), like `bytes.decode(..., "replace")`. Valid text is unchanged. `mssql-tds` driver only. |
+
+The Tiberius driver decodes these values itself while parsing a row, so
+ConnectorX never sees the bytes: it supports `strict` only and rejects
+`replace`. It can't tell which column of a row failed either, so its error
+lists the result's non-Unicode columns with their collations and code pages.
+
+Other ways around the error:
+
+* Let SQL Server convert the value: `SELECT CAST(col AS NVARCHAR(100)) AS col ...`.
+  It substitutes `?` for, or drops, bytes it can't convert, so the result can
+  differ from `replace`.
+* Inspect the stored bytes with `CAST(col AS VARBINARY(100))`, and fix the data
+  or store it in `NVARCHAR` columns.
 
 ### `mssql-tds` backend details
 

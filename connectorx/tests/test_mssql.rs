@@ -487,3 +487,118 @@ pub fn verify_arrow_results(result: Vec<RecordBatch>) {
         }
     }
 }
+
+/// Non-Unicode columns holding bytes that are not valid in their code page (#620): Big5
+/// (code page 950) columns of `test_big5`, filled byte for byte by `scripts/mssql.sql`.
+mod invalid_code_page_bytes {
+    use super::*;
+    use url::Url;
+
+    fn conn(encoding_errors: Option<&str>) -> String {
+        let mut url = Url::parse(&test_db::mssql_url()).unwrap();
+        if let Some(value) = encoding_errors {
+            url.query_pairs_mut().append_pair("encoding_errors", value);
+        }
+        url.to_string()
+    }
+
+    /// Reads `test_varchar`, `test_char` and `test_text` of the rows matching `filter`.
+    fn read(conn: &str, filter: &str) -> Result<Vec<Vec<Option<String>>>, String> {
+        let rt = Arc::new(Runtime::new().unwrap());
+        let mut source = MsSQLSource::new(rt, conn, 1).map_err(|e| e.to_string())?;
+        source.set_queries(&[CXQuery::naked(format!(
+            "SELECT test_varchar, test_char, test_text FROM test_big5 \
+             WHERE {filter} ORDER BY test_int"
+        ))]);
+        source.fetch_metadata().map_err(|e| e.to_string())?;
+        let mut partitions = source.partition().map_err(|e| e.to_string())?;
+        let mut parser = partitions[0].parser().map_err(|e| e.to_string())?;
+        let mut rows = Vec::new();
+        loop {
+            let (n, finished) = parser.fetch_next().map_err(|e| e.to_string())?;
+            for _ in 0..n {
+                let mut row = Vec::new();
+                for _ in 0..3 {
+                    let value = parser
+                        .parse::<Option<&str>>()
+                        .map_err(|e| e.to_string())?
+                        .map(str::to_owned);
+                    row.push(value);
+                }
+                rows.push(row);
+            }
+            if finished {
+                return Ok(rows);
+            }
+        }
+    }
+
+    fn strs(row: &[Option<&str>]) -> Vec<Option<String>> {
+        row.iter().map(|v| v.map(str::to_owned)).collect()
+    }
+
+    #[test]
+    fn valid_big5_text_is_unchanged() {
+        for errors in [None, Some("strict"), Some("replace")] {
+            if errors == Some("replace") && cfg!(not(feature = "src_mssql_tds")) {
+                continue;
+            }
+            let rows = read(&conn(errors), "test_int = 1").unwrap();
+            assert_eq!(
+                rows,
+                vec![strs(&[Some("中文"), Some("中文  "), Some("中文")])],
+                "{errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn strict_fails_with_an_explanation() {
+        for errors in [None, Some("strict"), Some("STRICT")] {
+            let err = read(&conn(errors), "test_int = 2").unwrap_err();
+            for part in [
+                "test_varchar",
+                "code page 950",
+                "encoding_errors=replace",
+                "AS NVARCHAR",
+            ] {
+                assert!(
+                    err.contains(part),
+                    "{errors:?}: {part:?} missing from: {err}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "src_mssql_tds")]
+    #[test]
+    fn replace_substitutes_u_fffd() {
+        let rows = read(&conn(Some("replace")), "test_int > 1").unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                strs(&[
+                    Some("\u{FFFD}0"),
+                    Some("蝜\u{FFFD}\u{FFFD}"),
+                    Some("\u{FFFD}0")
+                ]),
+                strs(&[Some("\u{FFFD}"), None, Some("\u{FFFD}")]),
+            ]
+        );
+    }
+
+    #[cfg(not(feature = "src_mssql_tds"))]
+    #[test]
+    fn tiberius_rejects_replace() {
+        let err = read(&conn(Some("replace")), "test_int = 1").unwrap_err();
+        assert!(err.contains("encoding_errors=replace"), "{err}");
+        assert!(err.contains("mssql-tds"), "{err}");
+    }
+
+    #[test]
+    fn unknown_value_is_rejected() {
+        let err = read(&conn(Some("ignore")), "test_int = 1").unwrap_err();
+        assert!(err.contains("encoding_errors"), "{err}");
+        assert!(err.contains("strict") && err.contains("replace"), "{err}");
+    }
+}
