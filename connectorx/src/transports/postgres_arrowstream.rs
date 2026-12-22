@@ -8,7 +8,7 @@ use crate::destinations::arrowstream::{
 };
 use crate::sources::postgres::{
     BinaryProtocol, CSVProtocol, CursorProtocol, PostgresSource, PostgresSourceError,
-    PostgresTypeSystem, SimpleProtocol,
+    PostgresTypeSystem, SimpleProtocol, Wkb,
 };
 use crate::typesystem::TypeConversion;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
@@ -88,6 +88,7 @@ macro_rules! impl_postgres_transport {
                 { HalfVec[HalfVector]                => Float32Array[Vec<Option<f32>>]     | conversion option }
                 { Bit[Bit]                           => LargeBinary[Vec<u8>]               | conversion option }
                 { SparseVec[SparseVector]            => Float32Array[Vec<Option<f32>>]     | conversion option }
+                { Geometry[Wkb]                      => LargeBinary[Vec<u8>]               | conversion option }
             }
         );
     }
@@ -167,5 +168,11 @@ impl<P, C> TypeConversion<NaiveTime, NaiveTimeWrapperMicro> for PostgresArrowTra
 impl<P, C> TypeConversion<DateTime<Utc>, DateTimeWrapperMicro> for PostgresArrowTransport<P, C> {
     fn convert(val: DateTime<Utc>) -> DateTimeWrapperMicro {
         DateTimeWrapperMicro(val)
+    }
+}
+
+impl<P, C> TypeConversion<Wkb, Vec<u8>> for PostgresArrowTransport<P, C> {
+    fn convert(val: Wkb) -> Vec<u8> {
+        val.0
     }
 }

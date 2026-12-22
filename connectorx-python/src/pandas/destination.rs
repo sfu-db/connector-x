@@ -179,6 +179,9 @@ impl<'py> PandasDestination<'py> {
                 PandasBlockType::Int64Array => {
                     self.allocate_array::<super::pandas_columns::PyList>(py, dt, placement)?;
                 }
+                PandasBlockType::StrArray => {
+                    self.allocate_array::<super::pandas_columns::PyList>(py, dt, placement)?;
+                }
                 PandasBlockType::String => {
                     self.allocate_array::<PyString>(py, dt, placement)?;
                 }
@@ -279,6 +282,17 @@ impl<'py> Destination for PandasDestination<'py> {
                     let fcols = fblock.split()?;
                     for (&cid, fcol) in block.cids.iter().zip_eq(fcols) {
                         partitioned_columns[cid] = fcol
+                            .partition(counts)
+                            .into_iter()
+                            .map(|c| Box::new(c) as _)
+                            .collect()
+                    }
+                }
+                PandasBlockType::StrArray => {
+                    let sblock = ArrayBlock::<Option<String>>::extract_block(buf)?;
+                    let scols = sblock.split()?;
+                    for (&cid, scol) in block.cids.iter().zip_eq(scols) {
+                        partitioned_columns[cid] = scol
                             .partition(counts)
                             .into_iter()
                             .map(|c| Box::new(c) as _)

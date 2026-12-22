@@ -277,8 +277,9 @@ fn test_mssql_partition_ranges() {
             let query = format!("SELECT CAST({value} AS {ty}) AS partition_key");
             let err = get_col_range(&conn, &query, "partition_key").unwrap_err();
             assert!(
-                err.to_string()
-                    .contains("Partition can only be done on int or float columns"),
+                err.to_string().contains(
+                    "Partition can only be done on int, float or uniqueidentifier columns"
+                ),
                 "{}",
                 err
             );
@@ -484,6 +485,318 @@ pub fn verify_arrow_results(result: Vec<RecordBatch>) {
                     ])));
             }
             _ => unreachable!(),
+        }
+    }
+}
+
+/// Non-Unicode columns holding bytes that are not valid in their code page (#620): Big5
+/// (code page 950) columns of `test_big5`, filled byte for byte by `scripts/mssql.sql`.
+mod invalid_code_page_bytes {
+    use super::*;
+    use url::Url;
+
+    fn conn(encoding_errors: Option<&str>) -> String {
+        let mut url = Url::parse(&test_db::mssql_url()).unwrap();
+        if let Some(value) = encoding_errors {
+            url.query_pairs_mut().append_pair("encoding_errors", value);
+        }
+        url.to_string()
+    }
+
+    /// Reads `test_varchar`, `test_char` and `test_text` of the rows matching `filter`.
+    fn read(conn: &str, filter: &str) -> Result<Vec<Vec<Option<String>>>, String> {
+        let rt = Arc::new(Runtime::new().unwrap());
+        let mut source = MsSQLSource::new(rt, conn, 1).map_err(|e| e.to_string())?;
+        source.set_queries(&[CXQuery::naked(format!(
+            "SELECT test_varchar, test_char, test_text FROM test_big5 \
+             WHERE {filter} ORDER BY test_int"
+        ))]);
+        source.fetch_metadata().map_err(|e| e.to_string())?;
+        let mut partitions = source.partition().map_err(|e| e.to_string())?;
+        let mut parser = partitions[0].parser().map_err(|e| e.to_string())?;
+        let mut rows = Vec::new();
+        loop {
+            let (n, finished) = parser.fetch_next().map_err(|e| e.to_string())?;
+            for _ in 0..n {
+                let mut row = Vec::new();
+                for _ in 0..3 {
+                    let value = parser
+                        .parse::<Option<&str>>()
+                        .map_err(|e| e.to_string())?
+                        .map(str::to_owned);
+                    row.push(value);
+                }
+                rows.push(row);
+            }
+            if finished {
+                return Ok(rows);
+            }
+        }
+    }
+
+    fn strs(row: &[Option<&str>]) -> Vec<Option<String>> {
+        row.iter().map(|v| v.map(str::to_owned)).collect()
+    }
+
+    #[test]
+    fn valid_big5_text_is_unchanged() {
+        for errors in [None, Some("strict"), Some("replace")] {
+            if errors == Some("replace") && cfg!(not(feature = "src_mssql_tds")) {
+                continue;
+            }
+            let rows = read(&conn(errors), "test_int = 1").unwrap();
+            assert_eq!(
+                rows,
+                vec![strs(&[Some("中文"), Some("中文  "), Some("中文")])],
+                "{errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn strict_fails_with_an_explanation() {
+        for errors in [None, Some("strict"), Some("STRICT")] {
+            let err = read(&conn(errors), "test_int = 2").unwrap_err();
+            for part in [
+                "test_varchar",
+                "code page 950",
+                "encoding_errors=replace",
+                "AS NVARCHAR",
+            ] {
+                assert!(
+                    err.contains(part),
+                    "{errors:?}: {part:?} missing from: {err}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "src_mssql_tds")]
+    #[test]
+    fn replace_substitutes_u_fffd() {
+        let rows = read(&conn(Some("replace")), "test_int > 1").unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                strs(&[
+                    Some("\u{FFFD}0"),
+                    Some("蝜\u{FFFD}\u{FFFD}"),
+                    Some("\u{FFFD}0")
+                ]),
+                strs(&[Some("\u{FFFD}"), None, Some("\u{FFFD}")]),
+            ]
+        );
+    }
+
+    #[cfg(not(feature = "src_mssql_tds"))]
+    #[test]
+    fn tiberius_rejects_replace() {
+        let err = read(&conn(Some("replace")), "test_int = 1").unwrap_err();
+        assert!(err.contains("encoding_errors=replace"), "{err}");
+        assert!(err.contains("mssql-tds"), "{err}");
+    }
+
+    #[test]
+    fn unknown_value_is_rejected() {
+        let err = read(&conn(Some("ignore")), "test_int = 1").unwrap_err();
+        assert!(err.contains("encoding_errors"), "{err}");
+        assert!(err.contains("strict") && err.contains("replace"), "{err}");
+    }
+}
+
+/// The `id`s read by `queries` (each an `INT` first column), sorted.
+fn read_sorted_ids(dburl: &str, queries: &[CXQuery<String>], origin: &str) -> Vec<i64> {
+    let builder =
+        MsSQLSource::new(Arc::new(Runtime::new().unwrap()), dburl, queries.len()).unwrap();
+    let mut destination = ArrowDestination::new();
+    Dispatcher::<_, _, MsSQLArrowTransport>::new(
+        builder,
+        &mut destination,
+        queries,
+        Some(origin.to_string()),
+    )
+    .run()
+    .unwrap();
+    let mut ids: Vec<i64> = destination
+        .arrow()
+        .unwrap()
+        .iter()
+        .flat_map(|batch| {
+            let column = batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap();
+            column.iter().map(|v| v.unwrap()).collect::<Vec<_>>()
+        })
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// The number of rows each of `queries` returns.
+fn partition_sizes(dburl: &str, queries: &[CXQuery<String>]) -> Vec<usize> {
+    let mut source =
+        MsSQLSource::new(Arc::new(Runtime::new().unwrap()), dburl, queries.len()).unwrap();
+    source.set_queries(queries);
+    source.fetch_metadata().unwrap();
+    source
+        .partition()
+        .unwrap()
+        .iter_mut()
+        .map(|p| {
+            p.result_rows().unwrap();
+            p.nrows()
+        })
+        .collect()
+}
+
+/// Column 0 (`INT`) and 1 (string) of `query`, in the order the server returns them.
+fn read_id_strings(dburl: &str, query: &str) -> Vec<(i64, String)> {
+    let queries = [CXQuery::naked(query)];
+    let builder = MsSQLSource::new(Arc::new(Runtime::new().unwrap()), dburl, 1).unwrap();
+    let mut destination = ArrowDestination::new();
+    Dispatcher::<_, _, MsSQLArrowTransport>::new(builder, &mut destination, &queries, None)
+        .run()
+        .unwrap();
+    destination
+        .arrow()
+        .unwrap()
+        .iter()
+        .flat_map(|batch| {
+            let ids = batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap();
+            let strs = batch
+                .column(1)
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap();
+            (0..batch.num_rows())
+                .map(|i| (ids.value(i), strs.value(i).to_string()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[test]
+fn test_mssql_guid_sort_key_matches_server_order() {
+    use connectorx::sources::mssql::parse_guid_key;
+    let dburl = test_db::mssql_url();
+    for table in ["test_guid_random", "test_guid_seq"] {
+        let rows = read_id_strings(
+            &dburl,
+            &format!("SELECT id, CAST(g AS CHAR(36)) FROM {table} WHERE g IS NOT NULL ORDER BY g"),
+        );
+        let server: Vec<i64> = rows.iter().map(|(id, _)| *id).collect();
+        let mut ours = rows.clone();
+        ours.sort_by_key(|(_, g)| parse_guid_key(g).unwrap());
+        let ours: Vec<i64> = ours.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ours, server, "{table}");
+    }
+}
+
+#[test]
+fn test_mssql_guid_partition() {
+    let dburl = test_db::mssql_url();
+    let conn = SourceConn::try_from(dburl.as_str()).unwrap();
+    // id 0 is the row whose GUID is NULL: partitioned reads leave it out, as they do for a NULL
+    // in an integer partition column.
+    for (table, rows) in [("test_guid_random", 1000), ("test_guid_seq", 300)] {
+        let query = format!("SELECT id, g FROM {table}");
+        let all = read_sorted_ids(&dburl, &[CXQuery::naked(query.as_str())], &query);
+        assert_eq!(
+            all,
+            (0..=rows).collect::<Vec<i64>>(),
+            "{table}: unpartitioned"
+        );
+        let expected: Vec<i64> = (1..=rows).collect();
+        for num in [1, 3, 4] {
+            let queries =
+                partition(&PartitionQuery::new(&query, "g", None, None, num), &conn).unwrap();
+            assert_eq!(queries.len(), num);
+            assert_eq!(
+                read_sorted_ids(&dburl, &queries, &query),
+                expected,
+                "{table}/{num}"
+            );
+            let sizes = partition_sizes(&dburl, &queries);
+            assert_eq!(sizes.iter().sum::<usize>(), rows as usize, "{table}/{num}");
+            eprintln!("{table} partition_num={num}: {sizes:?}");
+            // Random GUIDs (NEWID) and sequential ones from one batch (NEWSEQUENTIALID) both
+            // spread evenly over their key range.
+            let even = rows as usize / num;
+            for size in sizes {
+                assert!(
+                    size.abs_diff(even) <= even / 3,
+                    "{table}/{num}: partition of {size} rows, expected about {even}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_mssql_guid_partition_range() {
+    let dburl = test_db::mssql_url();
+    let conn = SourceConn::try_from(dburl.as_str()).unwrap();
+    let query = "SELECT id, g FROM test_guid_random";
+    let sorted = read_id_strings(
+        &dburl,
+        "SELECT id, CAST(g AS CHAR(36)) FROM test_guid_random WHERE g IS NOT NULL ORDER BY g",
+    );
+    // The whole range, and the 100th to the 900th GUID in SQL Server's order (inclusive).
+    for (lo, hi) in [(0, 999), (99, 899)] {
+        let (min, max) = (&sorted[lo].1, &sorted[hi].1);
+        let mut expected: Vec<i64> = sorted[lo..=hi].iter().map(|(id, _)| *id).collect();
+        expected.sort_unstable();
+        for num in [1, 3, 4] {
+            let part = PartitionQuery::new(query, "g", None, None, num).with_guid_range(min, max);
+            let queries = partition(&part, &conn).unwrap();
+            assert_eq!(
+                read_sorted_ids(&dburl, &queries, query),
+                expected,
+                "{lo}..={hi}/{num}"
+            );
+        }
+    }
+
+    let (min, max) = (&sorted[0].1, &sorted[999].1);
+    let inverted = PartitionQuery::new(query, "g", None, None, 2).with_guid_range(max, min);
+    let err = partition(&inverted, &conn).unwrap_err().to_string();
+    assert!(err.contains("sorts before min"), "{err}");
+    let bad = PartitionQuery::new(query, "g", None, None, 2).with_guid_range("nope", max);
+    let err = partition(&bad, &conn).unwrap_err().to_string();
+    assert!(err.contains("invalid GUID"), "{err}");
+    let both = PartitionQuery::new(query, "g", Some(1), Some(2), 2).with_guid_range(min, max);
+    assert!(partition(&both, &conn).is_err());
+}
+
+#[test]
+fn test_mssql_guid_partition_edge_cases() {
+    let dburl = test_db::mssql_url();
+    let conn = SourceConn::try_from(dburl.as_str()).unwrap();
+    // get_col_range returns integers, so it can't give a GUID range.
+    let err = get_col_range(&conn, "SELECT g FROM test_guid_random", "g").unwrap_err();
+    assert!(err.to_string().contains("uniqueidentifier"), "{err}");
+
+    // One distinct value, no rows and only NULLs still give `num` disjoint partitions.
+    for (query, expected) in [
+        ("SELECT id, g FROM test_guid_random WHERE id = 7", vec![7]),
+        ("SELECT id, g FROM test_guid_random WHERE 1 = 0", vec![]),
+        ("SELECT id, g FROM test_guid_random WHERE g IS NULL", vec![]),
+    ] {
+        for num in [1, 3] {
+            let queries =
+                partition(&PartitionQuery::new(query, "g", None, None, num), &conn).unwrap();
+            assert_eq!(queries.len(), num);
+            assert_eq!(
+                read_sorted_ids(&dburl, &queries, query),
+                expected,
+                "{query}/{num}"
+            );
         }
     }
 }

@@ -602,7 +602,9 @@ def test_mssql_options_access_token_is_keyword_only() -> None:
         cx.MsSqlOptions(_random_token())
 
 
-@pytest.mark.parametrize("return_type", ["pandas", "arrow", "arrow_stream", "polars"])
+@pytest.mark.parametrize(
+    "return_type", ["pandas", "arrow", "arrow_stream", "polars", "arrow_c_stream"]
+)
 def test_mssql_access_token_reaches_driver(mssql_driver_selector, return_type: str) -> None:
     mssql_driver_selector.mssql_driver = "mssql-tds"
     with pytest.raises(RuntimeError, match="cannot be combined with a username or password"):
@@ -780,3 +782,156 @@ def test_mssql_partitioned_pre_execution_queries(mssql_url: str, driver: str) ->
         cx.mssql_driver = previous
     assert len(df) > 0
     assert set(df["level"]) == {1}
+
+
+# test_big5's columns use code page 950 (Big5); rows 2 and 3 hold bytes that are not valid
+# Big5 (#620). See scripts/mssql.sql.
+BIG5_QUERY = "SELECT test_int, test_varchar, test_char, test_text FROM test_big5"
+
+
+def _with_encoding_errors(url: str, value: str) -> str:
+    return url + ("&" if "?" in url else "?") + f"encoding_errors={value}"
+
+
+def _read_big5(url: str, driver: str, return_type: str, **kwargs) -> pd.DataFrame:
+    previous = cx.mssql_driver
+    cx.mssql_driver = driver
+    try:
+        result = read_sql(url, BIG5_QUERY, return_type=return_type, **kwargs)
+    finally:
+        cx.mssql_driver = previous
+    if return_type == "arrow":
+        result = result.to_pandas()
+    return result.sort_values("test_int", ignore_index=True)
+
+
+@pytest.mark.parametrize("driver", ["mssql-tds", "tiberius"])
+@pytest.mark.parametrize("encoding_errors", [None, "strict", "replace"])
+def test_mssql_valid_big5_text(mssql_url: str, driver: str, encoding_errors) -> None:
+    if driver == "tiberius" and encoding_errors == "replace":
+        pytest.skip("the Tiberius driver rejects encoding_errors=replace")
+    url = mssql_url
+    if encoding_errors is not None:
+        url = _with_encoding_errors(url, encoding_errors)
+    previous = cx.mssql_driver
+    cx.mssql_driver = driver
+    try:
+        df = read_sql(url, BIG5_QUERY + " WHERE test_int = 1")
+    finally:
+        cx.mssql_driver = previous
+    assert df["test_varchar"].tolist() == ["中文"]
+    assert df["test_char"].tolist() == ["中文  "]
+    assert df["test_text"].tolist() == ["中文"]
+
+
+@pytest.mark.parametrize("driver", ["mssql-tds", "tiberius"])
+@pytest.mark.parametrize("return_type", ["pandas", "arrow"])
+@pytest.mark.parametrize("encoding_errors", [None, "strict"])
+def test_mssql_invalid_code_page_bytes_fail_by_default(
+    mssql_url: str, driver: str, return_type: str, encoding_errors
+) -> None:
+    url = mssql_url
+    if encoding_errors is not None:
+        url = _with_encoding_errors(url, encoding_errors)
+    with pytest.raises(RuntimeError) as excinfo:
+        _read_big5(url, driver, return_type)
+    message = str(excinfo.value)
+    for part in ["test_varchar", "code page 950", "encoding_errors=replace", "AS NVARCHAR"]:
+        assert part in message, message
+
+
+@pytest.mark.parametrize("return_type", ["pandas", "arrow"])
+@pytest.mark.parametrize("partition_num", [None, 2])
+def test_mssql_invalid_code_page_bytes_replace(
+    mssql_url: str, return_type: str, partition_num
+) -> None:
+    kwargs = {}
+    if partition_num is not None:
+        kwargs = {"partition_on": "test_int", "partition_num": partition_num}
+    df = _read_big5(
+        _with_encoding_errors(mssql_url, "replace"), "mssql-tds", return_type, **kwargs
+    )
+    assert df["test_varchar"].tolist() == ["中文", "\ufffd0", "\ufffd"]
+    assert df["test_char"].tolist()[:2] == ["中文  ", "蝜\ufffd\ufffd"]
+    assert pd.isna(df["test_char"][2])
+    assert df["test_text"].tolist() == ["中文", "\ufffd0", "\ufffd"]
+
+
+def test_mssql_tiberius_rejects_encoding_errors_replace(mssql_url: str) -> None:
+    with pytest.raises(RuntimeError, match="not supported by the Tiberius driver"):
+        _read_big5(_with_encoding_errors(mssql_url, "replace"), "tiberius", "pandas")
+
+
+def test_mssql_encoding_errors_rejects_unknown_values(mssql_url: str) -> None:
+    with pytest.raises(RuntimeError, match="invalid encoding_errors value"):
+        read_sql(_with_encoding_errors(mssql_url, "ignore"), "SELECT 1 AS x")
+
+
+# The GUID tables hold 1000 NEWID() and 300 NEWSEQUENTIALID() values, and the row with id 0
+# has a NULL GUID: partitioned reads leave it out, as for NULLs in integer partition columns.
+# pandas with partition_num=1 is left out until #1277 is fixed: it returns a zeroed row for each
+# NULL partition key, for integer columns too.
+@pytest.mark.parametrize("table,rows", [("test_guid_random", 1000), ("test_guid_seq", 300)])
+@pytest.mark.parametrize(
+    "return_type,num",
+    [("arrow", 1), ("arrow", 3), ("arrow", 4), ("pandas", 3), ("pandas", 4)],
+)
+def test_mssql_partition_on_guid(
+    mssql_url: str, table: str, rows: int, return_type: str, num: int
+) -> None:
+    query = f"SELECT id, g FROM {table}"
+    everything = read_sql(mssql_url, query, return_type=return_type)
+    assert len(everything) == rows + 1
+    df = read_sql(
+        mssql_url, query, partition_on="g", partition_num=num, return_type=return_type
+    )
+    if return_type == "arrow":
+        everything, df = everything.to_pandas(), df.to_pandas()
+    expected = everything[everything["g"].notna()].sort_values("id").reset_index(drop=True)
+    df = df.sort_values("id").reset_index(drop=True)
+    assert_frame_equal(df, expected, check_names=True)
+
+
+@pytest.mark.parametrize("table,rows", [("test_guid_random", 1000), ("test_guid_seq", 300)])
+def test_mssql_partition_on_guid_is_balanced(mssql_url: str, table: str, rows: int) -> None:
+    queries = cx.partition_sql(
+        mssql_url, f"SELECT id, g FROM {table}", partition_on="g", partition_num=4
+    )
+    sizes = [len(read_sql(mssql_url, q)) for q in queries]
+    assert sum(sizes) == rows
+    assert all(abs(size - rows / 4) <= rows / 12 for size in sizes), sizes
+
+
+def test_mssql_partition_on_guid_range(mssql_url: str) -> None:
+    ordered = read_sql(
+        mssql_url,
+        "SELECT id, CAST(g AS CHAR(36)) AS gs FROM test_guid_random "
+        "WHERE g IS NOT NULL ORDER BY g",
+    )
+    # The 100th to the 900th GUID in SQL Server's order, both included.
+    lo, hi = ordered["gs"][99], ordered["gs"][899]
+    df = read_sql(
+        mssql_url,
+        "SELECT id, g FROM test_guid_random",
+        partition_on="g",
+        partition_range=(lo, hi),
+        partition_num=3,
+    )
+    assert sorted(df["id"]) == sorted(ordered["id"][99:900])
+
+
+def test_mssql_partition_on_guid_errors(mssql_url: str) -> None:
+    query = "SELECT id, g FROM test_guid_random"
+    guid = "00000000-0000-0000-0000-000000000000"
+    with pytest.raises(ValueError, match="two GUID strings"):
+        read_sql(mssql_url, query, partition_on="g", partition_range=(0, guid), partition_num=2)
+    with pytest.raises(Exception, match="invalid GUID"):
+        read_sql(mssql_url, query, partition_on="g", partition_range=("x", guid), partition_num=2)
+    with pytest.raises(Exception, match="sorts before min"):
+        read_sql(
+            mssql_url,
+            query,
+            partition_on="g",
+            partition_range=("00000000-0000-0000-0000-000000000001", guid),
+            partition_num=2,
+        )

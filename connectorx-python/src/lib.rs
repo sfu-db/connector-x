@@ -10,11 +10,14 @@ pub mod constants;
 pub mod cx_read_sql;
 mod errors;
 pub mod pandas;
+pub mod pycapsule;
 pub mod source_options;
 
 use crate::constants::J4RS_BASE_PATH;
 use ::connectorx::{
-    fed_dispatcher::run, partition::partition_with_options, source_router::parse_source,
+    fed_dispatcher::run,
+    partition::{partition_with_options, PartitionQuery},
+    source_router::parse_source,
 };
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::types::PyDict;
@@ -66,6 +69,7 @@ fn connectorx(_: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<arrow::PyRecordBatch>()?;
     m.add_class::<arrow::PyRecordBatchIterator>()?;
     m.add_class::<source_options::PyMsSqlOptions>()?;
+    m.add_class::<pycapsule::ArrowStream>()?;
     Ok(())
 }
 
@@ -135,7 +139,8 @@ pub fn partition_sql(
     let options = source_options::extract_source_options(source_options)?;
     let source_conn =
         parse_source(conn, None).map_err(crate::errors::ConnectorXPythonError::from)?;
-    let queries = partition_with_options(&partition_query.into(), &source_conn, &options)
+    let partition_query = PartitionQuery::try_from(partition_query)?;
+    let queries = partition_with_options(&partition_query, &source_conn, &options)
         .map_err(crate::errors::ConnectorXPythonError::from)?;
     Ok(queries.into_iter().map(|q| q.to_string()).collect())
 }

@@ -32,8 +32,10 @@
 
 use super::driver;
 use super::errors::MsSQLSourceError;
+use super::guid::{guid_sort_key, MsSQLPartitionRange};
 use super::options::MsSqlOptions;
 use super::typesystem::{FloatN, IntN, MsSQLTypeSystem};
+use super::EncodingErrors;
 use crate::constants::DB_BUFFER_SIZE;
 use crate::{
     data_order::DataOrder,
@@ -54,6 +56,7 @@ use mssql_tds::datatypes::column_values::{
     ColumnValues, SqlDate, SqlDateTime, SqlDateTime2, SqlDateTimeOffset, SqlSmallDateTime, SqlTime,
 };
 use mssql_tds::datatypes::decoder::DecimalParts;
+use mssql_tds::datatypes::sql_string::{EncodingType, SqlString};
 use mssql_tds::datatypes::sqldatatypes::TdsDataType;
 use rust_decimal::Decimal;
 use sqlparser::dialect::MsSqlDialect;
@@ -628,7 +631,7 @@ pub(crate) fn tds_get_partition_range(
     query: &str,
     col: &str,
     pre_execution_queries: Option<&[String]>,
-) -> (i64, i64) {
+) -> MsSQLPartitionRange {
     let range_query = get_partition_range_query(query, col, &MsSqlDialect {})?;
     let rt = Runtime::new().map_err(anyhow::Error::from)?;
     let mut client = open_connection(&rt, url, options)?;
@@ -650,7 +653,19 @@ pub(crate) fn tds_get_partition_range(
             "MsSQL partition range query must return two columns"
         ));
     }
-    (
+    if matches!(types[0], TdsDataType::Guid) {
+        // MIN/MAX over no rows (or only NULLs) is NULL: an empty range at the nil GUID.
+        let key = |value: &ColumnValues| match value {
+            ColumnValues::Null => Ok(0),
+            ColumnValues::Uuid(u) => Ok(guid_sort_key(u.as_bytes())),
+            other => Err(anyhow!(
+                "Unexpected MsSQL partition range value: {:?}",
+                other
+            )),
+        };
+        return MsSQLPartitionRange::Guid(key(&row[0])?, key(&row[1])?);
+    }
+    MsSQLPartitionRange::Int(
         partition_range_value(&row[0], types[0])?,
         partition_range_value(&row[1], types[1])?,
     )
@@ -670,7 +685,7 @@ fn partition_range_value(value: &ColumnValues, ty: TdsDataType) -> i64 {
             | TdsDataType::FltN
     ) {
         throw!(anyhow!(
-            "Partition can only be done on int or float columns"
+            "Partition can only be done on int, float or uniqueidentifier columns"
         ));
     }
     // Match Tiberius: NULL aggregates become zero and floats truncate to i64.
@@ -774,7 +789,7 @@ mod partition_range_tests {
             let err = partition_range_value(&ColumnValues::Null, ty).unwrap_err();
             assert!(err
                 .to_string()
-                .contains("Partition can only be done on int or float columns"));
+                .contains("Partition can only be done on int, float or uniqueidentifier columns"));
         }
         assert!(partition_range_value(&ColumnValues::Bit(true), TdsDataType::IntN).is_err());
     }
@@ -810,6 +825,8 @@ impl MsSQLSource {
     ) -> Self {
         debug!("mssql source using driver: {:?}", driver::active_driver());
         let conn_url = Url::parse(conn)?;
+        // Reject a bad `encoding_errors` before connecting; partitions read it again.
+        EncodingErrors::from_url(&conn_url)?;
         let pool = connection_pool(&rt, &conn_url, options, nconn)?;
 
         Self {
@@ -919,6 +936,7 @@ where
             );
             partition.pool = Some(self.pool.clone());
             partition.pre_execution_queries = self.pre_execution_queries.clone();
+            partition.names = self.names.clone();
             ret.push(partition);
         }
         ret
@@ -950,6 +968,8 @@ pub struct MsSQLSourcePartition {
     nrows: usize,
     ncols: usize,
     pre_execution_queries: Vec<String>,
+    /// Column names, for error messages; empty for a standalone partition.
+    names: Vec<String>,
 }
 
 impl MsSQLSourcePartition {
@@ -969,6 +989,7 @@ impl MsSQLSourcePartition {
             nrows: 0,
             ncols: schema.len(),
             pre_execution_queries: vec![],
+            names: vec![],
         }
     }
 
@@ -1009,10 +1030,14 @@ impl SourcePartition for MsSQLSourcePartition {
 
     #[throws(MsSQLSourceError)]
     fn parser<'a>(&'a mut self) -> Self::Parser<'a> {
+        let encoding_errors = EncodingErrors::from_url(&self.conn_url)?;
         let mut client = self.connection()?;
         self.rt
             .block_on(client.execute(self.query.as_str().to_string(), ()))?;
-        MsSQLSourceParser::new(self.rt.clone(), client, self.schema.len())
+        let mut parser = MsSQLSourceParser::new(self.rt.clone(), client, self.schema.len());
+        parser.encoding_errors = encoding_errors;
+        parser.names = self.names.clone();
+        parser
     }
 
     fn nrows(&self) -> usize {
@@ -1058,6 +1083,8 @@ pub struct MsSQLSourceParser {
     current_col: usize,
     current_row: usize,
     is_finished: bool,
+    encoding_errors: EncodingErrors,
+    names: Vec<String>,
 }
 
 impl MsSQLSourceParser {
@@ -1070,6 +1097,8 @@ impl MsSQLSourceParser {
             current_row: 0,
             current_col: 0,
             is_finished: false,
+            encoding_errors: EncodingErrors::Strict,
+            names: vec![],
         }
     }
 
@@ -1109,8 +1138,16 @@ impl<'a> PartitionParser<'a> for MsSQLSourceParser {
             match self.rt.block_on(self.client.next_row())? {
                 Some(row) => {
                     let mut cells = Vec::with_capacity(row.len());
-                    for value in row {
-                        cells.push(column_value_to_cell(value)?);
+                    for (cidx, value) in row.into_iter().enumerate() {
+                        let cell = match value {
+                            ColumnValues::String(s) => TdsCell::Str(decode_string(
+                                s,
+                                self.encoding_errors,
+                                self.names.get(cidx).map(String::as_str),
+                            )?),
+                            value => column_value_to_cell(value)?,
+                        };
+                        cells.push(cell);
                     }
                     self.rowbuf.push(cells);
                 }
@@ -1125,6 +1162,43 @@ impl<'a> PartitionParser<'a> for MsSQLSourceParser {
         self.current_col = 0;
         (self.rowbuf.len(), self.is_finished)
     }
+}
+
+/// Decodes a character value. A non-Unicode (`VARCHAR`, `CHAR`, `TEXT`) value is decoded
+/// here rather than by `SqlString::to_utf8_string`, which always replaces bytes invalid in
+/// the column's code page with U+FFFD: with `encoding_errors=strict` such a value fails the
+/// read instead (#620). `column` names the column in that error.
+#[throws(MsSQLSourceError)]
+fn decode_string(value: SqlString, errors: EncodingErrors, column: Option<&str>) -> String {
+    let (bytes, encoding_type) = value.into_parts();
+    let encoding = match encoding_type {
+        EncodingType::LcidBased(_) | EncodingType::Utf8 => encoding_type.resolved_encoding(),
+        // UTF-16 (NVARCHAR, NCHAR, NTEXT) has no code page.
+        EncodingType::Utf16 | EncodingType::DelayedSet => None,
+    };
+    let Some(encoding) = encoding else {
+        return Ok(SqlString::decode(&bytes, encoding_type));
+    };
+    let (text, had_errors) = encoding.decode_without_bom_handling(&bytes);
+    if had_errors && errors == EncodingErrors::Strict {
+        let code_page = match encoding_type {
+            EncodingType::LcidBased(collation) => collation.code_page(),
+            _ => Some(65001),
+        };
+        let code_page = code_page.map_or_else(String::new, |cp| format!("code page {cp}, "));
+        let (column, name) = match column {
+            Some(name) => (format!("column `{name}`"), name),
+            None => ("a column".to_string(), "<column>"),
+        };
+        throw!(anyhow!(
+            "MsSQL: {column} holds a value that is not valid in its {code_page}{} encoding. \
+             Such bytes usually come from an application that stored another encoding in a \
+             non-Unicode VARCHAR, CHAR or TEXT column. {}",
+            encoding.name(),
+            super::invalid_code_page_hint(name)
+        ));
+    }
+    text.into_owned()
 }
 
 #[throws(MsSQLSourceError)]
