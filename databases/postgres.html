@@ -432,7 +432,10 @@
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#partitioning">Partitioning</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#postgres-pandas-type-mapping">Postgres-Pandas Type Mapping</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#postgres-pandas-type-mapping">Postgres-Pandas Type Mapping</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#postgis">PostGIS</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#performance-db-m6g-4xlarge-rds">Performance (db.m6g.4xlarge RDS)</a></li>
 </ul>
             </nav>
@@ -638,6 +641,14 @@ directly.</p>
 <td class="text-center"><p>object</p></td>
 <td class="text-center"><p>list of f32</p></td>
 </tr>
+<tr class="row-even"><td class="text-center"><p>geometry (PostGIS)</p></td>
+<td class="text-center"><p>object</p></td>
+<td class="text-center"><p>bytes, EWKB; LargeBinary in Arrow</p></td>
+</tr>
+<tr class="row-odd"><td class="text-center"><p>geography (PostGIS)</p></td>
+<td class="text-center"><p>object</p></td>
+<td class="text-center"><p>bytes, EWKB; LargeBinary in Arrow</p></td>
+</tr>
 <tr class="row-even"><td class="text-center"><p>BOOL[]</p></td>
 <td class="text-center"><p>object</p></td>
 <td class="text-center"><p>list of bool</p></td>
@@ -674,6 +685,23 @@ an explicit cast in the query. Binary, CSV, cursor, and simple protocols are
 supported. As with other string columns, the CSV protocol cannot distinguish an
 empty vector (<code class="docutils literal notranslate"><span class="pre">''::tsvector</span></code>) from <code class="docutils literal notranslate"><span class="pre">NULL</span></code>; use binary, cursor, or simple to preserve
 that distinction. <code class="docutils literal notranslate"><span class="pre">TSQUERY</span></code> and <code class="docutils literal notranslate"><span class="pre">TSVECTOR[]</span></code> are not supported.</p>
+<section id="postgis">
+<h3>PostGIS<a class="headerlink" href="#postgis" title="Link to this heading">#</a></h3>
+<p>PostGIS <code class="docutils literal notranslate"><span class="pre">geometry</span></code> and <code class="docutils literal notranslate"><span class="pre">geography</span></code> columns are read as bytes holding the value as
+<a class="reference external" href="https://postgis.net/docs/using_postgis_dbmanagement.html#EWKB_EWKT">EWKB</a>: WKB that also
+carries the SRID, if the value has one. That is what PostGIS sends, so every protocol returns
+the same bytes, with no cast in the query. Shapely and GeoPandas read them directly:</p>
+<div class="highlight-py notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">geopandas</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">cx</span><span class="o">.</span><span class="n">read_sql</span><span class="p">(</span><span class="n">conn</span><span class="p">,</span> <span class="s2">"SELECT id, geom FROM places"</span><span class="p">)</span>
+<span class="n">gdf</span> <span class="o">=</span> <span class="n">geopandas</span><span class="o">.</span><span class="n">GeoDataFrame</span><span class="p">(</span><span class="n">df</span><span class="p">,</span> <span class="n">geometry</span><span class="o">=</span><span class="n">geopandas</span><span class="o">.</span><span class="n">GeoSeries</span><span class="o">.</span><span class="n">from_wkb</span><span class="p">(</span><span class="n">df</span><span class="p">[</span><span class="s2">"geom"</span><span class="p">]))</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">shapely.from_wkb(df[&quot;geom&quot;])</span></code> does the same without GeoPandas, and keeps the SRID
+(<code class="docutils literal notranslate"><span class="pre">shapely.get_srid</span></code>). To get plain WKB without the SRID, select <code class="docutils literal notranslate"><span class="pre">ST_AsBinary(geom)</span></code> instead,
+which is a <code class="docutils literal notranslate"><span class="pre">bytea</span></code> column. Arrow results are plain <code class="docutils literal notranslate"><span class="pre">LargeBinary</span></code> columns, without GeoArrow
+extension metadata.</p>
+</section>
 </section>
 <section id="performance-db-m6g-4xlarge-rds">
 <h2>Performance (db.m6g.4xlarge RDS)<a class="headerlink" href="#performance-db-m6g-4xlarge-rds" title="Link to this heading">#</a></h2>
@@ -761,7 +789,10 @@ that distinction. <code class="docutils literal notranslate"><span class="pre">T
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#partitioning">Partitioning</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#postgres-pandas-type-mapping">Postgres-Pandas Type Mapping</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#postgres-pandas-type-mapping">Postgres-Pandas Type Mapping</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#postgis">PostGIS</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#performance-db-m6g-4xlarge-rds">Performance (db.m6g.4xlarge RDS)</a></li>
 </ul>
   </nav></div>
