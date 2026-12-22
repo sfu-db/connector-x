@@ -13,6 +13,7 @@ from .connectorx import (
     partition_sql as _partition_sql,
     read_sql2 as _read_sql2,
     get_meta as _get_meta,
+    ArrowStream,
 )
 
 try:
@@ -274,12 +275,28 @@ def read_sql(
 ) -> pl.DataFrame: ...
 
 
+@overload
+def read_sql(
+    conn: str | ConnectionUrl | dict[str, str] | dict[str, ConnectionUrl],
+    query: list[str] | str,
+    *,
+    return_type: Literal["arrow_c_stream"],
+    protocol: Protocol | None = None,
+    partition_on: str | None = None,
+    partition_range: tuple[int, int] | None = None,
+    partition_num: int | None = None,
+    index_col: str | None = None,
+    pre_execution_query: list[str] | str | None = None,
+    **kwargs
+) -> ArrowStream: ...
+
+
 def read_sql(
     conn: str | ConnectionUrl | dict[str, str] | dict[str, ConnectionUrl],
     query: list[str] | str,
     *,
     return_type: Literal[
-        "pandas", "polars", "arrow", "modin", "dask", "arrow_stream"
+        "pandas", "polars", "arrow", "modin", "dask", "arrow_stream", "arrow_c_stream"
     ] = "pandas",
     protocol: Protocol | None = None,
     partition_on: str | None = None,
@@ -290,7 +307,7 @@ def read_sql(
     pre_execution_query: list[str] | str | None = None,
     **kwargs
 
-) -> pd.DataFrame | mpd.DataFrame | dd.DataFrame | pl.DataFrame | pa.Table | pa.RecordBatchReader:
+) -> pd.DataFrame | mpd.DataFrame | dd.DataFrame | pl.DataFrame | pa.Table | pa.RecordBatchReader | ArrowStream:
     """
     Run the SQL query, download the data from database into a dataframe.
 
@@ -301,7 +318,13 @@ def read_sql(
     query
       a SQL query or a list of SQL queries.
     return_type
-      the return type of this function; one of "arrow", "arrow_stream", "pandas", "modin", "dask" or "polars".
+      the return type of this function; one of "arrow", "arrow_stream", "arrow_c_stream", "pandas",
+      "modin", "dask" or "polars". "arrow_c_stream" returns a `connectorx.ArrowStream`, which
+      implements the Arrow PyCapsule Interface (`__arrow_c_stream__`, `__arrow_c_schema__`) and so
+      can be read without pyarrow by any library that accepts it, e.g. `polars.DataFrame(stream)`,
+      `pyarrow.table(stream)` or `duckdb.sql("SELECT * FROM stream")`. Its batches are fetched
+      while the consumer reads them, and it can only be read once. "polars" needs no pyarrow
+      either when polars >= 1.3 is installed.
     protocol
       backend-specific transfer protocol directive; defaults to 'binary' (except for redshift
       connection strings, where 'cursor' will be used instead, and vertica, where 'simple' is
@@ -322,7 +345,7 @@ def read_sql(
       configurations using SET statements (ALTER SESSION or PL/SQL blocks on Oracle); only
       applicable for source "Postgres", "MySQL", "Oracle" and "MsSQL".
     batch_size
-      the maximum size of each batch when return type is `arrow_stream`.
+      the maximum size of each batch when return type is `arrow_stream` or `arrow_c_stream`.
 
     Examples
     ========
@@ -429,6 +452,19 @@ def read_sql(
             dd = try_import_module("dask.dataframe")
             df = dd.from_pandas(df, npartitions=1)
 
+    elif return_type == "polars" and _polars_reads_pycapsule():
+        # polars reads the Arrow C stream itself, so pyarrow isn't needed.
+        import polars as pl
+
+        result = _read_sql(
+            conn,
+            "arrow_c_table",
+            queries=queries,
+            protocol=protocol,
+            partition_query=partition_query,
+            pre_execution_queries=pre_execution_queries,
+        )
+        df = pl.DataFrame(result).rechunk()
     elif return_type in {"arrow", "polars"}:
         try_import_module("pyarrow")
 
@@ -462,10 +498,37 @@ def read_sql(
         )
 
         df = reconstruct_arrow_rb(result)
+    elif return_type == "arrow_c_stream":
+        batch_size = int(kwargs.get("batch_size", 10000))
+        df = _read_sql(
+            conn,
+            "arrow_c_stream",
+            queries=queries,
+            protocol=protocol,
+            partition_query=partition_query,
+            pre_execution_queries=pre_execution_queries,
+            batch_size=batch_size,
+        )
     else:
         raise ValueError(return_type)
 
     return df
+
+
+def _polars_reads_pycapsule() -> bool:
+    """Whether the installed polars builds a DataFrame from an `__arrow_c_stream__` object.
+
+    polars added that in 1.3; older versions go through pyarrow.
+    """
+    try:
+        pl = importlib.import_module("polars")
+    except ModuleNotFoundError:
+        try_import_module("polars")  # raises the usual "install polars" error
+    try:
+        major, minor = (int(p) for p in pl.__version__.split(".")[:2])
+    except ValueError:
+        return False
+    return (major, minor) >= (1, 3)
 
 
 def reconstruct_arrow_rb(results) -> pa.RecordBatchReader:

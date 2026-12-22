@@ -10,14 +10,31 @@ connectorx.read_sql(conn: Union[str, Dict[str, str]], query: Union[List[str], st
 - `conn: Union[str, Dict[str, str]]`: Connection string URI for querying single database or dict of database names (key) and connection string URIs (value) for querying multiple databases.
   - Please check out [here](https://sfu-db.github.io/connector-x/databases.html) for connection string examples of each database
 - `query: Union[str, List[str]]`: SQL query or list of partitioned SQL queries for fetching data.
-- `return_type: str = "pandas"`: The return type of this function. It can be `arrow`, `arrow_stream`, `pandas`, `modin`, `dask` or `polars`.
+- `return_type: str = "pandas"`: The return type of this function. It can be `arrow`, `arrow_stream`, `arrow_c_stream`, `pandas`, `modin`, `dask` or `polars`. See [Arrow without pyarrow](#arrow-without-pyarrow) for `arrow_c_stream`.
 - `protocol: str = "binary"`: The protocol used to fetch data from source, default is `binary`. Check out [here](./databases.md) to see more details.
 - `partition_on: Optional[str]`: The column to partition the result. On PostgreSQL, see [Partitioning](databases/postgres.md#partitioning) for `partition_on="ctid"` and how ranges are chosen.
 - `partition_range: Optional[Tuple[int, int]]`: The value range of the partition column. Rows outside it are not read. When it is not given, ConnectorX looks the range up (on PostgreSQL, often from `pg_stats` at no cost), and the first and last partitions are open-ended.
 - `partition_num: Optional[int]`: The number of partitions to generate.
 - `index_col: Optional[str]`: The index column to set for the result dataframe. Only applicable when `return_type` is `pandas`, `modin` or `dask`. 
 - `pre_execution_query: Optional[Union[str, List[str]]]`: SQL query or list of SQL queries executed before main query. Can be used to set runtime configurations using SET statements (on Oracle: `ALTER SESSION` statements or PL/SQL blocks). Only applicable for source "Postgres", "MySQL", "Oracle" and "MsSQL"
-- `batch_size: Optional[int]`: The maximum number of rows of each batch when `return_type=arrow_stream`.
+- `batch_size: Optional[int]`: The maximum number of rows of each batch when `return_type` is `arrow_stream` or `arrow_c_stream`.
+
+## Arrow without pyarrow
+`return_type="arrow_c_stream"` returns a `connectorx.ArrowStream`. It implements the [Arrow PyCapsule Interface](https://arrow.apache.org/docs/format/CDataInterface/PyCapsuleInterface.html) (`__arrow_c_stream__` and `__arrow_c_schema__`), so any library that accepts such objects can read the result directly, and pyarrow does not need to be installed:
+
+```python
+import connectorx as cx
+import polars as pl
+
+stream = cx.read_sql(postgres_url, "SELECT * FROM lineitem", return_type="arrow_c_stream")
+df = pl.DataFrame(stream)  # or pyarrow.table(stream), duckdb.sql("SELECT * FROM stream"), ...
+```
+
+- The batches (at most `batch_size` rows each, 10000 by default) are fetched while the consumer reads them, as with `arrow_stream`.
+- The stream can be read once. Reading it again raises `ValueError`; run the query again instead. `ArrowStream.consumed` tells whether it has been read. Its schema (`__arrow_c_schema__`, `column_names`) stays available.
+- A `requested_schema` from the consumer is followed when every column can be cast to the requested type; otherwise the result keeps its own schema, as the interface allows.
+- An error after the stream has started is raised by the library reading it, with that library's exception type.
+- `return_type="polars"` goes through the same interface when polars 1.3 or later is installed, so it does not need pyarrow either. `arrow` and `arrow_stream` still return pyarrow objects, and federated queries (a `dict` as `conn`) still need pyarrow.
 
 ## Connection timeout
 Add `connect_timeout=<seconds>` to the connection string to bound how long ConnectorX waits for its database connections, e.g. `postgresql://username:password@server:port/database?connect_timeout=5`. The value is a whole number of seconds; 0 means no limit on the connect itself, as in libpq, so the 30-second default applies. Anything else is an error. Without it, the wait is 30 seconds.
