@@ -78,10 +78,7 @@ pub fn read_sql<'py>(
             pre_execution_queries.as_deref(),
         )?),
         "arrow_stream" => {
-            let batch_size = kwargs
-                .and_then(|dict| dict.get_item("batch_size").ok().flatten())
-                .and_then(|obj| obj.extract::<usize>().ok())
-                .unwrap_or(10000);
+            let batch_size = batch_size(kwargs);
 
             Ok(crate::arrow::get_arrow_rb_iter(
                 py,
@@ -92,10 +89,36 @@ pub fn read_sql<'py>(
                 batch_size,
             )?)
         }
+        "arrow_c_stream" => Ok(crate::pycapsule::get_arrow_stream(
+            py,
+            &source_conn,
+            origin_query,
+            &queries,
+            pre_execution_queries.as_deref(),
+            batch_size(kwargs),
+        )?
+        .into_any()),
+        // The whole result in memory, exposed through the PyCapsule stream interface.
+        "arrow_c_table" => Ok(crate::pycapsule::write_arrow_stream(
+            py,
+            &source_conn,
+            origin_query,
+            &queries,
+            pre_execution_queries.as_deref(),
+        )?
+        .into_any()),
 
         _ => Err(PyValueError::new_err(format!(
-            "return type should be 'pandas' or 'arrow', got '{}'",
+            "return type should be 'pandas', 'arrow', 'arrow_stream', 'arrow_c_stream' or 'arrow_c_table', got '{}'",
             return_type
         ))),
     }
+}
+
+/// The `batch_size` keyword of the streaming return types (default 10000).
+fn batch_size(kwargs: Option<&Bound<PyDict>>) -> usize {
+    kwargs
+        .and_then(|dict| dict.get_item("batch_size").ok().flatten())
+        .and_then(|obj| obj.extract::<usize>().ok())
+        .unwrap_or(10000)
 }
