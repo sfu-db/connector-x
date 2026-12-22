@@ -602,7 +602,7 @@
 <a href=#602 id=602 data-nosnippet>602</a>    <span class="kw">let </span>range_query = get_partition_range_query(query, col, <span class="kw-2">&amp;</span>PostgreSqlDialect {})<span class="question-mark">?</span>;
 <a href=#603 id=603 data-nosnippet>603</a>    <span class="kw">let </span>row = client.query_one(range_query.as_str(), <span class="kw-2">&amp;</span>[])<span class="question-mark">?</span>;
 <a href=#604 id=604 data-nosnippet>604</a>
-<a href=#605 id=605 data-nosnippet>605</a>    <span class="kw">let </span>col_type = PostgresTypeSystem::from(row.columns()[<span class="number">0</span>].type_());
+<a href=#605 id=605 data-nosnippet>605</a>    <span class="kw">let </span>col_type = PostgresTypeSystem::for_column(col, row.columns()[<span class="number">0</span>].type_())<span class="question-mark">?</span>;
 <a href=#606 id=606 data-nosnippet>606</a>    <span class="kw">let </span>(min_v, max_v) = <span class="kw">match </span>col_type {
 <a href=#607 id=607 data-nosnippet>607</a>        PostgresTypeSystem::Int2(<span class="kw">_</span>) =&gt; {
 <a href=#608 id=608 data-nosnippet>608</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;i16&gt; = row.get(<span class="number">0</span>);
