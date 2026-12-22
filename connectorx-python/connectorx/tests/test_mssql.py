@@ -729,3 +729,73 @@ def test_mssql_tiberius_rejects_encoding_errors_replace(mssql_url: str) -> None:
 def test_mssql_encoding_errors_rejects_unknown_values(mssql_url: str) -> None:
     with pytest.raises(RuntimeError, match="invalid encoding_errors value"):
         read_sql(_with_encoding_errors(mssql_url, "ignore"), "SELECT 1 AS x")
+
+
+# The GUID tables hold 1000 NEWID() and 300 NEWSEQUENTIALID() values, and the row with id 0
+# has a NULL GUID: partitioned reads leave it out, as for NULLs in integer partition columns.
+# pandas with partition_num=1 is left out until #1277 is fixed: it returns a zeroed row for each
+# NULL partition key, for integer columns too.
+@pytest.mark.parametrize("table,rows", [("test_guid_random", 1000), ("test_guid_seq", 300)])
+@pytest.mark.parametrize(
+    "return_type,num",
+    [("arrow", 1), ("arrow", 3), ("arrow", 4), ("pandas", 3), ("pandas", 4)],
+)
+def test_mssql_partition_on_guid(
+    mssql_url: str, table: str, rows: int, return_type: str, num: int
+) -> None:
+    query = f"SELECT id, g FROM {table}"
+    everything = read_sql(mssql_url, query, return_type=return_type)
+    assert len(everything) == rows + 1
+    df = read_sql(
+        mssql_url, query, partition_on="g", partition_num=num, return_type=return_type
+    )
+    if return_type == "arrow":
+        everything, df = everything.to_pandas(), df.to_pandas()
+    expected = everything[everything["g"].notna()].sort_values("id").reset_index(drop=True)
+    df = df.sort_values("id").reset_index(drop=True)
+    assert_frame_equal(df, expected, check_names=True)
+
+
+@pytest.mark.parametrize("table,rows", [("test_guid_random", 1000), ("test_guid_seq", 300)])
+def test_mssql_partition_on_guid_is_balanced(mssql_url: str, table: str, rows: int) -> None:
+    queries = cx.partition_sql(
+        mssql_url, f"SELECT id, g FROM {table}", partition_on="g", partition_num=4
+    )
+    sizes = [len(read_sql(mssql_url, q)) for q in queries]
+    assert sum(sizes) == rows
+    assert all(abs(size - rows / 4) <= rows / 12 for size in sizes), sizes
+
+
+def test_mssql_partition_on_guid_range(mssql_url: str) -> None:
+    ordered = read_sql(
+        mssql_url,
+        "SELECT id, CAST(g AS CHAR(36)) AS gs FROM test_guid_random "
+        "WHERE g IS NOT NULL ORDER BY g",
+    )
+    # The 100th to the 900th GUID in SQL Server's order, both included.
+    lo, hi = ordered["gs"][99], ordered["gs"][899]
+    df = read_sql(
+        mssql_url,
+        "SELECT id, g FROM test_guid_random",
+        partition_on="g",
+        partition_range=(lo, hi),
+        partition_num=3,
+    )
+    assert sorted(df["id"]) == sorted(ordered["id"][99:900])
+
+
+def test_mssql_partition_on_guid_errors(mssql_url: str) -> None:
+    query = "SELECT id, g FROM test_guid_random"
+    guid = "00000000-0000-0000-0000-000000000000"
+    with pytest.raises(ValueError, match="two GUID strings"):
+        read_sql(mssql_url, query, partition_on="g", partition_range=(0, guid), partition_num=2)
+    with pytest.raises(Exception, match="invalid GUID"):
+        read_sql(mssql_url, query, partition_on="g", partition_range=("x", guid), partition_num=2)
+    with pytest.raises(Exception, match="sorts before min"):
+        read_sql(
+            mssql_url,
+            query,
+            partition_on="g",
+            partition_range=("00000000-0000-0000-0000-000000000001", guid),
+            partition_num=2,
+        )

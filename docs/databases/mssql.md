@@ -117,6 +117,26 @@ Boolean values for `encrypt` and `trust_server_certificate` are case-insensitive
 `trust_server_certificate_ca` is rejected by the TDS backend: the driver's
 certificate-pinning option is not a substitute for CA validation.
 
+### Partitioning
+
+`partition_on` takes an integer or float column, or a `uniqueidentifier` column:
+
+```py
+cx.read_sql(conn, "SELECT * FROM orders", partition_on="order_guid", partition_num=8)
+```
+
+SQL Server does not sort GUIDs the way they read. For
+`b0b1b2b3-b4b5-b6b7-b8b9-b10b11b12b13b14b15` it compares the last group (`b10` to `b15`)
+first, then `b8 b9`, then `b7 b6`, `b5 b4` and `b3 b2 b1 b0`, bytes compared unsigned.
+ConnectorX reads `MIN` and `MAX` of the column, splits that range into `partition_num` equal
+ranges in this order, and reads each with `'<guid>' <= col AND col < '<guid>'`. Random
+(`NEWID()`) GUIDs spread evenly over the partitions, and so do sequential
+(`NEWSEQUENTIALID()`) ones generated since the server's machine last started. After a
+restart the sequence can start again from a lower value, so sequential GUIDs from several
+runs can leave some partitions larger than others. To skip the `MIN`/`MAX` query, give the range as two GUID strings, both included:
+`partition_range=("<min guid>", "<max guid>")`. As with numeric columns, rows whose partition
+column is NULL are not read.
+
 ### SQLServer-Pandas Type Mapping
 | SQLServer Type  |      Pandas Type            |  Comment                           |
 |:---------------:|:---------------------------:|:----------------------------------:|

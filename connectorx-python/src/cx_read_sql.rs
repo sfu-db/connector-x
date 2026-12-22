@@ -10,25 +10,46 @@ use pyo3::{exceptions::PyValueError, PyResult};
 use crate::errors::ConnectorXPythonError;
 use pyo3::types::PyDict;
 
+/// One end of `partition_range`: an integer, or a GUID string for a SQL Server
+/// `uniqueidentifier` column.
+#[derive(FromPyObject)]
+pub enum PyRangeBound {
+    Int(i64),
+    Guid(String),
+}
+
 #[derive(FromPyObject)]
 #[pyo3(from_item_all)]
 pub struct PyPartitionQuery {
     pub query: String,
     pub column: String,
-    pub min: Option<i64>,
-    pub max: Option<i64>,
+    pub min: Option<PyRangeBound>,
+    pub max: Option<PyRangeBound>,
     pub num: usize,
 }
 
-impl From<PyPartitionQuery> for PartitionQuery {
-    fn from(val: PyPartitionQuery) -> Self {
-        PartitionQuery::new(
-            val.query.as_str(),
-            val.column.as_str(),
-            val.min,
-            val.max,
-            val.num,
-        )
+impl TryFrom<PyPartitionQuery> for PartitionQuery {
+    type Error = PyErr;
+
+    fn try_from(val: PyPartitionQuery) -> PyResult<Self> {
+        use PyRangeBound::{Guid, Int};
+        let part = |min, max| {
+            PartitionQuery::new(val.query.as_str(), val.column.as_str(), min, max, val.num)
+        };
+        Ok(match (val.min, val.max) {
+            (Some(Guid(min)), Some(Guid(max))) => part(None, None).with_guid_range(&min, &max),
+            (Some(Guid(_)), _) | (_, Some(Guid(_))) => throw!(PyValueError::new_err(
+                "partition_range must be two integers, or two GUID strings for a SQL Server \
+                 uniqueidentifier column",
+            )),
+            (min, max) => {
+                let int = |b: Option<PyRangeBound>| match b {
+                    Some(Int(v)) => Some(v),
+                    _ => None,
+                };
+                part(int(min), int(max))
+            }
+        })
     }
 }
 
@@ -48,10 +69,9 @@ pub fn read_sql<'py>(
         (Some(queries), None) => (queries.into_iter().map(CXQuery::Naked).collect(), None),
         (None, Some(part)) => {
             let origin_query = Some(part.query.clone());
-            let part: PartitionQuery = part.into();
+            let part = PartitionQuery::try_from(part)?;
             let part = part.with_pre_execution_queries(pre_execution_queries.as_deref());
-            let queries =
-                partition(&part, &source_conn).map_err(ConnectorXPythonError::from)?;
+            let queries = partition(&part, &source_conn).map_err(ConnectorXPythonError::from)?;
             (queries, origin_query)
         }
         (Some(_), Some(_)) => throw!(PyValueError::new_err(

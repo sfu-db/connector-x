@@ -107,7 +107,7 @@ def partition_sql(
     query: str,
     partition_on: str,
     partition_num: int,
-    partition_range: tuple[int, int] | None = None,
+    partition_range: tuple[int, int] | tuple[str, str] | None = None,
 ) -> list[str]:
     """
     Partition the sql query
@@ -124,7 +124,8 @@ def partition_sql(
     partition_num
       how many partitions to generate.
     partition_range
-      the value range of the partition column.
+      the value range of the partition column. On SQL Server, a uniqueidentifier column
+      takes two GUID strings.
     """
     partition_query = {
         "query": query,
@@ -142,7 +143,7 @@ def read_sql_pandas(
     index_col: str | None = None,
     protocol: Protocol | None = None,
     partition_on: str | None = None,
-    partition_range: tuple[int, int] | None = None,
+    partition_range: tuple[int, int] | tuple[str, str] | None = None,
     partition_num: int | None = None,
     pre_execution_queries: list[str] | str | None = None,
 ) -> pd.DataFrame:
@@ -186,7 +187,7 @@ def read_sql(
     *,
     protocol: Protocol | None = None,
     partition_on: str | None = None,
-    partition_range: tuple[int, int] | None = None,
+    partition_range: tuple[int, int] | tuple[str, str] | None = None,
     partition_num: int | None = None,
     index_col: str | None = None,
     pre_execution_query: list[str] | str | None = None,
@@ -202,7 +203,7 @@ def read_sql(
     return_type: Literal["pandas"],
     protocol: Protocol | None = None,
     partition_on: str | None = None,
-    partition_range: tuple[int, int] | None = None,
+    partition_range: tuple[int, int] | tuple[str, str] | None = None,
     partition_num: int | None = None,
     index_col: str | None = None,
     pre_execution_query: list[str] | str | None = None,
@@ -218,7 +219,7 @@ def read_sql(
     return_type: Literal["arrow"],
     protocol: Protocol | None = None,
     partition_on: str | None = None,
-    partition_range: tuple[int, int] | None = None,
+    partition_range: tuple[int, int] | tuple[str, str] | None = None,
     partition_num: int | None = None,
     index_col: str | None = None,
     pre_execution_query: list[str] | str | None = None,
@@ -234,7 +235,7 @@ def read_sql(
     return_type: Literal["modin"],
     protocol: Protocol | None = None,
     partition_on: str | None = None,
-    partition_range: tuple[int, int] | None = None,
+    partition_range: tuple[int, int] | tuple[str, str] | None = None,
     partition_num: int | None = None,
     index_col: str | None = None,
     pre_execution_query: list[str] | str | None = None,
@@ -250,7 +251,7 @@ def read_sql(
     return_type: Literal["dask"],
     protocol: Protocol | None = None,
     partition_on: str | None = None,
-    partition_range: tuple[int, int] | None = None,
+    partition_range: tuple[int, int] | tuple[str, str] | None = None,
     partition_num: int | None = None,
     index_col: str | None = None,
     pre_execution_query: list[str] | str | None = None,
@@ -266,7 +267,7 @@ def read_sql(
     return_type: Literal["polars"],
     protocol: Protocol | None = None,
     partition_on: str | None = None,
-    partition_range: tuple[int, int] | None = None,
+    partition_range: tuple[int, int] | tuple[str, str] | None = None,
     partition_num: int | None = None,
     index_col: str | None = None,
     pre_execution_query: list[str] | str | None = None,
@@ -283,7 +284,7 @@ def read_sql(
     ] = "pandas",
     protocol: Protocol | None = None,
     partition_on: str | None = None,
-    partition_range: tuple[int, int] | None = None,
+    partition_range: tuple[int, int] | tuple[str, str] | None = None,
     partition_num: int | None = None,
     index_col: str | None = None,
     strategy: str | None = None,
@@ -310,7 +311,8 @@ def read_sql(
       the column on which to partition the result. On PostgreSQL 14+, "ctid" splits a query
       that reads one table by its pages instead, with no partition column needed.
     partition_range
-      the value range of the partition column.
+      the value range of the partition column. On SQL Server, a uniqueidentifier column
+      takes two GUID strings.
     partition_num
       how many partitions to generate.
     index_col

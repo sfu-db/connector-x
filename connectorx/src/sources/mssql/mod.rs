@@ -23,6 +23,7 @@ compile_error!("MSSQL source requires either `src_mssql_tiberius` or `src_mssql_
 
 mod driver;
 mod errors;
+mod guid;
 mod typesystem;
 
 #[cfg(all(feature = "src_mssql_tiberius", feature = "src_mssql_tds"))]
@@ -34,6 +35,10 @@ mod tiberius_impl;
 
 pub use self::driver::MsSQLDriverKind;
 pub use self::errors::MsSQLSourceError;
+pub use self::guid::{
+    format_guid_key, guid_from_sort_key, guid_sort_key, guid_split_bounds, parse_guid_key,
+    MsSQLPartitionRange,
+};
 pub use self::typesystem::{FloatN, IntN, MsSQLTypeSystem};
 
 #[cfg(all(feature = "src_mssql_tiberius", feature = "src_mssql_tds"))]
