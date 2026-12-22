@@ -86,6 +86,21 @@ INSERT INTO test_big5 VALUES (2, 0xA430, 0xE7B981E9AB94, NULL);
 INSERT INTO test_big5 VALUES (3, 0x80, NULL, NULL);
 UPDATE test_big5 SET test_text = test_varchar;
 
+
+DROP TABLE IF EXISTS test_guid_random;
+CREATE TABLE test_guid_random(id INT NOT NULL, g UNIQUEIDENTIFIER NULL);
+INSERT INTO test_guid_random
+SELECT TOP (1000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), NEWID()
+FROM sys.all_objects a CROSS JOIN sys.all_objects b;
+INSERT INTO test_guid_random VALUES (0, NULL);
+
+DROP TABLE IF EXISTS test_guid_seq;
+CREATE TABLE test_guid_seq(id INT NOT NULL, g UNIQUEIDENTIFIER NULL DEFAULT NEWSEQUENTIALID());
+INSERT INTO test_guid_seq(id)
+SELECT TOP (300) ROW_NUMBER() OVER (ORDER BY (SELECT NULL))
+FROM sys.all_objects a CROSS JOIN sys.all_objects b;
+INSERT INTO test_guid_seq(id, g) VALUES (0, NULL);
+
 CREATE FUNCTION increment(@val int)  
 RETURNS int   
 AS   

@@ -32,6 +32,7 @@
 
 use super::driver;
 use super::errors::MsSQLSourceError;
+use super::guid::{guid_sort_key, MsSQLPartitionRange};
 use super::typesystem::{FloatN, IntN, MsSQLTypeSystem};
 use super::EncodingErrors;
 use crate::constants::DB_BUFFER_SIZE;
@@ -503,7 +504,7 @@ pub(crate) fn tds_get_partition_range(
     query: &str,
     col: &str,
     pre_execution_queries: Option<&[String]>,
-) -> (i64, i64) {
+) -> MsSQLPartitionRange {
     let range_query = get_partition_range_query(query, col, &MsSqlDialect {})?;
     let rt = Runtime::new().map_err(anyhow::Error::from)?;
     let mut client = open_connection(&rt, url)?;
@@ -525,7 +526,19 @@ pub(crate) fn tds_get_partition_range(
             "MsSQL partition range query must return two columns"
         ));
     }
-    (
+    if matches!(types[0], TdsDataType::Guid) {
+        // MIN/MAX over no rows (or only NULLs) is NULL: an empty range at the nil GUID.
+        let key = |value: &ColumnValues| match value {
+            ColumnValues::Null => Ok(0),
+            ColumnValues::Uuid(u) => Ok(guid_sort_key(u.as_bytes())),
+            other => Err(anyhow!(
+                "Unexpected MsSQL partition range value: {:?}",
+                other
+            )),
+        };
+        return MsSQLPartitionRange::Guid(key(&row[0])?, key(&row[1])?);
+    }
+    MsSQLPartitionRange::Int(
         partition_range_value(&row[0], types[0])?,
         partition_range_value(&row[1], types[1])?,
     )
@@ -545,7 +558,7 @@ fn partition_range_value(value: &ColumnValues, ty: TdsDataType) -> i64 {
             | TdsDataType::FltN
     ) {
         throw!(anyhow!(
-            "Partition can only be done on int or float columns"
+            "Partition can only be done on int, float or uniqueidentifier columns"
         ));
     }
     // Match Tiberius: NULL aggregates become zero and floats truncate to i64.
@@ -649,7 +662,7 @@ mod partition_range_tests {
             let err = partition_range_value(&ColumnValues::Null, ty).unwrap_err();
             assert!(err
                 .to_string()
-                .contains("Partition can only be done on int or float columns"));
+                .contains("Partition can only be done on int, float or uniqueidentifier columns"));
         }
         assert!(partition_range_value(&ColumnValues::Bit(true), TdsDataType::IntN).is_err());
     }

@@ -13,7 +13,11 @@ pub mod pandas;
 pub mod pycapsule;
 
 use crate::constants::J4RS_BASE_PATH;
-use ::connectorx::{fed_dispatcher::run, partition::partition, source_router::parse_source};
+use ::connectorx::{
+    fed_dispatcher::run,
+    partition::{partition, PartitionQuery},
+    source_router::parse_source,
+};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::types::PyDict;
 use pyo3::{prelude::*, IntoPyObjectExt};
@@ -127,7 +131,8 @@ pub fn partition_sql(
 ) -> PyResult<Vec<String>> {
     let source_conn =
         parse_source(conn, None).map_err(crate::errors::ConnectorXPythonError::from)?;
-    let queries = partition(&partition_query.into(), &source_conn)
+    let partition_query = PartitionQuery::try_from(partition_query)?;
+    let queries = partition(&partition_query, &source_conn)
         .map_err(crate::errors::ConnectorXPythonError::from)?;
     Ok(queries.into_iter().map(|q| q.to_string()).collect())
 }
