@@ -1242,16 +1242,8 @@ pub fn verify_arrow_type_results(result: Vec<RecordBatch>, protocol: &str) {
         Some("!@#$%^&*()_-+=~`:;<>?/"),
     ]
     .into();
-    let b2: StringArray;
-    let b3: StringArray;
-    if protocol == "csv" || protocol == "simple" {
-        // Interpret the '' as \"
-        b2 = vec![Some("\"\""), Some("\"  \"")].into();
-        b3 = vec![Some("👨‍🍳👨‍🍳👨‍🍳👨"), Some("\"\""), None].into();
-    } else {
-        b2 = vec![Some(""), Some("  ")].into();
-        b3 = vec![Some("👨‍🍳👨‍🍳👨‍🍳👨"), Some(""), None].into();
-    }
+    let b2: StringArray = vec![Some(""), Some("  ")].into();
+    let b3: StringArray = vec![Some("👨‍🍳👨‍🍳👨‍🍳👨"), Some(""), None].into();
     let mut builder: LargeListBuilder<StringBuilder> =
         LargeListBuilder::with_capacity(StringBuilder::new(), 5);
     builder.append_value(&b0);

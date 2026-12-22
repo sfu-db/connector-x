@@ -1464,3 +1464,64 @@ def test_postgres_postgis(
     assert point.wkt == "POINT (8.54 47.37)"
     assert shapely.get_srid(point) == 4326
     assert shapely.get_srid(shapely.from_wkb(df["geog"][0])) == 4326
+
+
+# varchar[] / text[] land in pandas as object columns of Python lists (#679).
+TEXT_ARRAY_QUERY = r"""
+SELECT id, v::varchar[] AS test_varchararray, v::text[] AS test_textarray FROM (VALUES
+    (1, ARRAY['a', NULL, 'b,c', 'x"y', 'back\slash', '{br}ace', 'NULL', '', ' sp ']),
+    (2, ARRAY[]::text[]),
+    (3, NULL),
+    (4, ARRAY[NULL]::text[]),
+    (5, ARRAY['ünï', '👨‍🍳'])
+) AS t(id, v) ORDER BY id
+"""
+
+TEXT_ARRAY_VALUES = [
+    ["a", None, "b,c", 'x"y', "back\\slash", "{br}ace", "NULL", "", " sp "],
+    [],
+    None,
+    [None],
+    ["ünï", "👨‍🍳"],
+]
+
+
+@pytest.mark.parametrize("protocol", ["binary", "csv", "cursor", "simple"])
+def test_postgres_text_arrays_pandas(postgres_url: str, protocol: str) -> None:
+    df = read_sql(postgres_url, TEXT_ARRAY_QUERY, protocol=protocol)
+    expected = pd.DataFrame(
+        {
+            "test_varchararray": pd.Series(TEXT_ARRAY_VALUES, dtype="object"),
+            "test_textarray": pd.Series(TEXT_ARRAY_VALUES, dtype="object"),
+        }
+    )
+    assert_frame_equal(df.drop(columns="id"), expected, check_names=True)
+
+
+@pytest.mark.parametrize("protocol", ["binary", "csv", "cursor", "simple"])
+def test_postgres_text_arrays_pandas_partitioned(postgres_url: str, protocol: str) -> None:
+    df = read_sql(
+        postgres_url,
+        TEXT_ARRAY_QUERY,
+        protocol=protocol,
+        partition_on="id",
+        partition_num=2,
+    )
+    df = df.sort_values("id").reset_index(drop=True)
+    assert df["test_varchararray"].tolist() == TEXT_ARRAY_VALUES
+    assert df["test_textarray"].tolist() == TEXT_ARRAY_VALUES
+
+
+@pytest.mark.parametrize("protocol", ["binary", "csv", "cursor", "simple"])
+def test_postgres_text_array_columns_pandas(postgres_url: str, protocol: str) -> None:
+    query = "SELECT test_varchararray, test_textarray FROM test_types ORDER BY ctid"
+    df = read_sql(postgres_url, query, protocol=protocol)
+    values = [
+        ["str1", "str2"],
+        ["0123456789", "abcdefghijklmnopqrstuvwxyz", "!@#$%^&*()_-+=~`:;<>?/"],
+        ["", "  "],
+        ["👨‍🍳👨‍🍳👨‍🍳👨", "", None],
+        None,
+    ]
+    assert df["test_varchararray"].tolist() == values
+    assert df["test_textarray"].tolist() == values
