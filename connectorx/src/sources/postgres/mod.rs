@@ -423,9 +423,14 @@ where
         let manager = PostgresConnectionManager::new(config.clone(), tls);
         // One connection more than the partitions, for the transaction that exports the shared
         // snapshot. It is opened only when there is more than one partition.
-        let pool = crate::sources::pool::builder(nconn + 1)
+        // tokio-postgres reads `connect_timeout` from the URL to bound each connect; the same
+        // timeout bounds the pool's wait for a connection.
+        let last_error = crate::sources::pool::LastError::default();
+        let pool = crate::sources::pool::builder(nconn + 1, config.get_connect_timeout().copied())
             .min_idle(Some(min_idle))
-            .build(manager)?;
+            .error_handler(Box::new(last_error.clone()))
+            .build(manager)
+            .map_err(|e| last_error.explain(e))?;
 
         Self {
             pool,

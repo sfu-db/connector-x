@@ -35,3 +35,6 @@ import connectorx as cx
 table = cx.read_sql(db_uri, query, return_type="arrow")
 df = table.to_pandas(split_blocks=False, date_as_object=False)
 ```
+## What dtype do string columns have in pandas?
+
+With `return_type="pandas"`, columns that hold Python `str` (char, varchar, text, uuid, json and the like, listed as `object` in the type mapping tables) come back with the dtype pandas itself gives Python strings: `object` on pandas 2, and pandas' default `str` dtype (`pd.StringDtype(na_value=np.nan)`, missing values are `NaN`) on pandas 3, the same as `return_type="arrow"` followed by `.to_pandas()`. Binary columns stay `object` holding `bytes`. To get `object` back on pandas 3, convert with `df.astype({"col": object})`.

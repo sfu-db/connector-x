@@ -8,6 +8,7 @@ import numpy as np
 import ast
 
 from .. import read_sql
+from . import STR_DTYPE
 
 # postgres_url fixture is now defined in conftest.py
 # It uses testcontainers if available, otherwise the POSTGRES_URL environment variable
@@ -123,7 +124,7 @@ def test_postgres_manual_partition(postgres_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="Int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -144,7 +145,7 @@ def test_postgres_without_partition(postgres_url: str) -> None:
             "test_int": pd.Series([1, 2, 0, 3, 4, 1314], dtype="Int64"),
             "test_nullint": pd.Series([3, None, 5, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["str1", "str2", "a", "b", "c", None], dtype="object"
+                ["str1", "str2", "a", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([None, 2.2, 3.1, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -166,7 +167,7 @@ def test_postgres_limit(postgres_url: str) -> None:
         data={
             "test_int": pd.Series([0, 1, 2], dtype="Int64"),
             "test_nullint": pd.Series([5, 3, None], dtype="Int64"),
-            "test_str": pd.Series(["a", "str1", "str2"], dtype="object"),
+            "test_str": pd.Series(["a", "str1", "str2"], dtype=STR_DTYPE),
             "test_float": pd.Series([3.1, None, 2.2], dtype="float64"),
             "test_bool": pd.Series([None, True, False], dtype="boolean"),
         },
@@ -187,7 +188,7 @@ def test_postgres_limit_large(postgres_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="Int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -213,7 +214,7 @@ def test_postgres_limit_with_partition(postgres_url: str) -> None:
         data={
             "test_int": pd.Series([0, 1, 2], dtype="Int64"),
             "test_nullint": pd.Series([5, 3, None], dtype="Int64"),
-            "test_str": pd.Series(["a", "str1", "str2"], dtype="object"),
+            "test_str": pd.Series(["a", "str1", "str2"], dtype=STR_DTYPE),
             "test_float": pd.Series([3.1, None, 2.2], dtype="float64"),
             "test_bool": pd.Series([None, True, False], dtype="boolean"),
         },
@@ -237,7 +238,7 @@ def test_postgres_limit_large_with_partition(postgres_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="Int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -264,7 +265,7 @@ def test_postgres_with_partition(postgres_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="Int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -290,7 +291,7 @@ def test_postgres_with_partition_without_partition_range(postgres_url: str) -> N
         data={
             "test_int": pd.Series([0, 4], dtype="Int64"),
             "test_nullint": pd.Series([5, 9], dtype="Int64"),
-            "test_str": pd.Series(["a", "c"], dtype="object"),
+            "test_str": pd.Series(["a", "c"], dtype=STR_DTYPE),
             "test_float": pd.Series([3.1, 7.8], dtype="float64"),
             "test_bool": pd.Series([None, None], dtype="boolean"),
         },
@@ -314,7 +315,7 @@ def test_postgres_with_partition_and_selection(postgres_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="Int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -341,7 +342,7 @@ def test_postgres_with_partition_and_projection(postgres_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="Int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
         },
     )
@@ -364,7 +365,7 @@ def test_postgres_with_partition_and_join(postgres_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4], dtype="Int64"),
             "test_bool": pd.Series([None, True, False, False, None], dtype="boolean"),
             "test_language": pd.Series(
-                ["English", "中文", "日本語", "русский", "Emoji"], dtype="object"
+                ["English", "中文", "日本語", "русский", "Emoji"], dtype=STR_DTYPE
             ),
         },
     )
@@ -406,7 +407,7 @@ def test_postgres_on_utf8(postgres_url: str) -> None:
                     "Mixed",
                     "",
                 ],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
             "test_hello": pd.Series(
                 [
@@ -420,7 +421,7 @@ def test_postgres_on_utf8(postgres_url: str) -> None:
                     "Ha好ち😁ðy̆",
                     None,
                 ],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
         },
     )
@@ -435,7 +436,7 @@ def test_postgres_with_index_col(postgres_url: str) -> None:
             "test_int": pd.Series([1, 2, 0, 3, 4, 1314], dtype="Int64"),
             "test_nullint": pd.Series([3, None, 5, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["str1", "str2", "a", "b", "c", None], dtype="object"
+                ["str1", "str2", "a", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([None, 2.2, 3.1, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -475,7 +476,7 @@ def test_postgres_tsvector(
         ) AS documents(id, "search""vector")
     """
     id_dtype = {"pandas": "Int64", "arrow_stream": "int64"}.get(return_type, "int32")
-    string_dtype = "object" if return_type == "pandas" else None
+    string_dtype = STR_DTYPE if return_type == "pandas" else None
     expected = pd.DataFrame(
         {
             "id": pd.Series([1, 2, 3, 4, 5], dtype=id_dtype),
@@ -600,9 +601,9 @@ def verify_data_types(df, protocol) -> None:
                 [-1.1, 0.00, 2.12345678901, -12345678901.1, None], dtype="float64"
             ),
             "test_numeric": pd.Series([0.01, 521.34, 0, -1.123e2, None], dtype="float64"),
-            "test_bpchar": pd.Series(["👨‍🍳  ", "bb   ", "     ", "ddddd", None], dtype="object"),
-            "test_char": pd.Series(["a", "ಠ", "😃", "@", None], dtype="object"),
-            "test_varchar": pd.Series(["abcdefghij", "", "👨‍🍳👨‍🍳👨‍🍳👨", "@", None], dtype="object"),
+            "test_bpchar": pd.Series(["👨‍🍳  ", "bb   ", "     ", "ddddd", None], dtype=STR_DTYPE),
+            "test_char": pd.Series(["a", "ಠ", "😃", "@", None], dtype=STR_DTYPE),
+            "test_varchar": pd.Series(["abcdefghij", "", "👨‍🍳👨‍🍳👨‍🍳👨", "@", None], dtype=STR_DTYPE),
             "test_uuid": pd.Series(
                 [
                     "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
@@ -611,10 +612,10 @@ def verify_data_types(df, protocol) -> None:
                     "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
                     None,
                 ],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
             "test_time": pd.Series(
-                ["08:12:40", "18:30:00", "23:00:10", "00:00:59.062547", None], dtype="object"
+                ["08:12:40", "18:30:00", "23:00:10", "00:00:59.062547", None], dtype=STR_DTYPE
             ),
             "test_json": pd.Series(
                 [
@@ -624,7 +625,7 @@ def verify_data_types(df, protocol) -> None:
                     '{}',
                     None,
                 ],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
             "test_jsonb": pd.Series(
                 [
@@ -634,7 +635,7 @@ def verify_data_types(df, protocol) -> None:
                     '{}',
                     None,
                 ],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
             "test_bytea": pd.Series(
                 [
@@ -647,22 +648,22 @@ def verify_data_types(df, protocol) -> None:
                 dtype="object",
             ),
             "test_enum": pd.Series(
-                ["happy", "very happy", "ecstatic", "ecstatic", None], dtype="object"
+                ["happy", "very happy", "ecstatic", "ecstatic", None], dtype=STR_DTYPE
             ),
             "test_citext": pd.Series(
-                ["str_citext", "", "abcdef", "1234", None], dtype="object"
+                ["str_citext", "", "abcdef", "1234", None], dtype=STR_DTYPE
             ),
             "test_ltree": pd.Series(
-                ["A.B.C.D", "A.B.E", "A", "", None], dtype="object"
+                ["A.B.C.D", "A.B.E", "A", "", None], dtype=STR_DTYPE
             ),
             "test_lquery": pd.Series(
-                ["*.B.*", "A.*", "*", "*.A", None], dtype="object"
+                ["*.B.*", "A.*", "*", "*.A", None], dtype=STR_DTYPE
             ),
             "test_ltxtquery": pd.Series(
-                ["A & B*", "A | B", "A@", "A & B*", None], dtype="object"
+                ["A & B*", "A | B", "A@", "A & B*", None], dtype=STR_DTYPE
             ),
             "test_name": pd.Series(
-                ["0", "21", "someName", "101203203-1212323-22131235", None], dtype="object"
+                ["0", "21", "someName", "101203203-1212323-22131235", None], dtype=STR_DTYPE
             ),
         },
     )
@@ -718,15 +719,15 @@ def verify_range_types(df) -> None:
         index=range(5),
         data={
             "test_int4range": pd.Series(
-                ["[1,11)", "[-5,5)", None, "empty", "(,)"], dtype="object"
+                ["[1,11)", "[-5,5)", None, "empty", "(,)"], dtype=STR_DTYPE
             ),
             "test_int8range": pd.Series(
                 ["[100,1001)", "[-9223372036854775808,0)", None, "empty", "(,)"],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
             "test_numrange": pd.Series(
                 ["[1.5,10.0)", "(-Infinity,100]", None, "empty", "(,)"],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
             "test_tsrange": pd.Series(
                 [
@@ -736,11 +737,11 @@ def verify_range_types(df) -> None:
                     "empty",
                     "(,)",
                 ],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
             "test_daterange": pd.Series(
                 ["[2020-01-01,2021-01-01)", "[2010-01-01,2015-07-01)", None, "empty", "(,)"],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
         },
     )
@@ -751,7 +752,7 @@ def verify_range_types(df) -> None:
     )
 
     tstz = df["test_tstzrange"]
-    assert tstz.iloc[2] is None
+    assert tstz.isna().tolist() == [False, False, True, False, False]
     assert tstz.iloc[3] == "empty"
     assert tstz.iloc[4] == "(,)"
     assert tstz.iloc[0] is not None
@@ -764,7 +765,7 @@ def test_postgres_empty_result(postgres_url: str) -> None:
         data={
             "test_int": pd.Series([], dtype="Int64"),
             "test_nullint": pd.Series([], dtype="Int64"),
-            "test_str": pd.Series([], dtype="object"),
+            "test_str": pd.Series([], dtype=STR_DTYPE),
             "test_float": pd.Series([], dtype="float64"),
             "test_bool": pd.Series([], dtype="boolean"),
         }
@@ -779,7 +780,7 @@ def test_postgres_empty_result_on_partition(postgres_url: str) -> None:
         data={
             "test_int": pd.Series([], dtype="Int64"),
             "test_nullint": pd.Series([], dtype="Int64"),
-            "test_str": pd.Series([], dtype="object"),
+            "test_str": pd.Series([], dtype=STR_DTYPE),
             "test_float": pd.Series([], dtype="float64"),
             "test_bool": pd.Series([], dtype="boolean"),
         }
@@ -794,7 +795,7 @@ def test_postgres_empty_result_on_some_partition(postgres_url: str) -> None:
         data={
             "test_int": pd.Series([0], dtype="Int64"),
             "test_nullint": pd.Series([5], dtype="Int64"),
-            "test_str": pd.Series(["a"], dtype="object"),
+            "test_str": pd.Series(["a"], dtype=STR_DTYPE),
             "test_float": pd.Series([3.1], dtype="float64"),
             "test_bool": pd.Series([None], dtype="boolean"),
         }
@@ -809,7 +810,7 @@ def test_postgres_posix_regex(postgres_url: str) -> None:
         data={
             "test_int": pd.Series([1, 2, 0, 3, 4, 1314], dtype="Int64"),
             "converted_str": pd.Series(
-                ["convert_str", "convert_str", None, None, None, None], dtype="object"
+                ["convert_str", "convert_str", None, None, None, None], dtype=STR_DTYPE
             ),
         }
     )
@@ -822,7 +823,7 @@ def test_postgres_json(postgres_url: str) -> None:
     expected = pd.DataFrame(
         data={
             "customer": pd.Series(
-                ["John Doe", "Lily Bush", "Josh William", None, None], dtype="object"
+                ["John Doe", "Lily Bush", "Josh William", None, None], dtype=STR_DTYPE
             ),
         }
     )
@@ -835,7 +836,7 @@ def test_postgres_partition_on_json(postgres_url: str) -> None:
     expected = pd.DataFrame(
         data={
             "test_int2": pd.Series([-32768, 0, 1, 32767], dtype="Int64"),
-            "qty": pd.Series(["6", "24", "1", None], dtype="object"),
+            "qty": pd.Series(["6", "24", "1", None], dtype=STR_DTYPE),
         }
     )
     df.sort_values(by="test_int2", inplace=True, ignore_index=True)
@@ -850,7 +851,7 @@ def test_postgres_cte(postgres_url: str) -> None:
         index=range(4),
         data={
             "test_int": pd.Series([0, 2, 3, 4], dtype="Int64"),
-            "test_str": pd.Series(["a", "str2", "b", "c"], dtype="object"),
+            "test_str": pd.Series(["a", "str2", "b", "c"], dtype=STR_DTYPE),
         },
     )
     assert_frame_equal(df, expected, check_names=True)
@@ -875,7 +876,7 @@ def test_postgres_tls(postgres_url_tls: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="Int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -895,7 +896,7 @@ def test_postgres_partition_on_decimal(postgres_url: str) -> None:
         data={
             "test_int": pd.Series([0, 2, 3, 4, 1314], dtype="Int64"),
             "test_nullint": pd.Series([5, None, 7, 9, 2], dtype="Int64"),
-            "test_str": pd.Series(["a", "str2", "b", "c", None], dtype="object"),
+            "test_str": pd.Series(["a", "str2", "b", "c", None], dtype=STR_DTYPE),
             "test_float": pd.Series([3.1, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series([None, False, False, None, True], dtype="boolean"),
         },
@@ -923,7 +924,7 @@ def test_postgres_tls_with_cert(postgres_url_tls: str, postgres_rootcert: str) -
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="Int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -959,7 +960,7 @@ def test_postgres_tls_client_auth(
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="Int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -990,7 +991,7 @@ def test_postgres_tls_disable(postgres_url_tls: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="Int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -1049,7 +1050,7 @@ def test_postgres_name_type(postgres_url: str) -> None:
     df = read_sql(postgres_url, query)
     expected = pd.DataFrame(
         data={
-            "test_name": pd.Series(["0", "21", "someName", "101203203-1212323-22131235", None], dtype="object"),
+            "test_name": pd.Series(["0", "21", "someName", "101203203-1212323-22131235", None], dtype=STR_DTYPE),
         },
     )
     assert_frame_equal(df, expected, check_names=True)
@@ -1059,7 +1060,7 @@ def test_postgres_semicolon_support_str_query(postgres_url: str) -> None:
     df = read_sql(postgres_url, query)
     expected = pd.DataFrame(
         data={
-            "test_name": pd.Series(["0", "21", "someName", "101203203-1212323-22131235", None], dtype="object"),
+            "test_name": pd.Series(["0", "21", "someName", "101203203-1212323-22131235", None], dtype=STR_DTYPE),
         },
     )
     assert_frame_equal(df, expected, check_names=True)
@@ -1079,7 +1080,7 @@ def test_postgres_semicolon_list_queries(postgres_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="Int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -1100,7 +1101,7 @@ def test_postgres_partition_with_orderby(postgres_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="Int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -1121,7 +1122,7 @@ def test_postgres_partition_with_orderby_limit_asc(postgres_url: str) -> None:
             "test_int": pd.Series([0, 1], dtype="Int64"),
             "test_nullint": pd.Series([5, 3], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1"], dtype="object"
+                ["a", "str1"], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None], dtype="float64"),
             "test_bool": pd.Series(
@@ -1142,7 +1143,7 @@ def test_postgres_partition_with_orderby_limit_desc(postgres_url: str) -> None:
             "test_int": pd.Series([4, 1314], dtype="Int64"),
             "test_nullint": pd.Series([9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["c", None], dtype="object"
+                ["c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -1160,7 +1161,7 @@ def test_postgres_single_pre_execution_queries(postgres_url: str) -> None:
     expected = pd.DataFrame(
         index=range(1),
         data={
-            "name": pd.Series(["statement_timeout"], dtype="object"),
+            "name": pd.Series(["statement_timeout"], dtype=STR_DTYPE),
             "setting": pd.Series([2151], dtype="Int64"),
         },
     )
@@ -1176,7 +1177,7 @@ def test_postgres_multiple_pre_execution_queries(postgres_url: str) -> None:
     expected = pd.DataFrame(
         index=range(2),
         data={
-            "name": pd.Series(["idle_in_transaction_session_timeout", "statement_timeout"], dtype="object"),
+            "name": pd.Series(["idle_in_transaction_session_timeout", "statement_timeout"], dtype=STR_DTYPE),
             "setting": pd.Series([2252, 2151], dtype="Int64"),
         },
     )
@@ -1214,7 +1215,7 @@ def test_postgres_partitioned_pre_execution_queries(postgres_url: str) -> None:
     expected = pd.DataFrame(
         index=range(2),
         data={
-            "name": pd.Series(["statement_timeout", "idle_in_transaction_session_timeout"], dtype="object"),
+            "name": pd.Series(["statement_timeout", "idle_in_transaction_session_timeout"], dtype=STR_DTYPE),
             "setting": pd.Series([2151, 2252], dtype="Int64"),
         },
     ).sort_values(by=['name']).reset_index(drop=True)
@@ -1227,7 +1228,7 @@ def test_postgres_inet_type(postgres_url: str) -> None:
         data={
             "test_inet": pd.Series(
                 ["192.168.1.1", "10.0.0.0/24", "2001:db8::1", "2001:db8::/32", None],
-                dtype="object"
+                dtype=STR_DTYPE
             ),
         },
     )

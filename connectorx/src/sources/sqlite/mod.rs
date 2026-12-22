@@ -4,6 +4,8 @@ mod errors;
 mod typesystem;
 
 pub use self::errors::SQLiteSourceError;
+use crate::constants::CONNECT_TIMEOUT;
+use crate::utils::parse_connect_timeout;
 use crate::utils::OwningHandle;
 use crate::{
     data_order::DataOrder,
@@ -21,7 +23,9 @@ use r2d2::{Pool, PooledConnection};
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{Row, Rows, Statement};
 use sqlparser::dialect::SQLiteDialect;
+use std::borrow::Cow;
 use std::convert::TryFrom;
+use std::time::Duration;
 pub use typesystem::SQLiteTypeSystem;
 use urlencoding::decode;
 
@@ -38,10 +42,11 @@ impl SQLiteSource {
     /// Create a source with a pool of up to `nconn` connections.
     #[throws(SQLiteSourceError)]
     pub fn new(conn: &str, nconn: usize) -> Self {
-        let decoded_conn = decode(conn)?.into_owned();
+        let (conn, connect_timeout) = split_connect_timeout(conn)?;
+        let decoded_conn = decode(&conn)?.into_owned();
         debug!("decoded conn: {}", decoded_conn);
         let manager = SqliteConnectionManager::file(decoded_conn);
-        let pool = crate::sources::pool::builder(nconn).build(manager)?;
+        let pool = crate::sources::pool::builder(nconn, connect_timeout).build(manager)?;
 
         Self {
             pool,
@@ -51,6 +56,39 @@ impl SQLiteSource {
             schema: vec![],
         }
     }
+}
+
+/// Split ConnectorX's `connect_timeout` parameter off a SQLite connection string (the part after
+/// `sqlite://`) and parse it.
+///
+/// The string is a file path, not a URL, so only this one parameter is taken out of the text
+/// after the first `?`; everything else stays as it was and is still part of the path.
+pub(crate) fn split_connect_timeout(
+    conn: &str,
+) -> anyhow::Result<(Cow<'_, str>, Option<Duration>)> {
+    let Some((path, query)) = conn.split_once('?') else {
+        return Ok((conn.into(), None));
+    };
+    let mut timeout = None;
+    let mut found = false;
+    let mut kept = Vec::new();
+    for segment in query.split('&') {
+        match url::form_urlencoded::parse(segment.as_bytes()).next() {
+            Some((key, value)) if key == CONNECT_TIMEOUT => {
+                timeout = parse_connect_timeout(&value)?;
+                found = true;
+            }
+            _ => kept.push(segment),
+        }
+    }
+    if !found {
+        return Ok((conn.into(), None));
+    }
+    let conn = match kept.is_empty() {
+        true => path.to_string(),
+        false => format!("{path}?{}", kept.join("&")),
+    };
+    Ok((conn.into(), timeout))
 }
 
 impl Source for SQLiteSource
