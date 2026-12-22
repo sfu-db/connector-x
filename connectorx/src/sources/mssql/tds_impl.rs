@@ -134,6 +134,8 @@ fn build_client_context(url: &Url) -> (String, ClientContext) {
             debug!("mssql-tds auth through sqlserver authentication");
             context.tds_authentication_method = TdsAuthenticationMethod::Password;
             context.user_name = decode(url.username())?.into_owned();
+            // mssql-tds has no NTLM with explicit credentials (#627).
+            super::reject_domain_login(&context.user_name)?;
             context.password = decode(url.password().unwrap_or(""))?.into_owned();
         }
     }
@@ -236,6 +238,49 @@ mod configuration_tests {
                 assert_eq!(context.user_name, "test_user");
                 assert_eq!(context.password, "test_password");
             }
+        }
+    }
+
+    #[test]
+    fn domain_login_is_rejected_with_an_explanation() {
+        for query in ["", "?trusted_connection=false"] {
+            let url = Url::parse(&format!("mssql://DOMAIN%5Cuser:pw@localhost/db{query}")).unwrap();
+            let err = build_client_context(&url)
+                .err()
+                .expect("DOMAIN\\user must be rejected");
+            let msg = err.to_string();
+            assert!(msg.contains("`DOMAIN\\user`"), "{msg}");
+            assert!(msg.contains("Windows domain (NTLM) login"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn sql_server_login_is_unchanged() {
+        let url = Url::parse("mssql://user:p%40ss@localhost/db").unwrap();
+        let (_, context) = build_client_context(&url).unwrap();
+        assert!(matches!(
+            context.tds_authentication_method,
+            TdsAuthenticationMethod::Password
+        ));
+        assert_eq!(context.user_name, "user");
+        assert_eq!(context.password, "p@ss");
+    }
+
+    #[test]
+    fn trusted_connection_without_credentials_is_unchanged() {
+        let url = Url::parse("mssql://localhost/db?trusted_connection=true").unwrap();
+        let (_, context) = build_client_context(&url).unwrap();
+        if cfg!(any(windows, feature = "integrated-auth-gssapi")) {
+            assert!(matches!(
+                context.tds_authentication_method,
+                TdsAuthenticationMethod::SSPI
+            ));
+        } else {
+            assert!(matches!(
+                context.tds_authentication_method,
+                TdsAuthenticationMethod::Password
+            ));
+            assert_eq!(context.user_name, "");
         }
     }
 
