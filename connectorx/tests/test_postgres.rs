@@ -1691,3 +1691,24 @@ fn test_postgres_pre_execution_queries_result_rows() {
     source.set_pre_execution_queries(Some(&pre_execution_queries));
     assert_eq!(source.result_rows().unwrap(), Some(3));
 }
+
+/// A wrong password fails after `connect_timeout` instead of r2d2's default 30 s of retries, and
+/// the error says why the connections failed (#710).
+#[test]
+fn test_postgres_connect_timeout_reports_the_login_error() {
+    let Some(dburl) = postgres_url_or_skip() else {
+        return;
+    };
+    let mut url = Url::parse(&dburl).unwrap();
+    url.set_password(Some("not-the-password")).unwrap();
+    url.query_pairs_mut().append_pair("connect_timeout", "2");
+    let conn = parse_source(url.as_str(), None).unwrap();
+    let start = std::time::Instant::now();
+    let Err(err) = get_arrow(&conn, None, &[CXQuery::naked("SELECT 1")], None) else {
+        panic!("a wrong password should fail");
+    };
+    let elapsed = start.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
+    let err = err.to_string();
+    assert!(err.contains("password authentication failed"), "{err}");
+}

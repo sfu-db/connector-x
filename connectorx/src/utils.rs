@@ -1,5 +1,51 @@
+use crate::constants::CONNECT_TIMEOUT;
+use anyhow::anyhow;
 use std::ops::{Deref, DerefMut};
+use std::time::Duration;
 use url::{form_urlencoded, Url};
+
+/// Parse a `connect_timeout` value: a whole number of seconds; 0 means not set, as in libpq.
+#[cfg_attr(
+    not(any(
+        feature = "src_postgres",
+        feature = "src_mysql",
+        feature = "src_sqlite",
+        feature = "src_oracle",
+        feature = "src_mssql_tiberius",
+        feature = "src_mssql_tds"
+    )),
+    allow(dead_code)
+)]
+pub(crate) fn parse_connect_timeout(value: &str) -> anyhow::Result<Option<Duration>> {
+    match value.trim().parse::<u64>() {
+        // As in libpq, 0 means no limit on the connect itself; the pool keeps its default wait.
+        Ok(0) => Ok(None),
+        Ok(secs) => Ok(Some(Duration::from_secs(secs))),
+        _ => Err(anyhow!(
+            "invalid {CONNECT_TIMEOUT} value {value:?}: expected a whole number of seconds"
+        )),
+    }
+}
+
+/// The `connect_timeout` given in a URL query, if any. The last one wins, as in libpq.
+#[cfg_attr(
+    not(any(
+        feature = "src_postgres",
+        feature = "src_mysql",
+        feature = "src_oracle",
+        feature = "src_mssql_tiberius",
+        feature = "src_mssql_tds"
+    )),
+    allow(dead_code)
+)]
+pub(crate) fn connect_timeout(url: &Url) -> anyhow::Result<Option<Duration>> {
+    url.query_pairs()
+        .filter(|(key, _)| key == CONNECT_TIMEOUT)
+        .last()
+        .map(|(_, value)| parse_connect_timeout(&value))
+        .transpose()
+        .map(Option::flatten)
+}
 
 /// Remove the given parameters from a URL query, leaving every other parameter
 /// byte-for-byte as the caller wrote it.
@@ -207,8 +253,48 @@ pub fn decimal_to_i128(mut v: rust_decimal::Decimal, scale: u32) -> anyhow::Resu
 
 #[cfg(test)]
 mod tests {
-    use super::remove_query_params;
+    use super::{connect_timeout, remove_query_params};
+    use std::time::Duration;
     use url::Url;
+
+    fn timeout(uri: &str) -> anyhow::Result<Option<Duration>> {
+        connect_timeout(&Url::parse(uri).unwrap())
+    }
+
+    #[test]
+    fn connect_timeout_is_optional() {
+        assert_eq!(timeout("postgresql://host/db?a=1").unwrap(), None);
+        assert_eq!(timeout("postgresql://host/db").unwrap(), None);
+    }
+
+    #[test]
+    fn connect_timeout_in_seconds() {
+        assert_eq!(
+            timeout("postgresql://host/db?a=1&connect_timeout=5").unwrap(),
+            Some(Duration::from_secs(5))
+        );
+        // The last value wins, as in libpq.
+        assert_eq!(
+            timeout("mysql://host/db?connect_timeout=5&connect_timeout=7").unwrap(),
+            Some(Duration::from_secs(7))
+        );
+    }
+
+    #[test]
+    fn connect_timeout_rejects_invalid_values() {
+        // 0 is valid and means "not set", as in libpq.
+        assert_eq!(
+            timeout("postgresql://host/db?connect_timeout=0").unwrap(),
+            None
+        );
+        for value in ["-1", "1.5", "abc", "", "5s"] {
+            let err = timeout(&format!("postgresql://host/db?connect_timeout={value}"))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("connect_timeout"), "{value}: {err}");
+            assert!(err.contains("whole number of seconds"), "{value}: {err}");
+        }
+    }
 
     fn strip(uri: &str, params: &[&str]) -> String {
         remove_query_params(&Url::parse(uri).unwrap(), params).to_string()

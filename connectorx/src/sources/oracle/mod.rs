@@ -89,7 +89,8 @@ impl OracleSource {
         let conn = Url::parse(conn)?;
         let connector = connect_oracle(&conn)?;
         let manager = OracleConnectionManager::from_connector(connector);
-        let pool = crate::sources::pool::builder(nconn).build(manager)?;
+        let pool = crate::sources::pool::builder(nconn, crate::utils::connect_timeout(&conn)?)
+            .build(manager)?;
 
         let params: HashMap<String, String> = conn.query_pairs().into_owned().collect();
         let current_schema = params.get("schema").cloned();

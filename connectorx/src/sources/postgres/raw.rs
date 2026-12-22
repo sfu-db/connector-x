@@ -53,6 +53,23 @@ enum Stream {
     Unix(std::os::unix::net::UnixStream),
 }
 
+impl Stream {
+    /// Bound each read and write; `None` waits indefinitely.
+    fn set_timeouts(&self, timeout: Option<Duration>) -> io::Result<()> {
+        match self {
+            Stream::Tcp(s) => {
+                s.set_read_timeout(timeout)?;
+                s.set_write_timeout(timeout)
+            }
+            #[cfg(unix)]
+            Stream::Unix(s) => {
+                s.set_read_timeout(timeout)?;
+                s.set_write_timeout(timeout)
+            }
+        }
+    }
+}
+
 impl Read for Stream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
@@ -98,6 +115,13 @@ impl RawConn {
             return Connect::Unsupported(reason);
         }
         let mut stream = open(config)?;
+        // Like libpq's `connect_timeout`, bound the handshake too, not just the TCP connect: a
+        // server that accepts the connection but never answers would otherwise hang here.
+        let handshake_timeout = config
+            .get_connect_timeout()
+            .copied()
+            .filter(|t| *t > Duration::ZERO);
+        stream.set_timeouts(handshake_timeout)?;
 
         if config.get_ssl_mode() != SslMode::Disable {
             // Ask for TLS the way `tokio_postgres` does; only a refusal lets us go on.
@@ -122,7 +146,10 @@ impl RawConn {
             end: 0,
         };
         match conn.startup(config)? {
-            None => Connect::Ready(conn),
+            None => {
+                conn.stream.set_timeouts(None)?;
+                Connect::Ready(conn)
+            }
             Some(reason) => Connect::Unsupported(reason),
         }
     }
