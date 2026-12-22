@@ -869,5 +869,39 @@
 <a href=#869 id=869 data-nosnippet>869</a>            <span class="string">"SELECT COUNT(*) FROM (SELECT * FROM t) CXTMPTAB_COUNT"
 <a href=#870 id=870 data-nosnippet>870</a>        </span>);
 <a href=#871 id=871 data-nosnippet>871</a>    }
-<a href=#872 id=872 data-nosnippet>872</a>}
+<a href=#872 id=872 data-nosnippet>872</a>
+<a href=#873 id=873 data-nosnippet>873</a>    <span class="doccomment">/// Postgres JSON operators survive the count, limit and partition rewrites (#121).
+<a href=#874 id=874 data-nosnippet>874</a>    </span><span class="attr">#[test]
+<a href=#875 id=875 data-nosnippet>875</a>    </span><span class="kw">fn </span>postgres_json_operators_survive_rewrites() {
+<a href=#876 id=876 data-nosnippet>876</a>        <span class="kw">use </span>sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
+<a href=#877 id=877 data-nosnippet>877</a>
+<a href=#878 id=878 data-nosnippet>878</a>        <span class="kw">let </span>dialect = PostgreSqlDialect {};
+<a href=#879 id=879 data-nosnippet>879</a>        <span class="kw">for </span>(sql, ops) <span class="kw">in </span>[
+<a href=#880 id=880 data-nosnippet>880</a>            (<span class="string">"SELECT id, j -&gt; 'a' AS a FROM t"</span>, <span class="kw-2">&amp;</span>[<span class="string">"-&gt;"</span>][..]),
+<a href=#881 id=881 data-nosnippet>881</a>            (
+<a href=#882 id=882 data-nosnippet>882</a>                <span class="string">"SELECT id, j -&gt;&gt; 'a' AS a, j #&gt; '{a,b}' AS b, j #&gt;&gt; '{a,b}' AS c FROM t"</span>,
+<a href=#883 id=883 data-nosnippet>883</a>                <span class="kw-2">&amp;</span>[<span class="string">"-&gt;&gt;"</span>, <span class="string">"#&gt;"</span>, <span class="string">"#&gt;&gt;"</span>][..],
+<a href=#884 id=884 data-nosnippet>884</a>            ),
+<a href=#885 id=885 data-nosnippet>885</a>            (<span class="string">"SELECT id FROM t WHERE j @&gt; '{\"a\": 1}'"</span>, <span class="kw-2">&amp;</span>[<span class="string">"@&gt;"</span>][..]),
+<a href=#886 id=886 data-nosnippet>886</a>        ] {
+<a href=#887 id=887 data-nosnippet>887</a>            <span class="comment">// Parsed, so the rewrites below go through the AST, not the string fallback.
+<a href=#888 id=888 data-nosnippet>888</a>            </span>Parser::parse_sql(<span class="kw-2">&amp;</span>dialect, sql).unwrap();
+<a href=#889 id=889 data-nosnippet>889</a>            <span class="kw">let </span>query = CXQuery::naked(sql);
+<a href=#890 id=890 data-nosnippet>890</a>            <span class="kw">let </span>count = count_query(<span class="kw-2">&amp;</span>query, <span class="kw-2">&amp;</span>dialect).unwrap().to_string();
+<a href=#891 id=891 data-nosnippet>891</a>            <span class="macro">assert!</span>(count.starts_with(<span class="string">"SELECT count(*) FROM ("</span>), <span class="string">"{count}"</span>);
+<a href=#892 id=892 data-nosnippet>892</a>            <span class="kw">let </span>rewritten = [
+<a href=#893 id=893 data-nosnippet>893</a>                count,
+<a href=#894 id=894 data-nosnippet>894</a>                limit0_query(<span class="kw-2">&amp;</span>query, <span class="kw-2">&amp;</span>dialect).unwrap().to_string(),
+<a href=#895 id=895 data-nosnippet>895</a>                single_col_partition_query(sql, <span class="string">"id"</span>, <span class="number">0</span>, <span class="number">10</span>, <span class="kw-2">&amp;</span>dialect).unwrap(),
+<a href=#896 id=896 data-nosnippet>896</a>                get_partition_range_query(sql, <span class="string">"id"</span>, <span class="kw-2">&amp;</span>dialect).unwrap(),
+<a href=#897 id=897 data-nosnippet>897</a>            ];
+<a href=#898 id=898 data-nosnippet>898</a>            <span class="kw">for </span>q <span class="kw">in </span><span class="kw-2">&amp;</span>rewritten {
+<a href=#899 id=899 data-nosnippet>899</a>                Parser::parse_sql(<span class="kw-2">&amp;</span>dialect, q).unwrap();
+<a href=#900 id=900 data-nosnippet>900</a>                <span class="kw">for </span>op <span class="kw">in </span>ops {
+<a href=#901 id=901 data-nosnippet>901</a>                    <span class="macro">assert!</span>(q.contains(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">" {op} "</span>)), <span class="string">"{op} missing in {q}"</span>);
+<a href=#902 id=902 data-nosnippet>902</a>                }
+<a href=#903 id=903 data-nosnippet>903</a>            }
+<a href=#904 id=904 data-nosnippet>904</a>        }
+<a href=#905 id=905 data-nosnippet>905</a>    }
+<a href=#906 id=906 data-nosnippet>906</a>}
 </code></pre></div></section></main></body></html>
