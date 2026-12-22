@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["MsSQLDriverKind","MsSQLSourceError","MsSQLTypeSystem"],"fn":["set_user_agent_info"],"struct":["FloatN","IntN","MsSQLSource","MsSQLSourceParser","MsSQLSourcePartition"]};
+window.SIDEBAR_ITEMS = {"constant":["ENCODING_ERRORS"],"enum":["EncodingErrors","MsSQLDriverKind","MsSQLSourceError","MsSQLTypeSystem"],"fn":["set_user_agent_info"],"struct":["FloatN","IntN","MsSQLSource","MsSQLSourceParser","MsSQLSourcePartition"]};

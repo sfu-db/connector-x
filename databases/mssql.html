@@ -429,6 +429,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mssql-connection">MsSQL Connection</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mssql-driver">MSSQL Driver</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#connection-parameters">Connection Parameters</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#bytes-invalid-in-a-column-s-code-page">Bytes invalid in a column’s code page</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mssql-tds-backend-details"><code class="docutils literal notranslate"><span class="pre">mssql-tds</span></code> backend details</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#sqlserver-pandas-type-mapping">SQLServer-Pandas Type Mapping</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#performance-r5-4xlarge-docker-in-another-ec2-instance">Performance (r5.4xlarge docker in another EC2 instance)</a></li>
@@ -516,6 +517,49 @@ its low-level types are not interchangeable with backend-specific types.</p>
 <li><p>Example: <code class="docutils literal notranslate"><span class="pre">mssql://host:port/db?connect_timeout=5</span></code></p></li>
 </ul>
 </li>
+<li><p><code class="docutils literal notranslate"><span class="pre">encoding_errors=strict|replace</span></code> chooses what happens to a <code class="docutils literal notranslate"><span class="pre">VARCHAR</span></code>, <code class="docutils literal notranslate"><span class="pre">CHAR</span></code> or <code class="docutils literal notranslate"><span class="pre">TEXT</span></code> value holding bytes that are not valid in its column’s code page. See <a class="reference internal" href="#bytes-invalid-in-a-columns-code-page"><span class="xref myst">Bytes invalid in a column’s code page</span></a>.</p>
+<ul>
+<li><p>Example: <code class="docutils literal notranslate"><span class="pre">mssql://host:port/db?encoding_errors=replace</span></code></p></li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="bytes-invalid-in-a-column-s-code-page">
+<h2>Bytes invalid in a column’s code page<a class="headerlink" href="#bytes-invalid-in-a-column-s-code-page" title="Link to this heading">#</a></h2>
+<p>SQL Server stores non-Unicode <code class="docutils literal notranslate"><span class="pre">VARCHAR</span></code>, <code class="docutils literal notranslate"><span class="pre">CHAR</span></code> and <code class="docutils literal notranslate"><span class="pre">TEXT</span></code> values as bytes in
+the code page of the column’s collation, e.g. code page 950 (Big5) for
+<code class="docutils literal notranslate"><span class="pre">Chinese_Taiwan_Stroke_CI_AS</span></code>, and ConnectorX decodes them with that code page.
+SQL Server doesn’t check those bytes, so a column can hold bytes the code page
+can’t decode, typically UTF-8 or another encoding written by an application.
+The <code class="docutils literal notranslate"><span class="pre">encoding_errors</span></code> URL parameter says what to do with such a value, using
+the names of Python’s <code class="docutils literal notranslate"><span class="pre">bytes.decode(errors=...)</span></code>:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head text-left"><p><code class="docutils literal notranslate"><span class="pre">encoding_errors</span></code></p></th>
+<th class="head text-left"><p>Effect</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td class="text-left"><p><code class="docutils literal notranslate"><span class="pre">strict</span></code> (default)</p></td>
+<td class="text-left"><p>The read fails with an error naming the column and its code page. No value is changed without notice.</p></td>
+</tr>
+<tr class="row-odd"><td class="text-left"><p><code class="docutils literal notranslate"><span class="pre">replace</span></code></p></td>
+<td class="text-left"><p>Each invalid byte sequence becomes U+FFFD (<code class="docutils literal notranslate"><span class="pre">�</span></code>), like <code class="docutils literal notranslate"><span class="pre">bytes.decode(...,</span> <span class="pre">&quot;replace&quot;)</span></code>. Valid text is unchanged. <code class="docutils literal notranslate"><span class="pre">mssql-tds</span></code> driver only.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>The Tiberius driver decodes these values itself while parsing a row, so
+ConnectorX never sees the bytes: it supports <code class="docutils literal notranslate"><span class="pre">strict</span></code> only and rejects
+<code class="docutils literal notranslate"><span class="pre">replace</span></code>. It can’t tell which column of a row failed either, so its error
+lists the result’s non-Unicode columns with their collations and code pages.</p>
+<p>Other ways around the error:</p>
+<ul class="simple">
+<li><p>Let SQL Server convert the value: <code class="docutils literal notranslate"><span class="pre">SELECT</span> <span class="pre">CAST(col</span> <span class="pre">AS</span> <span class="pre">NVARCHAR(100))</span> <span class="pre">AS</span> <span class="pre">col</span> <span class="pre">...</span></code>.
+It substitutes <code class="docutils literal notranslate"><span class="pre">?</span></code> for, or drops, bytes it can’t convert, so the result can
+differ from <code class="docutils literal notranslate"><span class="pre">replace</span></code>.</p></li>
+<li><p>Inspect the stored bytes with <code class="docutils literal notranslate"><span class="pre">CAST(col</span> <span class="pre">AS</span> <span class="pre">VARBINARY(100))</span></code>, and fix the data
+or store it in <code class="docutils literal notranslate"><span class="pre">NVARCHAR</span></code> columns.</p></li>
 </ul>
 </section>
 <section id="mssql-tds-backend-details">
@@ -754,6 +798,7 @@ certificate-pinning option is not a substitute for CA validation.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mssql-connection">MsSQL Connection</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mssql-driver">MSSQL Driver</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#connection-parameters">Connection Parameters</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#bytes-invalid-in-a-column-s-code-page">Bytes invalid in a column’s code page</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mssql-tds-backend-details"><code class="docutils literal notranslate"><span class="pre">mssql-tds</span></code> backend details</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#sqlserver-pandas-type-mapping">SQLServer-Pandas Type Mapping</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#performance-r5-4xlarge-docker-in-another-ec2-instance">Performance (r5.4xlarge docker in another EC2 instance)</a></li>
