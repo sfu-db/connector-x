@@ -2,7 +2,7 @@ use crate::constants::CONNECTORX_PROTOCOL;
 use crate::errors::{ConnectorXError, Result};
 use crate::utils::remove_query_params;
 use anyhow::anyhow;
-use fehler::throws;
+use fehler::{throw, throws};
 #[cfg(feature = "src_redshift")]
 use redshift_iam::redshift_to_postgres;
 use std::convert::TryFrom;
@@ -11,7 +11,7 @@ use url::Url;
 /// Database kind, derived from the connection string scheme.
 #[derive(Debug, Clone)]
 pub enum SourceType {
-    /// `postgres://`, `postgresql://` or `redshift-iam://`.
+    /// `postgres://`, `postgresql://`, `redshift-iam://` or `vertica://`.
     Postgres,
     /// `sqlite://`.
     SQLite,
@@ -53,10 +53,13 @@ impl TryFrom<&str> for SourceConn {
         let old_url = Url::parse(&conn).map_err(|e| anyhow!("parse error: {}", e))?;
 
         // parse connectorx protocol
-        let proto = match old_url.query_pairs().find(|p| p.0 == CONNECTORX_PROTOCOL) {
-            Some((_, proto)) => proto.to_string(),
-            None => "binary".to_string(),
-        };
+        let explicit_proto = old_url
+            .query_pairs()
+            .find(|p| p.0 == CONNECTORX_PROTOCOL)
+            .map(|(_, proto)| proto.to_string());
+        let proto = explicit_proto
+            .clone()
+            .unwrap_or_else(|| "binary".to_string());
 
         // create url by removing connectorx protocol
         let url = remove_query_params(&old_url, &[CONNECTORX_PROTOCOL]);
@@ -71,6 +74,15 @@ impl TryFrom<&str> for SourceConn {
                 redshift_to_postgres(url),
                 "cursor".to_string(),
             )),
+            "vertica" => {
+                let proto = explicit_proto.unwrap_or_else(|| VERTICA_PROTOCOL.to_string());
+                check_vertica_protocol(&proto)?;
+                Ok(SourceConn::new(
+                    SourceType::Postgres,
+                    vertica_to_postgres(url)?,
+                    proto,
+                ))
+            }
             "sqlite" => Ok(SourceConn::new(SourceType::SQLite, url, proto)),
             "mysql" => Ok(SourceConn::new(SourceType::MySQL, url, proto)),
             "mssql" => Ok(SourceConn::new(SourceType::MsSQL, url, proto)),
@@ -100,9 +112,39 @@ impl SourceConn {
 pub fn parse_source(conn: &str, protocol: Option<&str>) -> SourceConn {
     let mut source_conn = SourceConn::try_from(conn)?;
     if let Some(p) = protocol {
+        if is_vertica(conn) {
+            check_vertica_protocol(p)?;
+        }
         source_conn.set_protocol(p)
     }
     source_conn
+}
+
+/// The only protocol Vertica can serve. Vertica speaks the PostgreSQL wire protocol (25.2+), but
+/// has no `COPY ... TO STDOUT` (needed by `binary` and `csv`), and in binary results it sends
+/// NUMERIC as text and DATE as an 8-byte Julian day, which `cursor` cannot decode. The text
+/// results that `simple` reads are standard.
+const VERTICA_PROTOCOL: &str = "simple";
+
+fn is_vertica(conn: &str) -> bool {
+    conn.split(':').next().and_then(|s| s.split('+').next()) == Some("vertica")
+}
+
+#[throws(ConnectorXError)]
+fn check_vertica_protocol(protocol: &str) {
+    if protocol != VERTICA_PROTOCOL {
+        throw!(anyhow!(
+            "Protocol {protocol:?} is not supported for Vertica; supported protocols: {VERTICA_PROTOCOL}."
+        ));
+    }
+}
+
+/// Vertica is read through the Postgres source: `vertica://` becomes `postgresql://`.
+#[throws(ConnectorXError)]
+fn vertica_to_postgres(mut url: Url) -> Url {
+    url.set_scheme("postgresql")
+        .map_err(|_| anyhow!("cannot rewrite the vertica:// URL as postgresql://"))?;
+    url
 }
 
 /// A SQLite URL holds a file path, but parsing it as a URL removes `.` and `..` path segments
@@ -283,6 +325,41 @@ mod tests {
             let conn = SourceConn::try_from(url).unwrap();
             assert_eq!(format!("{:?}", conn.ty), format!("{ty:?}"), "{url}");
             assert_eq!(conn.proto, "binary", "{url}");
+        }
+    }
+
+    /// `vertica://` reads through the Postgres source with the `simple` protocol (#137).
+    #[test]
+    fn vertica_is_read_as_postgres_with_the_simple_protocol() {
+        for url in [
+            "vertica://u:p@h:5433/db?sslmode=require",
+            "vertica://u:p@h:5433/db?sslmode=require&cxprotocol=simple",
+        ] {
+            let conn = SourceConn::try_from(url).unwrap();
+            assert_eq!(format!("{:?}", conn.ty), "Postgres", "{url}");
+            assert_eq!(conn.proto, "simple", "{url}");
+            assert_eq!(
+                conn.conn.as_str(),
+                "postgresql://u:p@h:5433/db?sslmode=require",
+                "{url}"
+            );
+        }
+        let conn = super::parse_source("vertica://u:p@h:5433/db", Some("simple")).unwrap();
+        assert_eq!(conn.proto, "simple");
+    }
+
+    /// The protocols Vertica cannot serve fail up front, with a message that says why.
+    #[test]
+    fn vertica_rejects_other_protocols() {
+        let expected = |p: &str| {
+            format!("Protocol \"{p}\" is not supported for Vertica; supported protocols: simple.")
+        };
+        for p in ["binary", "csv", "cursor"] {
+            let err = SourceConn::try_from(format!("vertica://h/db?cxprotocol={p}").as_str())
+                .unwrap_err();
+            assert_eq!(err.to_string(), expected(p));
+            let err = super::parse_source("vertica://h/db", Some(p)).unwrap_err();
+            assert_eq!(err.to_string(), expected(p));
         }
     }
 

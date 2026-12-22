@@ -150,6 +150,68 @@ fn quote_ident(ident: &str) -> String {
     format!("\"{}\"", ident.replace('\"', "\"\""))
 }
 
+/// Decode a `bytea` value in text form, in either output format: hex (`\x01ff`, the PostgreSQL
+/// default) or escape (`\001\377`, used by Vertica and by PostgreSQL with `bytea_output = escape`).
+/// In escape format a byte is itself, a doubled backslash, or a backslash and three octal digits.
+#[throws(PostgresSourceError)]
+fn decode_bytea_text(text: &str) -> Vec<u8> {
+    if let Some(hex) = text.strip_prefix("\\x") {
+        return decode(hex)?;
+    }
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' {
+            out.push(bytes[i]);
+            i += 1;
+        } else if bytes.get(i + 1) == Some(&b'\\') {
+            out.push(b'\\');
+            i += 2;
+        } else {
+            match bytes.get(i + 1..i + 4) {
+                Some(&[a @ b'0'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7']) => {
+                    out.push((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0'));
+                    i += 4;
+                }
+                _ => throw!(anyhow!("invalid escape-format bytea value at byte {i}")),
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod bytea_text_tests {
+    use super::decode_bytea_text;
+
+    #[test]
+    fn decodes_hex_format() {
+        assert_eq!(decode_bytea_text("\\x0102ff").unwrap(), vec![1, 2, 255]);
+        assert_eq!(decode_bytea_text("\\x").unwrap(), Vec::<u8>::new());
+    }
+
+    /// Vertica (and PostgreSQL with `bytea_output = escape`) write bytea in escape format.
+    #[test]
+    fn decodes_escape_format() {
+        assert_eq!(
+            decode_bytea_text("\\001\\002\\377").unwrap(),
+            vec![1, 2, 255]
+        );
+        assert_eq!(decode_bytea_text("\\000").unwrap(), vec![0]);
+        assert_eq!(decode_bytea_text("a\\\\b").unwrap(), b"a\\b".to_vec());
+        assert_eq!(decode_bytea_text("\\\\A").unwrap(), b"\\A".to_vec());
+        assert_eq!(decode_bytea_text("").unwrap(), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn rejects_malformed_escapes() {
+        for bad in ["\\", "\\4", "\\12", "\\400", "\\08x", "a\\q"] {
+            assert!(decode_bytea_text(bad).is_err(), "{bad:?}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod text_rewrite_tests {
     use super::{maybe_rewrite_text_query, quote_ident, PostgresTypeSystem};
@@ -2127,18 +2189,7 @@ impl<'r> Produce<'r, Vec<u8>> for PostgresSimpleSourceParser {
         let (ridx, cidx) = self.next_loc()?;
         let val = match &self.rows[ridx] {
             SimpleQueryMessage::Row(row) => match row.try_get(cidx)? {
-                Some(s) => {
-                    let mut res = s.chars();
-                    res.next();
-                    res.next();
-                    decode(
-                        res.enumerate()
-                            .fold(String::new(), |acc, (_i, c)| format!("{}{}", acc, c))
-                            .chars()
-                            .map(|c| c as u8)
-                            .collect::<Vec<u8>>(),
-                    )?
-                }
+                Some(s) => decode_bytea_text(s)?,
                 None => throw!(anyhow!("Cannot parse NULL in non-NULL column.")),
             },
             SimpleQueryMessage::CommandComplete(c) => {
@@ -2160,18 +2211,7 @@ impl<'r> Produce<'r, Option<Vec<u8>>> for PostgresSimpleSourceParser {
         let (ridx, cidx) = self.next_loc()?;
         let val = match &self.rows[ridx] {
             SimpleQueryMessage::Row(row) => match row.try_get(cidx)? {
-                Some(s) => {
-                    let mut res = s.chars();
-                    res.next();
-                    res.next();
-                    Some(decode(
-                        res.enumerate()
-                            .fold(String::new(), |acc, (_i, c)| format!("{}{}", acc, c))
-                            .chars()
-                            .map(|c| c as u8)
-                            .collect::<Vec<u8>>(),
-                    )?)
-                }
+                Some(s) => Some(decode_bytea_text(s)?),
                 None => None,
             },
             SimpleQueryMessage::CommandComplete(c) => {
