@@ -33,6 +33,23 @@ If the connection URL has no password, ConnectorX looks it up in the [libpq pass
 cx.read_sql('postgresql://username@server:port/database', query)  # password from ~/.pgpass
 ```
 
+### Unix sockets
+
+To connect over a Unix-domain socket (Linux and macOS), leave the host empty and give the
+socket's directory in the `host` parameter, as with libpq. The directory can also stand in for
+the host, percent-encoded. These two read through `/var/run/postgresql/.s.PGSQL.5432`:
+
+```py
+cx.read_sql('postgresql://username:password@/database?host=/var/run/postgresql', query)
+cx.read_sql('postgresql://username:password@%2Fvar%2Frun%2Fpostgresql:5432/database', query)
+```
+
+Add `port=` (or `@:port`) when the server's port isn't 5432; it picks the socket file
+`.s.PGSQL.<port>`. Unlike libpq, the directory must be given: there is no default socket
+directory. TLS options are ignored for a socket, as in libpq, so `sslmode=require` still connects.
+All protocols and partitioned reads work over a socket, and `binary` reads `COPY` output from it
+directly.
+
 ## Partitioning
 
 - **Without a partition column:** `partition_on="ctid"` splits a query that reads one table by ranges of the table's pages, so each connection reads its own share of the heap. No numeric column, no index and no MIN/MAX query is needed. It needs PostgreSQL 14 or later and a query of the form `SELECT ... FROM table [WHERE ...]`: no joins, subqueries in `FROM`, `DISTINCT`, `GROUP BY`, aggregates, window functions, `LIMIT` or `OFFSET`. It works on tables and materialized views; for a partitioned table, read its partitions.
