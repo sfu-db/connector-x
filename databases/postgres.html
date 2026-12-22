@@ -426,7 +426,10 @@
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#protocols">Protocols</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#postgres-connection">Postgres Connection</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#postgres-connection">Postgres Connection</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#unix-sockets">Unix sockets</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#partitioning">Partitioning</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#postgres-pandas-type-mapping">Postgres-Pandas Type Mapping</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#performance-db-m6g-4xlarge-rds">Performance (db.m6g.4xlarge RDS)</a></li>
@@ -474,6 +477,21 @@ logs which path a read takes.</p>
 <div class="highlight-py notranslate"><div class="highlight"><pre><span></span><span class="n">cx</span><span class="o">.</span><span class="n">read_sql</span><span class="p">(</span><span class="s1">'postgresql://username@server:port/database'</span><span class="p">,</span> <span class="n">query</span><span class="p">)</span>  <span class="c1"># password from ~/.pgpass</span>
 </pre></div>
 </div>
+<section id="unix-sockets">
+<h3>Unix sockets<a class="headerlink" href="#unix-sockets" title="Link to this heading">#</a></h3>
+<p>To connect over a Unix-domain socket (Linux and macOS), leave the host empty and give the
+socket’s directory in the <code class="docutils literal notranslate"><span class="pre">host</span></code> parameter, as with libpq. The directory can also stand in for
+the host, percent-encoded. These two read through <code class="docutils literal notranslate"><span class="pre">/var/run/postgresql/.s.PGSQL.5432</span></code>:</p>
+<div class="highlight-py notranslate"><div class="highlight"><pre><span></span><span class="n">cx</span><span class="o">.</span><span class="n">read_sql</span><span class="p">(</span><span class="s1">'postgresql://username:password@/database?host=/var/run/postgresql'</span><span class="p">,</span> <span class="n">query</span><span class="p">)</span>
+<span class="n">cx</span><span class="o">.</span><span class="n">read_sql</span><span class="p">(</span><span class="s1">'postgresql://username:password@</span><span class="si">%2F</span><span class="s1">var</span><span class="si">%2F</span><span class="s1">run</span><span class="si">%2F</span><span class="s1">postgresql:5432/database'</span><span class="p">,</span> <span class="n">query</span><span class="p">)</span>
+</pre></div>
+</div>
+<p>Add <code class="docutils literal notranslate"><span class="pre">port=</span></code> (or <code class="docutils literal notranslate"><span class="pre">&#64;:port</span></code>) when the server’s port isn’t 5432; it picks the socket file
+<code class="docutils literal notranslate"><span class="pre">.s.PGSQL.&lt;port&gt;</span></code>. Unlike libpq, the directory must be given: there is no default socket
+directory. TLS options are ignored for a socket, as in libpq, so <code class="docutils literal notranslate"><span class="pre">sslmode=require</span></code> still connects.
+All protocols and partitioned reads work over a socket, and <code class="docutils literal notranslate"><span class="pre">binary</span></code> reads <code class="docutils literal notranslate"><span class="pre">COPY</span></code> output from it
+directly.</p>
+</section>
 </section>
 <section id="partitioning">
 <h2>Partitioning<a class="headerlink" href="#partitioning" title="Link to this heading">#</a></h2>
@@ -736,7 +754,10 @@ that distinction. <code class="docutils literal notranslate"><span class="pre">T
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#protocols">Protocols</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#postgres-connection">Postgres Connection</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#postgres-connection">Postgres Connection</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#unix-sockets">Unix sockets</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#partitioning">Partitioning</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#postgres-pandas-type-mapping">Postgres-Pandas Type Mapping</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#performance-db-m6g-4xlarge-rds">Performance (db.m6g.4xlarge RDS)</a></li>
