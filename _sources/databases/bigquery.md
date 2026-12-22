@@ -22,6 +22,14 @@ query = 'SELECT * FROM `database.dataset.table`'            # query string
 cx.read_sql(conn, query)                                    # read data from BigQuery
 ```
 
+**Application default credentials:** without a key file, leave the path empty and name the project to bill the queries to. ConnectorX then uses [application default credentials](https://cloud.google.com/docs/authentication/application-default-credentials): the file named by `GOOGLE_APPLICATION_CREDENTIALS`, or, on Google Cloud (e.g. Compute Engine or a notebook VM), the instance's service account.
+
+```py
+import connectorx as cx
+conn = 'bigquery://?project_id=my-project'                  # or 'bigquery://' with GOOGLE_CLOUD_PROJECT set
+cx.read_sql(conn, 'SELECT * FROM `database.dataset.table`')
+```
+
 ### BigQuery-Pandas Type Mapping
 | BigQuery Type             |      Pandas Type            |  Comment                           |
 |:-------------------------:|:---------------------------:|:----------------------------------:|

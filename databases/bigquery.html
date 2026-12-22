@@ -460,6 +460,12 @@ If you want to fetch result from query with limit clause, please do not use part
 <span class="n">cx</span><span class="o">.</span><span class="n">read_sql</span><span class="p">(</span><span class="n">conn</span><span class="p">,</span> <span class="n">query</span><span class="p">)</span>                                    <span class="c1"># read data from BigQuery</span>
 </pre></div>
 </div>
+<p><strong>Application default credentials:</strong> without a key file, leave the path empty and name the project to bill the queries to. ConnectorX then uses <a class="reference external" href="https://cloud.google.com/docs/authentication/application-default-credentials">application default credentials</a>: the file named by <code class="docutils literal notranslate"><span class="pre">GOOGLE_APPLICATION_CREDENTIALS</span></code>, or, on Google Cloud (e.g. Compute Engine or a notebook VM), the instance’s service account.</p>
+<div class="highlight-py notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">connectorx</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">cx</span>
+<span class="n">conn</span> <span class="o">=</span> <span class="s1">'bigquery://?project_id=my-project'</span>                  <span class="c1"># or 'bigquery://' with GOOGLE_CLOUD_PROJECT set</span>
+<span class="n">cx</span><span class="o">.</span><span class="n">read_sql</span><span class="p">(</span><span class="n">conn</span><span class="p">,</span> <span class="s1">'SELECT * FROM `database.dataset.table`'</span><span class="p">)</span>
+</pre></div>
+</div>
 </section>
 <section id="bigquery-pandas-type-mapping">
 <h2>BigQuery-Pandas Type Mapping<a class="headerlink" href="#bigquery-pandas-type-mapping" title="Link to this heading">#</a></h2>
