@@ -10,6 +10,7 @@ pub mod constants;
 pub mod cx_read_sql;
 mod errors;
 pub mod pandas;
+pub mod pycapsule;
 
 use crate::constants::J4RS_BASE_PATH;
 use ::connectorx::{
@@ -66,6 +67,7 @@ fn connectorx(_: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<pandas::PandasBlockInfo>()?;
     m.add_class::<arrow::PyRecordBatch>()?;
     m.add_class::<arrow::PyRecordBatchIterator>()?;
+    m.add_class::<pycapsule::ArrowStream>()?;
     Ok(())
 }
 

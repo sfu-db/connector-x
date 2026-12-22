@@ -984,4 +984,38 @@ mod tests {
             "SELECT COUNT(*) FROM (SELECT * FROM t) CXTMPTAB_COUNT"
         );
     }
+
+    /// Postgres JSON operators survive the count, limit and partition rewrites (#121).
+    #[test]
+    fn postgres_json_operators_survive_rewrites() {
+        use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
+
+        let dialect = PostgreSqlDialect {};
+        for (sql, ops) in [
+            ("SELECT id, j -> 'a' AS a FROM t", &["->"][..]),
+            (
+                "SELECT id, j ->> 'a' AS a, j #> '{a,b}' AS b, j #>> '{a,b}' AS c FROM t",
+                &["->>", "#>", "#>>"][..],
+            ),
+            ("SELECT id FROM t WHERE j @> '{\"a\": 1}'", &["@>"][..]),
+        ] {
+            // Parsed, so the rewrites below go through the AST, not the string fallback.
+            Parser::parse_sql(&dialect, sql).unwrap();
+            let query = CXQuery::naked(sql);
+            let count = count_query(&query, &dialect).unwrap().to_string();
+            assert!(count.starts_with("SELECT count(*) FROM ("), "{count}");
+            let rewritten = [
+                count,
+                limit0_query(&query, &dialect).unwrap().to_string(),
+                single_col_partition_query(sql, "id", 0, 10, &dialect).unwrap(),
+                get_partition_range_query(sql, "id", &dialect).unwrap(),
+            ];
+            for q in &rewritten {
+                Parser::parse_sql(&dialect, q).unwrap();
+                for op in ops {
+                    assert!(q.contains(&format!(" {op} ")), "{op} missing in {q}");
+                }
+            }
+        }
+    }
 }
