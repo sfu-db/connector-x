@@ -68,6 +68,24 @@ INSERT INTO test_types VALUES (0, -32768, -2147483648, -9223372036854775808, NUL
 INSERT INTO test_types VALUES (255, 32767, 2147483647, 9223372036854775807, -1.18E-38, -2.23E-308, 0, NULL, '23:59:59', '2020-12-31 23:59:59 +00:00', NULL, '2038-12-31 01:00:00', NULl, 2.2, 2, 'varchar2', 'char2', CONVERT(VARBINARY(10), '1234'), CONVERT(BINARY(5), '12'), NULL, 't', 'nt', NULL, 922337203685477.5807, 214748.3647);
 INSERT INTO test_types VALUES (NULL, NULL, NULL, NULL, 3.40E+38, 1.79E+308, 123.1234567, '9999-12-31', NULL, '2021-01-28 12:30:30 +01:00', '2079-06-05 23:00:00', NULL, '9999-12-31 14:30:30.54321', NULL, NULL, 'varchar3', 'char3', CONVERT(VARBINARY(10), ''), CONVERT(BINARY(5), ''), '12', NULL, NULL, '86b49b84-96b2-11eb-9298-3e22fbb9fe9d', -922337203685477.5808, -214748.3648);
 
+-- Big5 (code page 950) columns holding bytes that are not valid Big5 (#620). Binary
+-- values are stored byte for byte; casting a string would convert it to Big5 first.
+DROP TABLE IF EXISTS test_big5;
+
+CREATE TABLE test_big5(
+    test_int INTEGER NOT NULL,
+    test_varchar VARCHAR(20) COLLATE Chinese_Taiwan_Stroke_CI_AS,
+    test_char CHAR(6) COLLATE Chinese_Taiwan_Stroke_CI_AS,
+    test_text TEXT COLLATE Chinese_Taiwan_Stroke_CI_AS
+);
+
+-- 1: valid Big5 for 中文; 2: a lead byte followed by an invalid trail byte, and UTF-8 for 繁體;
+-- 3: a lone 0x80. TEXT takes no binary value, so it is copied from the VARCHAR column.
+INSERT INTO test_big5 VALUES (1, 0xA4A4A4E5, 0xA4A4A4E5, NULL);
+INSERT INTO test_big5 VALUES (2, 0xA430, 0xE7B981E9AB94, NULL);
+INSERT INTO test_big5 VALUES (3, 0x80, NULL, NULL);
+UPDATE test_big5 SET test_text = test_varchar;
+
 CREATE FUNCTION increment(@val int)  
 RETURNS int   
 AS   
