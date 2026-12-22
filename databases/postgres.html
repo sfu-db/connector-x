@@ -477,6 +477,7 @@ logs which path a read takes.</p>
 <div class="highlight-py notranslate"><div class="highlight"><pre><span></span><span class="n">cx</span><span class="o">.</span><span class="n">read_sql</span><span class="p">(</span><span class="s1">'postgresql://username@server:port/database'</span><span class="p">,</span> <span class="n">query</span><span class="p">)</span>  <span class="c1"># password from ~/.pgpass</span>
 </pre></div>
 </div>
+<p>Add <code class="docutils literal notranslate"><span class="pre">connect_timeout=&lt;seconds&gt;</span></code> to give up connecting sooner than the default 30 seconds, e.g. <code class="docutils literal notranslate"><span class="pre">postgresql://username:password&#64;server:port/database?connect_timeout=5</span></code>. See <a class="reference internal" href="../api.html#connection-timeout"><span class="std std-ref">Connection timeout</span></a>.</p>
 <section id="unix-sockets">
 <h3>Unix sockets<a class="headerlink" href="#unix-sockets" title="Link to this heading">#</a></h3>
 <p>To connect over a Unix-domain socket (Linux and macOS), leave the host empty and give the

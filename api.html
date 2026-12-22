@@ -427,6 +427,7 @@
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#api">API</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#parameters">Parameters</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#connection-timeout">Connection timeout</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#errors">Errors</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#examples">Examples</a></li>
 </ul>
@@ -467,6 +468,12 @@
 <li><p><code class="docutils literal notranslate"><span class="pre">pre_execution_query:</span> <span class="pre">Optional[Union[str,</span> <span class="pre">List[str]]]</span></code>: SQL query or list of SQL queries executed before main query. Can be used to set runtime configurations using SET statements (on Oracle: <code class="docutils literal notranslate"><span class="pre">ALTER</span> <span class="pre">SESSION</span></code> statements or PL/SQL blocks). Only applicable for source “Postgres”, “MySQL”, “Oracle” and “MsSQL”</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">batch_size:</span> <span class="pre">Optional[int]</span></code>: The maximum number of rows of each batch when <code class="docutils literal notranslate"><span class="pre">return_type=arrow_stream</span></code>.</p></li>
 </ul>
+</section>
+<section id="connection-timeout">
+<h2>Connection timeout<a class="headerlink" href="#connection-timeout" title="Link to this heading">#</a></h2>
+<p>Add <code class="docutils literal notranslate"><span class="pre">connect_timeout=&lt;seconds&gt;</span></code> to the connection string to bound how long ConnectorX waits for its database connections, e.g. <code class="docutils literal notranslate"><span class="pre">postgresql://username:password&#64;server:port/database?connect_timeout=5</span></code>. The value is a whole number of seconds; 0 means no limit on the connect itself, as in libpq, so the 30-second default applies. Anything else is an error. Without it, the wait is 30 seconds.</p>
+<p>While it waits, ConnectorX keeps retrying a connection that fails, so with wrong credentials or an unreachable server <code class="docutils literal notranslate"><span class="pre">read_sql</span></code> raises the error only when the timeout runs out. The error includes the last reason a connection failed, e.g. <code class="docutils literal notranslate"><span class="pre">timed</span> <span class="pre">out</span> <span class="pre">waiting</span> <span class="pre">for</span> <span class="pre">connection:</span> <span class="pre">db</span> <span class="pre">error:</span> <span class="pre">FATAL:</span> <span class="pre">password</span> <span class="pre">authentication</span> <span class="pre">failed</span> <span class="pre">for</span> <span class="pre">user</span> <span class="pre">&quot;username&quot;</span></code>.</p>
+<p><code class="docutils literal notranslate"><span class="pre">connect_timeout</span></code> works for PostgreSQL, MySQL, SQLite, Oracle and SQL Server. On PostgreSQL it is also libpq’s own parameter, and it bounds each connection attempt too. On MySQL it bounds the TCP connect too, unless the URL sets the driver’s <code class="docutils literal notranslate"><span class="pre">tcp_connect_timeout_ms</span></code>. On SQL Server it bounds the first connection, which ConnectorX opens before any other. Pressing Ctrl+C does not interrupt the wait.</p>
 </section>
 <section id="errors">
 <h2>Errors<a class="headerlink" href="#errors" title="Link to this heading">#</a></h2>
@@ -633,6 +640,7 @@
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#api">API</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#parameters">Parameters</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#connection-timeout">Connection timeout</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#errors">Errors</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#examples">Examples</a></li>
 </ul>

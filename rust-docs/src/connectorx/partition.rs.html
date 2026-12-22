@@ -651,647 +651,649 @@
 <a href=#651 id=651 data-nosnippet>651</a>    <span class="comment">// remove the first "sqlite://" manually since url.path is not correct for windows and for relative path.
 <a href=#652 id=652 data-nosnippet>652</a>    // The path is percent-encoded (as the Python ConnectionUrl helper does), so decode it the same way
 <a href=#653 id=653 data-nosnippet>653</a>    // SQLiteSource::new does; otherwise e.g. `C%3A%5C...` on Windows opens the wrong file.
-<a href=#654 id=654 data-nosnippet>654</a>    </span><span class="kw">let </span>path = urlencoding::decode(<span class="kw-2">&amp;</span>conn.as_str()[<span class="number">9</span>..]).map_err(|e| <span class="macro">anyhow!</span>(e))<span class="question-mark">?</span>;
-<a href=#655 id=655 data-nosnippet>655</a>    <span class="kw">let </span>conn = Connection::open(path.as_ref())<span class="question-mark">?</span>;
-<a href=#656 id=656 data-nosnippet>656</a>    <span class="comment">// SQLite only optimize min max queries when there is only one aggregation
-<a href=#657 id=657 data-nosnippet>657</a>    // https://www.sqlite.org/optoverview.html#minmax
-<a href=#658 id=658 data-nosnippet>658</a>    </span><span class="kw">let </span>(min_query, max_query) = get_partition_range_query_sep(query, col, <span class="kw-2">&amp;</span>SQLiteDialect {})<span class="question-mark">?</span>;
-<a href=#659 id=659 data-nosnippet>659</a>    <span class="kw">let </span><span class="kw-2">mut </span>error = <span class="prelude-val">None</span>;
-<a href=#660 id=660 data-nosnippet>660</a>    <span class="kw">let </span>min_v = conn.query_row(min_query.as_str(), [], |row| {
-<a href=#661 id=661 data-nosnippet>661</a>        <span class="comment">// declare type for count query will be None, only need to check the returned value type
-<a href=#662 id=662 data-nosnippet>662</a>        </span><span class="kw">let </span>col_type = row.get_ref(<span class="number">0</span>)<span class="question-mark">?</span>.data_type();
-<a href=#663 id=663 data-nosnippet>663</a>        <span class="kw">match </span>col_type {
-<a href=#664 id=664 data-nosnippet>664</a>            Type::Integer =&gt; row.get(<span class="number">0</span>),
-<a href=#665 id=665 data-nosnippet>665</a>            Type::Real =&gt; {
-<a href=#666 id=666 data-nosnippet>666</a>                <span class="kw">let </span>v: f64 = row.get(<span class="number">0</span>)<span class="question-mark">?</span>;
-<a href=#667 id=667 data-nosnippet>667</a>                <span class="prelude-val">Ok</span>(v <span class="kw">as </span>i64)
-<a href=#668 id=668 data-nosnippet>668</a>            }
-<a href=#669 id=669 data-nosnippet>669</a>            Type::Null =&gt; <span class="prelude-val">Ok</span>(<span class="number">0</span>),
-<a href=#670 id=670 data-nosnippet>670</a>            <span class="kw">_ </span>=&gt; {
-<a href=#671 id=671 data-nosnippet>671</a>                error = <span class="prelude-val">Some</span>(<span class="macro">anyhow!</span>(<span class="string">"Partition can only be done on integer columns"</span>));
-<a href=#672 id=672 data-nosnippet>672</a>                <span class="prelude-val">Ok</span>(<span class="number">0</span>)
-<a href=#673 id=673 data-nosnippet>673</a>            }
-<a href=#674 id=674 data-nosnippet>674</a>        }
-<a href=#675 id=675 data-nosnippet>675</a>    })<span class="question-mark">?</span>;
-<a href=#676 id=676 data-nosnippet>676</a>    <span class="kw">match </span>error {
-<a href=#677 id=677 data-nosnippet>677</a>        <span class="prelude-val">None </span>=&gt; {}
-<a href=#678 id=678 data-nosnippet>678</a>        <span class="prelude-val">Some</span>(e) =&gt; <span class="macro">throw!</span>(e),
-<a href=#679 id=679 data-nosnippet>679</a>    }
-<a href=#680 id=680 data-nosnippet>680</a>    <span class="kw">let </span>max_v = conn.query_row(max_query.as_str(), [], |row| {
-<a href=#681 id=681 data-nosnippet>681</a>        <span class="kw">let </span>col_type = row.get_ref(<span class="number">0</span>)<span class="question-mark">?</span>.data_type();
-<a href=#682 id=682 data-nosnippet>682</a>        <span class="kw">match </span>col_type {
-<a href=#683 id=683 data-nosnippet>683</a>            Type::Integer =&gt; row.get(<span class="number">0</span>),
-<a href=#684 id=684 data-nosnippet>684</a>            Type::Real =&gt; {
-<a href=#685 id=685 data-nosnippet>685</a>                <span class="kw">let </span>v: f64 = row.get(<span class="number">0</span>)<span class="question-mark">?</span>;
-<a href=#686 id=686 data-nosnippet>686</a>                <span class="prelude-val">Ok</span>(v <span class="kw">as </span>i64)
-<a href=#687 id=687 data-nosnippet>687</a>            }
-<a href=#688 id=688 data-nosnippet>688</a>            Type::Null =&gt; <span class="prelude-val">Ok</span>(<span class="number">0</span>),
-<a href=#689 id=689 data-nosnippet>689</a>            <span class="kw">_ </span>=&gt; {
-<a href=#690 id=690 data-nosnippet>690</a>                error = <span class="prelude-val">Some</span>(<span class="macro">anyhow!</span>(<span class="string">"Partition can only be done on integer columns"</span>));
-<a href=#691 id=691 data-nosnippet>691</a>                <span class="prelude-val">Ok</span>(<span class="number">0</span>)
-<a href=#692 id=692 data-nosnippet>692</a>            }
-<a href=#693 id=693 data-nosnippet>693</a>        }
-<a href=#694 id=694 data-nosnippet>694</a>    })<span class="question-mark">?</span>;
-<a href=#695 id=695 data-nosnippet>695</a>    <span class="kw">match </span>error {
-<a href=#696 id=696 data-nosnippet>696</a>        <span class="prelude-val">None </span>=&gt; {}
-<a href=#697 id=697 data-nosnippet>697</a>        <span class="prelude-val">Some</span>(e) =&gt; <span class="macro">throw!</span>(e),
-<a href=#698 id=698 data-nosnippet>698</a>    }
-<a href=#699 id=699 data-nosnippet>699</a>
-<a href=#700 id=700 data-nosnippet>700</a>    (min_v, max_v)
-<a href=#701 id=701 data-nosnippet>701</a>}
-<a href=#702 id=702 data-nosnippet>702</a>
-<a href=#703 id=703 data-nosnippet>703</a><span class="attr">#[cfg(feature = <span class="string">"src_mysql"</span>)]
-<a href=#704 id=704 data-nosnippet>704</a>#[throws(ConnectorXOutError)]
-<a href=#705 id=705 data-nosnippet>705</a></span><span class="kw">fn </span>mysql_get_partition_range(
-<a href=#706 id=706 data-nosnippet>706</a>    conn: <span class="kw-2">&amp;</span>Url,
-<a href=#707 id=707 data-nosnippet>707</a>    query: <span class="kw-2">&amp;</span>str,
-<a href=#708 id=708 data-nosnippet>708</a>    col: <span class="kw-2">&amp;</span>str,
-<a href=#709 id=709 data-nosnippet>709</a>    pre_execution_queries: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>[String]&gt;,
-<a href=#710 id=710 data-nosnippet>710</a>) -&gt; (i64, i64) {
-<a href=#711 id=711 data-nosnippet>711</a>    <span class="comment">// One connection: `Pool::new` would open the driver's default minimum of 10, one after
-<a href=#712 id=712 data-nosnippet>712</a>    // another, before handing out the first. Over a network that is most of a partitioned
-<a href=#713 id=713 data-nosnippet>713</a>    // read's fixed cost (#1240).
-<a href=#714 id=714 data-nosnippet>714</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>conn = Conn::new(build_opts(conn.as_str())<span class="question-mark">?</span>)<span class="question-mark">?</span>;
-<a href=#715 id=715 data-nosnippet>715</a>    <span class="kw">for </span>pre_query <span class="kw">in </span>pre_execution_queries.unwrap_or_default() {
-<a href=#716 id=716 data-nosnippet>716</a>        conn.query_drop(pre_query)<span class="question-mark">?</span>;
-<a href=#717 id=717 data-nosnippet>717</a>    }
-<a href=#718 id=718 data-nosnippet>718</a>    <span class="kw">let </span>range_query = get_partition_range_query(query, col, <span class="kw-2">&amp;</span>MySqlDialect {})<span class="question-mark">?</span>;
-<a href=#719 id=719 data-nosnippet>719</a>    <span class="kw">let </span>row: Row = conn
-<a href=#720 id=720 data-nosnippet>720</a>        .query_first(range_query)<span class="question-mark">?
-<a href=#721 id=721 data-nosnippet>721</a>        </span>.ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: no row returns"</span>))<span class="question-mark">?</span>;
-<a href=#722 id=722 data-nosnippet>722</a>
-<a href=#723 id=723 data-nosnippet>723</a>    <span class="kw">let </span>col_type = MySQLTypeSystem::from((
-<a href=#724 id=724 data-nosnippet>724</a>        <span class="kw-2">&amp;</span>row.columns()[<span class="number">0</span>].column_type(),
-<a href=#725 id=725 data-nosnippet>725</a>        <span class="kw-2">&amp;</span>row.columns()[<span class="number">0</span>].flags(),
-<a href=#726 id=726 data-nosnippet>726</a>        row.columns()[<span class="number">0</span>].character_set(),
-<a href=#727 id=727 data-nosnippet>727</a>    ));
-<a href=#728 id=728 data-nosnippet>728</a>
-<a href=#729 id=729 data-nosnippet>729</a>    <span class="kw">let </span>(min_v, max_v) = <span class="kw">match </span>col_type {
-<a href=#730 id=730 data-nosnippet>730</a>        MySQLTypeSystem::Tiny(<span class="kw">_</span>) =&gt; {
-<a href=#731 id=731 data-nosnippet>731</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;i8&gt; = row
-<a href=#732 id=732 data-nosnippet>732</a>                .get(<span class="number">0</span>)
-<a href=#733 id=733 data-nosnippet>733</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
-<a href=#734 id=734 data-nosnippet>734</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;i8&gt; = row
-<a href=#735 id=735 data-nosnippet>735</a>                .get(<span class="number">1</span>)
-<a href=#736 id=736 data-nosnippet>736</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
-<a href=#737 id=737 data-nosnippet>737</a>            (min_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64)
-<a href=#738 id=738 data-nosnippet>738</a>        }
-<a href=#739 id=739 data-nosnippet>739</a>        MySQLTypeSystem::Short(<span class="kw">_</span>) =&gt; {
-<a href=#740 id=740 data-nosnippet>740</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;i16&gt; = row
-<a href=#741 id=741 data-nosnippet>741</a>                .get(<span class="number">0</span>)
-<a href=#742 id=742 data-nosnippet>742</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
-<a href=#743 id=743 data-nosnippet>743</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;i16&gt; = row
-<a href=#744 id=744 data-nosnippet>744</a>                .get(<span class="number">1</span>)
-<a href=#745 id=745 data-nosnippet>745</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
-<a href=#746 id=746 data-nosnippet>746</a>            (min_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64)
-<a href=#747 id=747 data-nosnippet>747</a>        }
-<a href=#748 id=748 data-nosnippet>748</a>        MySQLTypeSystem::Int24(<span class="kw">_</span>) =&gt; {
-<a href=#749 id=749 data-nosnippet>749</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;i32&gt; = row
-<a href=#750 id=750 data-nosnippet>750</a>                .get(<span class="number">0</span>)
-<a href=#751 id=751 data-nosnippet>751</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
-<a href=#752 id=752 data-nosnippet>752</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;i32&gt; = row
-<a href=#753 id=753 data-nosnippet>753</a>                .get(<span class="number">1</span>)
-<a href=#754 id=754 data-nosnippet>754</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
-<a href=#755 id=755 data-nosnippet>755</a>            (min_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64)
-<a href=#756 id=756 data-nosnippet>756</a>        }
-<a href=#757 id=757 data-nosnippet>757</a>        MySQLTypeSystem::Long(<span class="kw">_</span>) =&gt; {
-<a href=#758 id=758 data-nosnippet>758</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;i64&gt; = row
-<a href=#759 id=759 data-nosnippet>759</a>                .get(<span class="number">0</span>)
-<a href=#760 id=760 data-nosnippet>760</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
-<a href=#761 id=761 data-nosnippet>761</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;i64&gt; = row
-<a href=#762 id=762 data-nosnippet>762</a>                .get(<span class="number">1</span>)
-<a href=#763 id=763 data-nosnippet>763</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
-<a href=#764 id=764 data-nosnippet>764</a>            (min_v.unwrap_or(<span class="number">0</span>), max_v.unwrap_or(<span class="number">0</span>))
-<a href=#765 id=765 data-nosnippet>765</a>        }
-<a href=#766 id=766 data-nosnippet>766</a>        MySQLTypeSystem::LongLong(<span class="kw">_</span>) =&gt; {
-<a href=#767 id=767 data-nosnippet>767</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;i64&gt; = row
-<a href=#768 id=768 data-nosnippet>768</a>                .get(<span class="number">0</span>)
-<a href=#769 id=769 data-nosnippet>769</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
-<a href=#770 id=770 data-nosnippet>770</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;i64&gt; = row
-<a href=#771 id=771 data-nosnippet>771</a>                .get(<span class="number">1</span>)
-<a href=#772 id=772 data-nosnippet>772</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
-<a href=#773 id=773 data-nosnippet>773</a>            (min_v.unwrap_or(<span class="number">0</span>), max_v.unwrap_or(<span class="number">0</span>))
-<a href=#774 id=774 data-nosnippet>774</a>        }
-<a href=#775 id=775 data-nosnippet>775</a>        MySQLTypeSystem::UTiny(<span class="kw">_</span>) =&gt; {
-<a href=#776 id=776 data-nosnippet>776</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;u8&gt; = row
-<a href=#777 id=777 data-nosnippet>777</a>                .get(<span class="number">0</span>)
-<a href=#778 id=778 data-nosnippet>778</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
-<a href=#779 id=779 data-nosnippet>779</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;u8&gt; = row
-<a href=#780 id=780 data-nosnippet>780</a>                .get(<span class="number">1</span>)
-<a href=#781 id=781 data-nosnippet>781</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
-<a href=#782 id=782 data-nosnippet>782</a>            (min_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64)
-<a href=#783 id=783 data-nosnippet>783</a>        }
-<a href=#784 id=784 data-nosnippet>784</a>        MySQLTypeSystem::UShort(<span class="kw">_</span>) =&gt; {
-<a href=#785 id=785 data-nosnippet>785</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;u16&gt; = row
-<a href=#786 id=786 data-nosnippet>786</a>                .get(<span class="number">0</span>)
-<a href=#787 id=787 data-nosnippet>787</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
-<a href=#788 id=788 data-nosnippet>788</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;u16&gt; = row
-<a href=#789 id=789 data-nosnippet>789</a>                .get(<span class="number">1</span>)
-<a href=#790 id=790 data-nosnippet>790</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
-<a href=#791 id=791 data-nosnippet>791</a>            (min_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64)
-<a href=#792 id=792 data-nosnippet>792</a>        }
-<a href=#793 id=793 data-nosnippet>793</a>        MySQLTypeSystem::UInt24(<span class="kw">_</span>) =&gt; {
-<a href=#794 id=794 data-nosnippet>794</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;u32&gt; = row
-<a href=#795 id=795 data-nosnippet>795</a>                .get(<span class="number">0</span>)
-<a href=#796 id=796 data-nosnippet>796</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
-<a href=#797 id=797 data-nosnippet>797</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;u32&gt; = row
-<a href=#798 id=798 data-nosnippet>798</a>                .get(<span class="number">1</span>)
-<a href=#799 id=799 data-nosnippet>799</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
-<a href=#800 id=800 data-nosnippet>800</a>            (min_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64)
-<a href=#801 id=801 data-nosnippet>801</a>        }
-<a href=#802 id=802 data-nosnippet>802</a>        MySQLTypeSystem::ULong(<span class="kw">_</span>) =&gt; {
-<a href=#803 id=803 data-nosnippet>803</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;u32&gt; = row
-<a href=#804 id=804 data-nosnippet>804</a>                .get(<span class="number">0</span>)
-<a href=#805 id=805 data-nosnippet>805</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
-<a href=#806 id=806 data-nosnippet>806</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;u32&gt; = row
-<a href=#807 id=807 data-nosnippet>807</a>                .get(<span class="number">1</span>)
-<a href=#808 id=808 data-nosnippet>808</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
-<a href=#809 id=809 data-nosnippet>809</a>            (min_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64)
-<a href=#810 id=810 data-nosnippet>810</a>        }
-<a href=#811 id=811 data-nosnippet>811</a>        MySQLTypeSystem::ULongLong(<span class="kw">_</span>) =&gt; {
-<a href=#812 id=812 data-nosnippet>812</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;u64&gt; = row
-<a href=#813 id=813 data-nosnippet>813</a>                .get(<span class="number">0</span>)
-<a href=#814 id=814 data-nosnippet>814</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
-<a href=#815 id=815 data-nosnippet>815</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;u64&gt; = row
-<a href=#816 id=816 data-nosnippet>816</a>                .get(<span class="number">1</span>)
-<a href=#817 id=817 data-nosnippet>817</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
-<a href=#818 id=818 data-nosnippet>818</a>            (min_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64)
-<a href=#819 id=819 data-nosnippet>819</a>        }
-<a href=#820 id=820 data-nosnippet>820</a>        MySQLTypeSystem::Float(<span class="kw">_</span>) =&gt; {
-<a href=#821 id=821 data-nosnippet>821</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;f32&gt; = row
-<a href=#822 id=822 data-nosnippet>822</a>                .get(<span class="number">0</span>)
-<a href=#823 id=823 data-nosnippet>823</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
-<a href=#824 id=824 data-nosnippet>824</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;f32&gt; = row
-<a href=#825 id=825 data-nosnippet>825</a>                .get(<span class="number">1</span>)
-<a href=#826 id=826 data-nosnippet>826</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
-<a href=#827 id=827 data-nosnippet>827</a>            (min_v.unwrap_or(<span class="number">0.0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0.0</span>) <span class="kw">as </span>i64)
-<a href=#828 id=828 data-nosnippet>828</a>        }
-<a href=#829 id=829 data-nosnippet>829</a>        MySQLTypeSystem::Double(<span class="kw">_</span>) =&gt; {
-<a href=#830 id=830 data-nosnippet>830</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;f64&gt; = row
-<a href=#831 id=831 data-nosnippet>831</a>                .get(<span class="number">0</span>)
-<a href=#832 id=832 data-nosnippet>832</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
-<a href=#833 id=833 data-nosnippet>833</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;f64&gt; = row
-<a href=#834 id=834 data-nosnippet>834</a>                .get(<span class="number">1</span>)
-<a href=#835 id=835 data-nosnippet>835</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
-<a href=#836 id=836 data-nosnippet>836</a>            (min_v.unwrap_or(<span class="number">0.0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0.0</span>) <span class="kw">as </span>i64)
-<a href=#837 id=837 data-nosnippet>837</a>        }
-<a href=#838 id=838 data-nosnippet>838</a>        <span class="kw">_ </span>=&gt; <span class="macro">throw!</span>(<span class="macro">anyhow!</span>(<span class="string">"Partition can only be done on int columns"</span>)),
-<a href=#839 id=839 data-nosnippet>839</a>    };
-<a href=#840 id=840 data-nosnippet>840</a>
-<a href=#841 id=841 data-nosnippet>841</a>    (min_v, max_v)
-<a href=#842 id=842 data-nosnippet>842</a>}
-<a href=#843 id=843 data-nosnippet>843</a>
-<a href=#844 id=844 data-nosnippet>844</a><span class="attr">#[cfg(feature = <span class="string">"src_mssql_tiberius"</span>)]
-<a href=#845 id=845 data-nosnippet>845</a>#[throws(ConnectorXOutError)]
-<a href=#846 id=846 data-nosnippet>846</a></span><span class="kw">fn </span>mssql_get_partition_range(
-<a href=#847 id=847 data-nosnippet>847</a>    conn: <span class="kw-2">&amp;</span>Url,
-<a href=#848 id=848 data-nosnippet>848</a>    query: <span class="kw-2">&amp;</span>str,
-<a href=#849 id=849 data-nosnippet>849</a>    col: <span class="kw-2">&amp;</span>str,
-<a href=#850 id=850 data-nosnippet>850</a>    pre_execution_queries: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>[String]&gt;,
-<a href=#851 id=851 data-nosnippet>851</a>) -&gt; (i64, i64) {
-<a href=#852 id=852 data-nosnippet>852</a>    <span class="kw">let </span>rt = Runtime::new().expect(<span class="string">"Failed to create runtime"</span>);
-<a href=#853 id=853 data-nosnippet>853</a>    <span class="kw">let </span>config = mssql_config(conn)<span class="question-mark">?</span>;
-<a href=#854 id=854 data-nosnippet>854</a>    <span class="kw">let </span>tcp = rt.block_on(TcpStream::connect(config.get_addr()))<span class="question-mark">?</span>;
-<a href=#855 id=855 data-nosnippet>855</a>    tcp.set_nodelay(<span class="bool-val">true</span>)<span class="question-mark">?</span>;
-<a href=#856 id=856 data-nosnippet>856</a>
-<a href=#857 id=857 data-nosnippet>857</a>    <span class="kw">let </span><span class="kw-2">mut </span>client = rt.block_on(Client::connect(config, tcp.compat_write()))<span class="question-mark">?</span>;
-<a href=#858 id=858 data-nosnippet>858</a>    <span class="kw">for </span>pre_query <span class="kw">in </span>pre_execution_queries.unwrap_or_default() {
-<a href=#859 id=859 data-nosnippet>859</a>        rt.block_on(<span class="kw">async </span>{
-<a href=#860 id=860 data-nosnippet>860</a>            client
-<a href=#861 id=861 data-nosnippet>861</a>                .simple_query(pre_query.as_str())
-<a href=#862 id=862 data-nosnippet>862</a>                .<span class="kw">await</span><span class="question-mark">?
-<a href=#863 id=863 data-nosnippet>863</a>                </span>.into_results()
-<a href=#864 id=864 data-nosnippet>864</a>                .<span class="kw">await
-<a href=#865 id=865 data-nosnippet>865</a>        </span>})<span class="question-mark">?</span>;
-<a href=#866 id=866 data-nosnippet>866</a>    }
-<a href=#867 id=867 data-nosnippet>867</a>
-<a href=#868 id=868 data-nosnippet>868</a>    <span class="kw">let </span>range_query = get_partition_range_query(query, col, <span class="kw-2">&amp;</span>MsSqlDialect {})<span class="question-mark">?</span>;
-<a href=#869 id=869 data-nosnippet>869</a>    <span class="kw">let </span>query_result = rt.block_on(client.query(range_query.as_str(), <span class="kw-2">&amp;</span>[]))<span class="question-mark">?</span>;
-<a href=#870 id=870 data-nosnippet>870</a>    <span class="kw">let </span>row = rt.block_on(query_result.into_row())<span class="question-mark">?</span>.unwrap();
-<a href=#871 id=871 data-nosnippet>871</a>
-<a href=#872 id=872 data-nosnippet>872</a>    <span class="kw">let </span>col_type = MsSQLTypeSystem::from(<span class="kw-2">&amp;</span>row.columns()[<span class="number">0</span>].column_type());
-<a href=#873 id=873 data-nosnippet>873</a>    <span class="kw">let </span>(min_v, max_v) = <span class="kw">match </span>col_type {
-<a href=#874 id=874 data-nosnippet>874</a>        MsSQLTypeSystem::Tinyint(<span class="kw">_</span>) =&gt; {
-<a href=#875 id=875 data-nosnippet>875</a>            <span class="kw">let </span>min_v: u8 = row.get(<span class="number">0</span>).unwrap_or(<span class="number">0</span>);
-<a href=#876 id=876 data-nosnippet>876</a>            <span class="kw">let </span>max_v: u8 = row.get(<span class="number">1</span>).unwrap_or(<span class="number">0</span>);
-<a href=#877 id=877 data-nosnippet>877</a>            (min_v <span class="kw">as </span>i64, max_v <span class="kw">as </span>i64)
-<a href=#878 id=878 data-nosnippet>878</a>        }
-<a href=#879 id=879 data-nosnippet>879</a>        MsSQLTypeSystem::Smallint(<span class="kw">_</span>) =&gt; {
-<a href=#880 id=880 data-nosnippet>880</a>            <span class="kw">let </span>min_v: i16 = row.get(<span class="number">0</span>).unwrap_or(<span class="number">0</span>);
-<a href=#881 id=881 data-nosnippet>881</a>            <span class="kw">let </span>max_v: i16 = row.get(<span class="number">1</span>).unwrap_or(<span class="number">0</span>);
-<a href=#882 id=882 data-nosnippet>882</a>            (min_v <span class="kw">as </span>i64, max_v <span class="kw">as </span>i64)
-<a href=#883 id=883 data-nosnippet>883</a>        }
-<a href=#884 id=884 data-nosnippet>884</a>        MsSQLTypeSystem::Int(<span class="kw">_</span>) =&gt; {
-<a href=#885 id=885 data-nosnippet>885</a>            <span class="kw">let </span>min_v: i32 = row.get(<span class="number">0</span>).unwrap_or(<span class="number">0</span>);
-<a href=#886 id=886 data-nosnippet>886</a>            <span class="kw">let </span>max_v: i32 = row.get(<span class="number">1</span>).unwrap_or(<span class="number">0</span>);
-<a href=#887 id=887 data-nosnippet>887</a>            (min_v <span class="kw">as </span>i64, max_v <span class="kw">as </span>i64)
-<a href=#888 id=888 data-nosnippet>888</a>        }
-<a href=#889 id=889 data-nosnippet>889</a>        MsSQLTypeSystem::Bigint(<span class="kw">_</span>) =&gt; {
-<a href=#890 id=890 data-nosnippet>890</a>            <span class="kw">let </span>min_v: i64 = row.get(<span class="number">0</span>).unwrap_or(<span class="number">0</span>);
-<a href=#891 id=891 data-nosnippet>891</a>            <span class="kw">let </span>max_v: i64 = row.get(<span class="number">1</span>).unwrap_or(<span class="number">0</span>);
-<a href=#892 id=892 data-nosnippet>892</a>            (min_v, max_v)
-<a href=#893 id=893 data-nosnippet>893</a>        }
-<a href=#894 id=894 data-nosnippet>894</a>        MsSQLTypeSystem::Intn(<span class="kw">_</span>) =&gt; {
-<a href=#895 id=895 data-nosnippet>895</a>            <span class="kw">let </span>min_v: IntN = row.get(<span class="number">0</span>).unwrap_or(IntN(<span class="number">0</span>));
-<a href=#896 id=896 data-nosnippet>896</a>            <span class="kw">let </span>max_v: IntN = row.get(<span class="number">1</span>).unwrap_or(IntN(<span class="number">0</span>));
-<a href=#897 id=897 data-nosnippet>897</a>            (min_v.<span class="number">0</span>, max_v.<span class="number">0</span>)
-<a href=#898 id=898 data-nosnippet>898</a>        }
-<a href=#899 id=899 data-nosnippet>899</a>        MsSQLTypeSystem::Float24(<span class="kw">_</span>) =&gt; {
-<a href=#900 id=900 data-nosnippet>900</a>            <span class="kw">let </span>min_v: f32 = row.get(<span class="number">0</span>).unwrap_or(<span class="number">0.0</span>);
-<a href=#901 id=901 data-nosnippet>901</a>            <span class="kw">let </span>max_v: f32 = row.get(<span class="number">1</span>).unwrap_or(<span class="number">0.0</span>);
-<a href=#902 id=902 data-nosnippet>902</a>            (min_v <span class="kw">as </span>i64, max_v <span class="kw">as </span>i64)
-<a href=#903 id=903 data-nosnippet>903</a>        }
-<a href=#904 id=904 data-nosnippet>904</a>        MsSQLTypeSystem::Float53(<span class="kw">_</span>) =&gt; {
-<a href=#905 id=905 data-nosnippet>905</a>            <span class="kw">let </span>min_v: f64 = row.get(<span class="number">0</span>).unwrap_or(<span class="number">0.0</span>);
-<a href=#906 id=906 data-nosnippet>906</a>            <span class="kw">let </span>max_v: f64 = row.get(<span class="number">1</span>).unwrap_or(<span class="number">0.0</span>);
-<a href=#907 id=907 data-nosnippet>907</a>            (min_v <span class="kw">as </span>i64, max_v <span class="kw">as </span>i64)
-<a href=#908 id=908 data-nosnippet>908</a>        }
-<a href=#909 id=909 data-nosnippet>909</a>        MsSQLTypeSystem::Floatn(<span class="kw">_</span>) =&gt; {
-<a href=#910 id=910 data-nosnippet>910</a>            <span class="kw">let </span>min_v: FloatN = row.get(<span class="number">0</span>).unwrap_or(FloatN(<span class="number">0.0</span>));
-<a href=#911 id=911 data-nosnippet>911</a>            <span class="kw">let </span>max_v: FloatN = row.get(<span class="number">1</span>).unwrap_or(FloatN(<span class="number">0.0</span>));
-<a href=#912 id=912 data-nosnippet>912</a>            (min_v.<span class="number">0 </span><span class="kw">as </span>i64, max_v.<span class="number">0 </span><span class="kw">as </span>i64)
-<a href=#913 id=913 data-nosnippet>913</a>        }
-<a href=#914 id=914 data-nosnippet>914</a>        <span class="kw">_ </span>=&gt; <span class="macro">throw!</span>(<span class="macro">anyhow!</span>(
-<a href=#915 id=915 data-nosnippet>915</a>            <span class="string">"Partition can only be done on int or float columns"
-<a href=#916 id=916 data-nosnippet>916</a>        </span>)),
-<a href=#917 id=917 data-nosnippet>917</a>    };
-<a href=#918 id=918 data-nosnippet>918</a>
-<a href=#919 id=919 data-nosnippet>919</a>    (min_v, max_v)
-<a href=#920 id=920 data-nosnippet>920</a>}
-<a href=#921 id=921 data-nosnippet>921</a>
-<a href=#922 id=922 data-nosnippet>922</a><span class="attr">#[cfg(feature = <span class="string">"src_oracle"</span>)]
-<a href=#923 id=923 data-nosnippet>923</a>#[throws(ConnectorXOutError)]
-<a href=#924 id=924 data-nosnippet>924</a></span><span class="kw">fn </span>oracle_get_partition_range(
-<a href=#925 id=925 data-nosnippet>925</a>    conn: <span class="kw-2">&amp;</span>Url,
-<a href=#926 id=926 data-nosnippet>926</a>    query: <span class="kw-2">&amp;</span>str,
-<a href=#927 id=927 data-nosnippet>927</a>    col: <span class="kw-2">&amp;</span>str,
-<a href=#928 id=928 data-nosnippet>928</a>    pre_execution_queries: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>[String]&gt;,
-<a href=#929 id=929 data-nosnippet>929</a>) -&gt; (i64, i64) {
-<a href=#930 id=930 data-nosnippet>930</a>    <span class="kw">use </span><span class="kw">crate</span>::sources::Source;
-<a href=#931 id=931 data-nosnippet>931</a>    <span class="kw">let </span><span class="kw-2">mut </span>source = OracleSource::new(conn.as_str(), <span class="number">1</span>)<span class="question-mark">?</span>;
-<a href=#932 id=932 data-nosnippet>932</a>    source.set_pre_execution_queries(pre_execution_queries);
-<a href=#933 id=933 data-nosnippet>933</a>    <span class="kw">let </span>conn = source.get_conn()<span class="question-mark">?</span>;
-<a href=#934 id=934 data-nosnippet>934</a>    <span class="kw">let </span>range_query = get_partition_range_query(query, col, <span class="kw-2">&amp;</span>OracleDialect {})<span class="question-mark">?</span>;
-<a href=#935 id=935 data-nosnippet>935</a>    <span class="kw">let </span>row = conn.query_row(range_query.as_str(), <span class="kw-2">&amp;</span>[])<span class="question-mark">?</span>;
-<a href=#936 id=936 data-nosnippet>936</a>    <span class="kw">let </span>min_v: i64 = row.get(<span class="number">0</span>).unwrap_or(<span class="number">0</span>);
-<a href=#937 id=937 data-nosnippet>937</a>    <span class="kw">let </span>max_v: i64 = row.get(<span class="number">1</span>).unwrap_or(<span class="number">0</span>);
-<a href=#938 id=938 data-nosnippet>938</a>    (min_v, max_v)
-<a href=#939 id=939 data-nosnippet>939</a>}
-<a href=#940 id=940 data-nosnippet>940</a>
-<a href=#941 id=941 data-nosnippet>941</a><span class="attr">#[cfg(feature = <span class="string">"src_bigquery"</span>)]
-<a href=#942 id=942 data-nosnippet>942</a>#[throws(ConnectorXOutError)] </span><span class="comment">// TODO
-<a href=#943 id=943 data-nosnippet>943</a></span><span class="kw">fn </span>bigquery_get_partition_range(conn: <span class="kw-2">&amp;</span>Url, query: <span class="kw-2">&amp;</span>str, col: <span class="kw-2">&amp;</span>str) -&gt; (i64, i64) {
-<a href=#944 id=944 data-nosnippet>944</a>    <span class="kw">let </span>rt = Runtime::new().expect(<span class="string">"Failed to create runtime"</span>);
-<a href=#945 id=945 data-nosnippet>945</a>    <span class="kw">let </span>url = Url::parse(conn.as_str())<span class="question-mark">?</span>;
-<a href=#946 id=946 data-nosnippet>946</a>    <span class="kw">let </span>sa_key_path = url.path();
-<a href=#947 id=947 data-nosnippet>947</a>    <span class="kw">let </span>client = rt.block_on(gcp_bigquery_client::Client::from_service_account_key_file(
-<a href=#948 id=948 data-nosnippet>948</a>        sa_key_path,
-<a href=#949 id=949 data-nosnippet>949</a>    ))<span class="question-mark">?</span>;
-<a href=#950 id=950 data-nosnippet>950</a>
-<a href=#951 id=951 data-nosnippet>951</a>    <span class="kw">let </span>auth_data = std::fs::read_to_string(sa_key_path)<span class="question-mark">?</span>;
-<a href=#952 id=952 data-nosnippet>952</a>    <span class="kw">let </span>auth_json: serde_json::Value = serde_json::from_str(<span class="kw-2">&amp;</span>auth_data)<span class="question-mark">?</span>;
-<a href=#953 id=953 data-nosnippet>953</a>    <span class="kw">let </span>project_id = auth_json
-<a href=#954 id=954 data-nosnippet>954</a>        .get(<span class="string">"project_id"</span>)
-<a href=#955 id=955 data-nosnippet>955</a>        .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"Cannot get project_id from auth file"</span>))<span class="question-mark">?
-<a href=#956 id=956 data-nosnippet>956</a>        </span>.as_str()
-<a href=#957 id=957 data-nosnippet>957</a>        .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"Cannot get project_id as string from auth file"</span>))<span class="question-mark">?</span>;
-<a href=#958 id=958 data-nosnippet>958</a>    <span class="kw">let </span>range_query = get_partition_range_query(query, col, <span class="kw-2">&amp;</span>BigQueryDialect {})<span class="question-mark">?</span>;
-<a href=#959 id=959 data-nosnippet>959</a>
-<a href=#960 id=960 data-nosnippet>960</a>    <span class="kw">let </span>query_result = rt.block_on(client.job().query(
-<a href=#961 id=961 data-nosnippet>961</a>        project_id,
-<a href=#962 id=962 data-nosnippet>962</a>        gcp_bigquery_client::model::query_request::QueryRequest::new(range_query.as_str()),
-<a href=#963 id=963 data-nosnippet>963</a>    ))<span class="question-mark">?</span>;
-<a href=#964 id=964 data-nosnippet>964</a>    <span class="kw">let </span><span class="kw-2">mut </span>rs = gcp_bigquery_client::model::query_response::ResultSet::new_from_query_response(
-<a href=#965 id=965 data-nosnippet>965</a>        query_result,
-<a href=#966 id=966 data-nosnippet>966</a>    );
-<a href=#967 id=967 data-nosnippet>967</a>    rs.next_row();
-<a href=#968 id=968 data-nosnippet>968</a>    <span class="kw">let </span>min_v = rs.get_i64(<span class="number">0</span>)<span class="question-mark">?</span>.unwrap_or(<span class="number">0</span>);
-<a href=#969 id=969 data-nosnippet>969</a>    <span class="kw">let </span>max_v = rs.get_i64(<span class="number">1</span>)<span class="question-mark">?</span>.unwrap_or(<span class="number">0</span>);
-<a href=#970 id=970 data-nosnippet>970</a>
-<a href=#971 id=971 data-nosnippet>971</a>    (min_v, max_v)
-<a href=#972 id=972 data-nosnippet>972</a>}
-<a href=#973 id=973 data-nosnippet>973</a>
-<a href=#974 id=974 data-nosnippet>974</a><span class="attr">#[cfg(feature = <span class="string">"src_trino"</span>)]
-<a href=#975 id=975 data-nosnippet>975</a>#[throws(ConnectorXOutError)]
-<a href=#976 id=976 data-nosnippet>976</a></span><span class="kw">fn </span>trino_get_partition_range(conn: <span class="kw-2">&amp;</span>Url, query: <span class="kw-2">&amp;</span>str, col: <span class="kw-2">&amp;</span>str) -&gt; (i64, i64) {
-<a href=#977 id=977 data-nosnippet>977</a>    <span class="kw">use </span><span class="kw">crate</span>::sources::trino::{build_client_from_url, TrinoDialect, TrinoPartitionQueryResult};
-<a href=#978 id=978 data-nosnippet>978</a>
-<a href=#979 id=979 data-nosnippet>979</a>    <span class="kw">let </span>rt = Runtime::new().expect(<span class="string">"Failed to create runtime"</span>);
+<a href=#654 id=654 data-nosnippet>654</a>    // `connect_timeout` is not part of the file name.
+<a href=#655 id=655 data-nosnippet>655</a>    </span><span class="kw">let </span>(path, <span class="kw">_</span>) = <span class="kw">crate</span>::sources::sqlite::split_connect_timeout(<span class="kw-2">&amp;</span>conn.as_str()[<span class="number">9</span>..])<span class="question-mark">?</span>;
+<a href=#656 id=656 data-nosnippet>656</a>    <span class="kw">let </span>path = urlencoding::decode(<span class="kw-2">&amp;</span>path).map_err(|e| <span class="macro">anyhow!</span>(e))<span class="question-mark">?</span>;
+<a href=#657 id=657 data-nosnippet>657</a>    <span class="kw">let </span>conn = Connection::open(path.as_ref())<span class="question-mark">?</span>;
+<a href=#658 id=658 data-nosnippet>658</a>    <span class="comment">// SQLite only optimize min max queries when there is only one aggregation
+<a href=#659 id=659 data-nosnippet>659</a>    // https://www.sqlite.org/optoverview.html#minmax
+<a href=#660 id=660 data-nosnippet>660</a>    </span><span class="kw">let </span>(min_query, max_query) = get_partition_range_query_sep(query, col, <span class="kw-2">&amp;</span>SQLiteDialect {})<span class="question-mark">?</span>;
+<a href=#661 id=661 data-nosnippet>661</a>    <span class="kw">let </span><span class="kw-2">mut </span>error = <span class="prelude-val">None</span>;
+<a href=#662 id=662 data-nosnippet>662</a>    <span class="kw">let </span>min_v = conn.query_row(min_query.as_str(), [], |row| {
+<a href=#663 id=663 data-nosnippet>663</a>        <span class="comment">// declare type for count query will be None, only need to check the returned value type
+<a href=#664 id=664 data-nosnippet>664</a>        </span><span class="kw">let </span>col_type = row.get_ref(<span class="number">0</span>)<span class="question-mark">?</span>.data_type();
+<a href=#665 id=665 data-nosnippet>665</a>        <span class="kw">match </span>col_type {
+<a href=#666 id=666 data-nosnippet>666</a>            Type::Integer =&gt; row.get(<span class="number">0</span>),
+<a href=#667 id=667 data-nosnippet>667</a>            Type::Real =&gt; {
+<a href=#668 id=668 data-nosnippet>668</a>                <span class="kw">let </span>v: f64 = row.get(<span class="number">0</span>)<span class="question-mark">?</span>;
+<a href=#669 id=669 data-nosnippet>669</a>                <span class="prelude-val">Ok</span>(v <span class="kw">as </span>i64)
+<a href=#670 id=670 data-nosnippet>670</a>            }
+<a href=#671 id=671 data-nosnippet>671</a>            Type::Null =&gt; <span class="prelude-val">Ok</span>(<span class="number">0</span>),
+<a href=#672 id=672 data-nosnippet>672</a>            <span class="kw">_ </span>=&gt; {
+<a href=#673 id=673 data-nosnippet>673</a>                error = <span class="prelude-val">Some</span>(<span class="macro">anyhow!</span>(<span class="string">"Partition can only be done on integer columns"</span>));
+<a href=#674 id=674 data-nosnippet>674</a>                <span class="prelude-val">Ok</span>(<span class="number">0</span>)
+<a href=#675 id=675 data-nosnippet>675</a>            }
+<a href=#676 id=676 data-nosnippet>676</a>        }
+<a href=#677 id=677 data-nosnippet>677</a>    })<span class="question-mark">?</span>;
+<a href=#678 id=678 data-nosnippet>678</a>    <span class="kw">match </span>error {
+<a href=#679 id=679 data-nosnippet>679</a>        <span class="prelude-val">None </span>=&gt; {}
+<a href=#680 id=680 data-nosnippet>680</a>        <span class="prelude-val">Some</span>(e) =&gt; <span class="macro">throw!</span>(e),
+<a href=#681 id=681 data-nosnippet>681</a>    }
+<a href=#682 id=682 data-nosnippet>682</a>    <span class="kw">let </span>max_v = conn.query_row(max_query.as_str(), [], |row| {
+<a href=#683 id=683 data-nosnippet>683</a>        <span class="kw">let </span>col_type = row.get_ref(<span class="number">0</span>)<span class="question-mark">?</span>.data_type();
+<a href=#684 id=684 data-nosnippet>684</a>        <span class="kw">match </span>col_type {
+<a href=#685 id=685 data-nosnippet>685</a>            Type::Integer =&gt; row.get(<span class="number">0</span>),
+<a href=#686 id=686 data-nosnippet>686</a>            Type::Real =&gt; {
+<a href=#687 id=687 data-nosnippet>687</a>                <span class="kw">let </span>v: f64 = row.get(<span class="number">0</span>)<span class="question-mark">?</span>;
+<a href=#688 id=688 data-nosnippet>688</a>                <span class="prelude-val">Ok</span>(v <span class="kw">as </span>i64)
+<a href=#689 id=689 data-nosnippet>689</a>            }
+<a href=#690 id=690 data-nosnippet>690</a>            Type::Null =&gt; <span class="prelude-val">Ok</span>(<span class="number">0</span>),
+<a href=#691 id=691 data-nosnippet>691</a>            <span class="kw">_ </span>=&gt; {
+<a href=#692 id=692 data-nosnippet>692</a>                error = <span class="prelude-val">Some</span>(<span class="macro">anyhow!</span>(<span class="string">"Partition can only be done on integer columns"</span>));
+<a href=#693 id=693 data-nosnippet>693</a>                <span class="prelude-val">Ok</span>(<span class="number">0</span>)
+<a href=#694 id=694 data-nosnippet>694</a>            }
+<a href=#695 id=695 data-nosnippet>695</a>        }
+<a href=#696 id=696 data-nosnippet>696</a>    })<span class="question-mark">?</span>;
+<a href=#697 id=697 data-nosnippet>697</a>    <span class="kw">match </span>error {
+<a href=#698 id=698 data-nosnippet>698</a>        <span class="prelude-val">None </span>=&gt; {}
+<a href=#699 id=699 data-nosnippet>699</a>        <span class="prelude-val">Some</span>(e) =&gt; <span class="macro">throw!</span>(e),
+<a href=#700 id=700 data-nosnippet>700</a>    }
+<a href=#701 id=701 data-nosnippet>701</a>
+<a href=#702 id=702 data-nosnippet>702</a>    (min_v, max_v)
+<a href=#703 id=703 data-nosnippet>703</a>}
+<a href=#704 id=704 data-nosnippet>704</a>
+<a href=#705 id=705 data-nosnippet>705</a><span class="attr">#[cfg(feature = <span class="string">"src_mysql"</span>)]
+<a href=#706 id=706 data-nosnippet>706</a>#[throws(ConnectorXOutError)]
+<a href=#707 id=707 data-nosnippet>707</a></span><span class="kw">fn </span>mysql_get_partition_range(
+<a href=#708 id=708 data-nosnippet>708</a>    conn: <span class="kw-2">&amp;</span>Url,
+<a href=#709 id=709 data-nosnippet>709</a>    query: <span class="kw-2">&amp;</span>str,
+<a href=#710 id=710 data-nosnippet>710</a>    col: <span class="kw-2">&amp;</span>str,
+<a href=#711 id=711 data-nosnippet>711</a>    pre_execution_queries: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>[String]&gt;,
+<a href=#712 id=712 data-nosnippet>712</a>) -&gt; (i64, i64) {
+<a href=#713 id=713 data-nosnippet>713</a>    <span class="comment">// One connection: `Pool::new` would open the driver's default minimum of 10, one after
+<a href=#714 id=714 data-nosnippet>714</a>    // another, before handing out the first. Over a network that is most of a partitioned
+<a href=#715 id=715 data-nosnippet>715</a>    // read's fixed cost (#1240).
+<a href=#716 id=716 data-nosnippet>716</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>conn = Conn::new(build_opts(conn.as_str())<span class="question-mark">?</span>)<span class="question-mark">?</span>;
+<a href=#717 id=717 data-nosnippet>717</a>    <span class="kw">for </span>pre_query <span class="kw">in </span>pre_execution_queries.unwrap_or_default() {
+<a href=#718 id=718 data-nosnippet>718</a>        conn.query_drop(pre_query)<span class="question-mark">?</span>;
+<a href=#719 id=719 data-nosnippet>719</a>    }
+<a href=#720 id=720 data-nosnippet>720</a>    <span class="kw">let </span>range_query = get_partition_range_query(query, col, <span class="kw-2">&amp;</span>MySqlDialect {})<span class="question-mark">?</span>;
+<a href=#721 id=721 data-nosnippet>721</a>    <span class="kw">let </span>row: Row = conn
+<a href=#722 id=722 data-nosnippet>722</a>        .query_first(range_query)<span class="question-mark">?
+<a href=#723 id=723 data-nosnippet>723</a>        </span>.ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: no row returns"</span>))<span class="question-mark">?</span>;
+<a href=#724 id=724 data-nosnippet>724</a>
+<a href=#725 id=725 data-nosnippet>725</a>    <span class="kw">let </span>col_type = MySQLTypeSystem::from((
+<a href=#726 id=726 data-nosnippet>726</a>        <span class="kw-2">&amp;</span>row.columns()[<span class="number">0</span>].column_type(),
+<a href=#727 id=727 data-nosnippet>727</a>        <span class="kw-2">&amp;</span>row.columns()[<span class="number">0</span>].flags(),
+<a href=#728 id=728 data-nosnippet>728</a>        row.columns()[<span class="number">0</span>].character_set(),
+<a href=#729 id=729 data-nosnippet>729</a>    ));
+<a href=#730 id=730 data-nosnippet>730</a>
+<a href=#731 id=731 data-nosnippet>731</a>    <span class="kw">let </span>(min_v, max_v) = <span class="kw">match </span>col_type {
+<a href=#732 id=732 data-nosnippet>732</a>        MySQLTypeSystem::Tiny(<span class="kw">_</span>) =&gt; {
+<a href=#733 id=733 data-nosnippet>733</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;i8&gt; = row
+<a href=#734 id=734 data-nosnippet>734</a>                .get(<span class="number">0</span>)
+<a href=#735 id=735 data-nosnippet>735</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
+<a href=#736 id=736 data-nosnippet>736</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;i8&gt; = row
+<a href=#737 id=737 data-nosnippet>737</a>                .get(<span class="number">1</span>)
+<a href=#738 id=738 data-nosnippet>738</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
+<a href=#739 id=739 data-nosnippet>739</a>            (min_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64)
+<a href=#740 id=740 data-nosnippet>740</a>        }
+<a href=#741 id=741 data-nosnippet>741</a>        MySQLTypeSystem::Short(<span class="kw">_</span>) =&gt; {
+<a href=#742 id=742 data-nosnippet>742</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;i16&gt; = row
+<a href=#743 id=743 data-nosnippet>743</a>                .get(<span class="number">0</span>)
+<a href=#744 id=744 data-nosnippet>744</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
+<a href=#745 id=745 data-nosnippet>745</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;i16&gt; = row
+<a href=#746 id=746 data-nosnippet>746</a>                .get(<span class="number">1</span>)
+<a href=#747 id=747 data-nosnippet>747</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
+<a href=#748 id=748 data-nosnippet>748</a>            (min_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64)
+<a href=#749 id=749 data-nosnippet>749</a>        }
+<a href=#750 id=750 data-nosnippet>750</a>        MySQLTypeSystem::Int24(<span class="kw">_</span>) =&gt; {
+<a href=#751 id=751 data-nosnippet>751</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;i32&gt; = row
+<a href=#752 id=752 data-nosnippet>752</a>                .get(<span class="number">0</span>)
+<a href=#753 id=753 data-nosnippet>753</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
+<a href=#754 id=754 data-nosnippet>754</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;i32&gt; = row
+<a href=#755 id=755 data-nosnippet>755</a>                .get(<span class="number">1</span>)
+<a href=#756 id=756 data-nosnippet>756</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
+<a href=#757 id=757 data-nosnippet>757</a>            (min_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64)
+<a href=#758 id=758 data-nosnippet>758</a>        }
+<a href=#759 id=759 data-nosnippet>759</a>        MySQLTypeSystem::Long(<span class="kw">_</span>) =&gt; {
+<a href=#760 id=760 data-nosnippet>760</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;i64&gt; = row
+<a href=#761 id=761 data-nosnippet>761</a>                .get(<span class="number">0</span>)
+<a href=#762 id=762 data-nosnippet>762</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
+<a href=#763 id=763 data-nosnippet>763</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;i64&gt; = row
+<a href=#764 id=764 data-nosnippet>764</a>                .get(<span class="number">1</span>)
+<a href=#765 id=765 data-nosnippet>765</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
+<a href=#766 id=766 data-nosnippet>766</a>            (min_v.unwrap_or(<span class="number">0</span>), max_v.unwrap_or(<span class="number">0</span>))
+<a href=#767 id=767 data-nosnippet>767</a>        }
+<a href=#768 id=768 data-nosnippet>768</a>        MySQLTypeSystem::LongLong(<span class="kw">_</span>) =&gt; {
+<a href=#769 id=769 data-nosnippet>769</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;i64&gt; = row
+<a href=#770 id=770 data-nosnippet>770</a>                .get(<span class="number">0</span>)
+<a href=#771 id=771 data-nosnippet>771</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
+<a href=#772 id=772 data-nosnippet>772</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;i64&gt; = row
+<a href=#773 id=773 data-nosnippet>773</a>                .get(<span class="number">1</span>)
+<a href=#774 id=774 data-nosnippet>774</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
+<a href=#775 id=775 data-nosnippet>775</a>            (min_v.unwrap_or(<span class="number">0</span>), max_v.unwrap_or(<span class="number">0</span>))
+<a href=#776 id=776 data-nosnippet>776</a>        }
+<a href=#777 id=777 data-nosnippet>777</a>        MySQLTypeSystem::UTiny(<span class="kw">_</span>) =&gt; {
+<a href=#778 id=778 data-nosnippet>778</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;u8&gt; = row
+<a href=#779 id=779 data-nosnippet>779</a>                .get(<span class="number">0</span>)
+<a href=#780 id=780 data-nosnippet>780</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
+<a href=#781 id=781 data-nosnippet>781</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;u8&gt; = row
+<a href=#782 id=782 data-nosnippet>782</a>                .get(<span class="number">1</span>)
+<a href=#783 id=783 data-nosnippet>783</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
+<a href=#784 id=784 data-nosnippet>784</a>            (min_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64)
+<a href=#785 id=785 data-nosnippet>785</a>        }
+<a href=#786 id=786 data-nosnippet>786</a>        MySQLTypeSystem::UShort(<span class="kw">_</span>) =&gt; {
+<a href=#787 id=787 data-nosnippet>787</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;u16&gt; = row
+<a href=#788 id=788 data-nosnippet>788</a>                .get(<span class="number">0</span>)
+<a href=#789 id=789 data-nosnippet>789</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
+<a href=#790 id=790 data-nosnippet>790</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;u16&gt; = row
+<a href=#791 id=791 data-nosnippet>791</a>                .get(<span class="number">1</span>)
+<a href=#792 id=792 data-nosnippet>792</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
+<a href=#793 id=793 data-nosnippet>793</a>            (min_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64)
+<a href=#794 id=794 data-nosnippet>794</a>        }
+<a href=#795 id=795 data-nosnippet>795</a>        MySQLTypeSystem::UInt24(<span class="kw">_</span>) =&gt; {
+<a href=#796 id=796 data-nosnippet>796</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;u32&gt; = row
+<a href=#797 id=797 data-nosnippet>797</a>                .get(<span class="number">0</span>)
+<a href=#798 id=798 data-nosnippet>798</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
+<a href=#799 id=799 data-nosnippet>799</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;u32&gt; = row
+<a href=#800 id=800 data-nosnippet>800</a>                .get(<span class="number">1</span>)
+<a href=#801 id=801 data-nosnippet>801</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
+<a href=#802 id=802 data-nosnippet>802</a>            (min_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64)
+<a href=#803 id=803 data-nosnippet>803</a>        }
+<a href=#804 id=804 data-nosnippet>804</a>        MySQLTypeSystem::ULong(<span class="kw">_</span>) =&gt; {
+<a href=#805 id=805 data-nosnippet>805</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;u32&gt; = row
+<a href=#806 id=806 data-nosnippet>806</a>                .get(<span class="number">0</span>)
+<a href=#807 id=807 data-nosnippet>807</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
+<a href=#808 id=808 data-nosnippet>808</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;u32&gt; = row
+<a href=#809 id=809 data-nosnippet>809</a>                .get(<span class="number">1</span>)
+<a href=#810 id=810 data-nosnippet>810</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
+<a href=#811 id=811 data-nosnippet>811</a>            (min_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64)
+<a href=#812 id=812 data-nosnippet>812</a>        }
+<a href=#813 id=813 data-nosnippet>813</a>        MySQLTypeSystem::ULongLong(<span class="kw">_</span>) =&gt; {
+<a href=#814 id=814 data-nosnippet>814</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;u64&gt; = row
+<a href=#815 id=815 data-nosnippet>815</a>                .get(<span class="number">0</span>)
+<a href=#816 id=816 data-nosnippet>816</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
+<a href=#817 id=817 data-nosnippet>817</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;u64&gt; = row
+<a href=#818 id=818 data-nosnippet>818</a>                .get(<span class="number">1</span>)
+<a href=#819 id=819 data-nosnippet>819</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
+<a href=#820 id=820 data-nosnippet>820</a>            (min_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0</span>) <span class="kw">as </span>i64)
+<a href=#821 id=821 data-nosnippet>821</a>        }
+<a href=#822 id=822 data-nosnippet>822</a>        MySQLTypeSystem::Float(<span class="kw">_</span>) =&gt; {
+<a href=#823 id=823 data-nosnippet>823</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;f32&gt; = row
+<a href=#824 id=824 data-nosnippet>824</a>                .get(<span class="number">0</span>)
+<a href=#825 id=825 data-nosnippet>825</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
+<a href=#826 id=826 data-nosnippet>826</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;f32&gt; = row
+<a href=#827 id=827 data-nosnippet>827</a>                .get(<span class="number">1</span>)
+<a href=#828 id=828 data-nosnippet>828</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
+<a href=#829 id=829 data-nosnippet>829</a>            (min_v.unwrap_or(<span class="number">0.0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0.0</span>) <span class="kw">as </span>i64)
+<a href=#830 id=830 data-nosnippet>830</a>        }
+<a href=#831 id=831 data-nosnippet>831</a>        MySQLTypeSystem::Double(<span class="kw">_</span>) =&gt; {
+<a href=#832 id=832 data-nosnippet>832</a>            <span class="kw">let </span>min_v: <span class="prelude-ty">Option</span>&lt;f64&gt; = row
+<a href=#833 id=833 data-nosnippet>833</a>                .get(<span class="number">0</span>)
+<a href=#834 id=834 data-nosnippet>834</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get min value"</span>))<span class="question-mark">?</span>;
+<a href=#835 id=835 data-nosnippet>835</a>            <span class="kw">let </span>max_v: <span class="prelude-ty">Option</span>&lt;f64&gt; = row
+<a href=#836 id=836 data-nosnippet>836</a>                .get(<span class="number">1</span>)
+<a href=#837 id=837 data-nosnippet>837</a>                .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"mysql range: cannot get max value"</span>))<span class="question-mark">?</span>;
+<a href=#838 id=838 data-nosnippet>838</a>            (min_v.unwrap_or(<span class="number">0.0</span>) <span class="kw">as </span>i64, max_v.unwrap_or(<span class="number">0.0</span>) <span class="kw">as </span>i64)
+<a href=#839 id=839 data-nosnippet>839</a>        }
+<a href=#840 id=840 data-nosnippet>840</a>        <span class="kw">_ </span>=&gt; <span class="macro">throw!</span>(<span class="macro">anyhow!</span>(<span class="string">"Partition can only be done on int columns"</span>)),
+<a href=#841 id=841 data-nosnippet>841</a>    };
+<a href=#842 id=842 data-nosnippet>842</a>
+<a href=#843 id=843 data-nosnippet>843</a>    (min_v, max_v)
+<a href=#844 id=844 data-nosnippet>844</a>}
+<a href=#845 id=845 data-nosnippet>845</a>
+<a href=#846 id=846 data-nosnippet>846</a><span class="attr">#[cfg(feature = <span class="string">"src_mssql_tiberius"</span>)]
+<a href=#847 id=847 data-nosnippet>847</a>#[throws(ConnectorXOutError)]
+<a href=#848 id=848 data-nosnippet>848</a></span><span class="kw">fn </span>mssql_get_partition_range(
+<a href=#849 id=849 data-nosnippet>849</a>    conn: <span class="kw-2">&amp;</span>Url,
+<a href=#850 id=850 data-nosnippet>850</a>    query: <span class="kw-2">&amp;</span>str,
+<a href=#851 id=851 data-nosnippet>851</a>    col: <span class="kw-2">&amp;</span>str,
+<a href=#852 id=852 data-nosnippet>852</a>    pre_execution_queries: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>[String]&gt;,
+<a href=#853 id=853 data-nosnippet>853</a>) -&gt; (i64, i64) {
+<a href=#854 id=854 data-nosnippet>854</a>    <span class="kw">let </span>rt = Runtime::new().expect(<span class="string">"Failed to create runtime"</span>);
+<a href=#855 id=855 data-nosnippet>855</a>    <span class="kw">let </span>config = mssql_config(conn)<span class="question-mark">?</span>;
+<a href=#856 id=856 data-nosnippet>856</a>    <span class="kw">let </span>tcp = rt.block_on(TcpStream::connect(config.get_addr()))<span class="question-mark">?</span>;
+<a href=#857 id=857 data-nosnippet>857</a>    tcp.set_nodelay(<span class="bool-val">true</span>)<span class="question-mark">?</span>;
+<a href=#858 id=858 data-nosnippet>858</a>
+<a href=#859 id=859 data-nosnippet>859</a>    <span class="kw">let </span><span class="kw-2">mut </span>client = rt.block_on(Client::connect(config, tcp.compat_write()))<span class="question-mark">?</span>;
+<a href=#860 id=860 data-nosnippet>860</a>    <span class="kw">for </span>pre_query <span class="kw">in </span>pre_execution_queries.unwrap_or_default() {
+<a href=#861 id=861 data-nosnippet>861</a>        rt.block_on(<span class="kw">async </span>{
+<a href=#862 id=862 data-nosnippet>862</a>            client
+<a href=#863 id=863 data-nosnippet>863</a>                .simple_query(pre_query.as_str())
+<a href=#864 id=864 data-nosnippet>864</a>                .<span class="kw">await</span><span class="question-mark">?
+<a href=#865 id=865 data-nosnippet>865</a>                </span>.into_results()
+<a href=#866 id=866 data-nosnippet>866</a>                .<span class="kw">await
+<a href=#867 id=867 data-nosnippet>867</a>        </span>})<span class="question-mark">?</span>;
+<a href=#868 id=868 data-nosnippet>868</a>    }
+<a href=#869 id=869 data-nosnippet>869</a>
+<a href=#870 id=870 data-nosnippet>870</a>    <span class="kw">let </span>range_query = get_partition_range_query(query, col, <span class="kw-2">&amp;</span>MsSqlDialect {})<span class="question-mark">?</span>;
+<a href=#871 id=871 data-nosnippet>871</a>    <span class="kw">let </span>query_result = rt.block_on(client.query(range_query.as_str(), <span class="kw-2">&amp;</span>[]))<span class="question-mark">?</span>;
+<a href=#872 id=872 data-nosnippet>872</a>    <span class="kw">let </span>row = rt.block_on(query_result.into_row())<span class="question-mark">?</span>.unwrap();
+<a href=#873 id=873 data-nosnippet>873</a>
+<a href=#874 id=874 data-nosnippet>874</a>    <span class="kw">let </span>col_type = MsSQLTypeSystem::from(<span class="kw-2">&amp;</span>row.columns()[<span class="number">0</span>].column_type());
+<a href=#875 id=875 data-nosnippet>875</a>    <span class="kw">let </span>(min_v, max_v) = <span class="kw">match </span>col_type {
+<a href=#876 id=876 data-nosnippet>876</a>        MsSQLTypeSystem::Tinyint(<span class="kw">_</span>) =&gt; {
+<a href=#877 id=877 data-nosnippet>877</a>            <span class="kw">let </span>min_v: u8 = row.get(<span class="number">0</span>).unwrap_or(<span class="number">0</span>);
+<a href=#878 id=878 data-nosnippet>878</a>            <span class="kw">let </span>max_v: u8 = row.get(<span class="number">1</span>).unwrap_or(<span class="number">0</span>);
+<a href=#879 id=879 data-nosnippet>879</a>            (min_v <span class="kw">as </span>i64, max_v <span class="kw">as </span>i64)
+<a href=#880 id=880 data-nosnippet>880</a>        }
+<a href=#881 id=881 data-nosnippet>881</a>        MsSQLTypeSystem::Smallint(<span class="kw">_</span>) =&gt; {
+<a href=#882 id=882 data-nosnippet>882</a>            <span class="kw">let </span>min_v: i16 = row.get(<span class="number">0</span>).unwrap_or(<span class="number">0</span>);
+<a href=#883 id=883 data-nosnippet>883</a>            <span class="kw">let </span>max_v: i16 = row.get(<span class="number">1</span>).unwrap_or(<span class="number">0</span>);
+<a href=#884 id=884 data-nosnippet>884</a>            (min_v <span class="kw">as </span>i64, max_v <span class="kw">as </span>i64)
+<a href=#885 id=885 data-nosnippet>885</a>        }
+<a href=#886 id=886 data-nosnippet>886</a>        MsSQLTypeSystem::Int(<span class="kw">_</span>) =&gt; {
+<a href=#887 id=887 data-nosnippet>887</a>            <span class="kw">let </span>min_v: i32 = row.get(<span class="number">0</span>).unwrap_or(<span class="number">0</span>);
+<a href=#888 id=888 data-nosnippet>888</a>            <span class="kw">let </span>max_v: i32 = row.get(<span class="number">1</span>).unwrap_or(<span class="number">0</span>);
+<a href=#889 id=889 data-nosnippet>889</a>            (min_v <span class="kw">as </span>i64, max_v <span class="kw">as </span>i64)
+<a href=#890 id=890 data-nosnippet>890</a>        }
+<a href=#891 id=891 data-nosnippet>891</a>        MsSQLTypeSystem::Bigint(<span class="kw">_</span>) =&gt; {
+<a href=#892 id=892 data-nosnippet>892</a>            <span class="kw">let </span>min_v: i64 = row.get(<span class="number">0</span>).unwrap_or(<span class="number">0</span>);
+<a href=#893 id=893 data-nosnippet>893</a>            <span class="kw">let </span>max_v: i64 = row.get(<span class="number">1</span>).unwrap_or(<span class="number">0</span>);
+<a href=#894 id=894 data-nosnippet>894</a>            (min_v, max_v)
+<a href=#895 id=895 data-nosnippet>895</a>        }
+<a href=#896 id=896 data-nosnippet>896</a>        MsSQLTypeSystem::Intn(<span class="kw">_</span>) =&gt; {
+<a href=#897 id=897 data-nosnippet>897</a>            <span class="kw">let </span>min_v: IntN = row.get(<span class="number">0</span>).unwrap_or(IntN(<span class="number">0</span>));
+<a href=#898 id=898 data-nosnippet>898</a>            <span class="kw">let </span>max_v: IntN = row.get(<span class="number">1</span>).unwrap_or(IntN(<span class="number">0</span>));
+<a href=#899 id=899 data-nosnippet>899</a>            (min_v.<span class="number">0</span>, max_v.<span class="number">0</span>)
+<a href=#900 id=900 data-nosnippet>900</a>        }
+<a href=#901 id=901 data-nosnippet>901</a>        MsSQLTypeSystem::Float24(<span class="kw">_</span>) =&gt; {
+<a href=#902 id=902 data-nosnippet>902</a>            <span class="kw">let </span>min_v: f32 = row.get(<span class="number">0</span>).unwrap_or(<span class="number">0.0</span>);
+<a href=#903 id=903 data-nosnippet>903</a>            <span class="kw">let </span>max_v: f32 = row.get(<span class="number">1</span>).unwrap_or(<span class="number">0.0</span>);
+<a href=#904 id=904 data-nosnippet>904</a>            (min_v <span class="kw">as </span>i64, max_v <span class="kw">as </span>i64)
+<a href=#905 id=905 data-nosnippet>905</a>        }
+<a href=#906 id=906 data-nosnippet>906</a>        MsSQLTypeSystem::Float53(<span class="kw">_</span>) =&gt; {
+<a href=#907 id=907 data-nosnippet>907</a>            <span class="kw">let </span>min_v: f64 = row.get(<span class="number">0</span>).unwrap_or(<span class="number">0.0</span>);
+<a href=#908 id=908 data-nosnippet>908</a>            <span class="kw">let </span>max_v: f64 = row.get(<span class="number">1</span>).unwrap_or(<span class="number">0.0</span>);
+<a href=#909 id=909 data-nosnippet>909</a>            (min_v <span class="kw">as </span>i64, max_v <span class="kw">as </span>i64)
+<a href=#910 id=910 data-nosnippet>910</a>        }
+<a href=#911 id=911 data-nosnippet>911</a>        MsSQLTypeSystem::Floatn(<span class="kw">_</span>) =&gt; {
+<a href=#912 id=912 data-nosnippet>912</a>            <span class="kw">let </span>min_v: FloatN = row.get(<span class="number">0</span>).unwrap_or(FloatN(<span class="number">0.0</span>));
+<a href=#913 id=913 data-nosnippet>913</a>            <span class="kw">let </span>max_v: FloatN = row.get(<span class="number">1</span>).unwrap_or(FloatN(<span class="number">0.0</span>));
+<a href=#914 id=914 data-nosnippet>914</a>            (min_v.<span class="number">0 </span><span class="kw">as </span>i64, max_v.<span class="number">0 </span><span class="kw">as </span>i64)
+<a href=#915 id=915 data-nosnippet>915</a>        }
+<a href=#916 id=916 data-nosnippet>916</a>        <span class="kw">_ </span>=&gt; <span class="macro">throw!</span>(<span class="macro">anyhow!</span>(
+<a href=#917 id=917 data-nosnippet>917</a>            <span class="string">"Partition can only be done on int or float columns"
+<a href=#918 id=918 data-nosnippet>918</a>        </span>)),
+<a href=#919 id=919 data-nosnippet>919</a>    };
+<a href=#920 id=920 data-nosnippet>920</a>
+<a href=#921 id=921 data-nosnippet>921</a>    (min_v, max_v)
+<a href=#922 id=922 data-nosnippet>922</a>}
+<a href=#923 id=923 data-nosnippet>923</a>
+<a href=#924 id=924 data-nosnippet>924</a><span class="attr">#[cfg(feature = <span class="string">"src_oracle"</span>)]
+<a href=#925 id=925 data-nosnippet>925</a>#[throws(ConnectorXOutError)]
+<a href=#926 id=926 data-nosnippet>926</a></span><span class="kw">fn </span>oracle_get_partition_range(
+<a href=#927 id=927 data-nosnippet>927</a>    conn: <span class="kw-2">&amp;</span>Url,
+<a href=#928 id=928 data-nosnippet>928</a>    query: <span class="kw-2">&amp;</span>str,
+<a href=#929 id=929 data-nosnippet>929</a>    col: <span class="kw-2">&amp;</span>str,
+<a href=#930 id=930 data-nosnippet>930</a>    pre_execution_queries: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>[String]&gt;,
+<a href=#931 id=931 data-nosnippet>931</a>) -&gt; (i64, i64) {
+<a href=#932 id=932 data-nosnippet>932</a>    <span class="kw">use </span><span class="kw">crate</span>::sources::Source;
+<a href=#933 id=933 data-nosnippet>933</a>    <span class="kw">let </span><span class="kw-2">mut </span>source = OracleSource::new(conn.as_str(), <span class="number">1</span>)<span class="question-mark">?</span>;
+<a href=#934 id=934 data-nosnippet>934</a>    source.set_pre_execution_queries(pre_execution_queries);
+<a href=#935 id=935 data-nosnippet>935</a>    <span class="kw">let </span>conn = source.get_conn()<span class="question-mark">?</span>;
+<a href=#936 id=936 data-nosnippet>936</a>    <span class="kw">let </span>range_query = get_partition_range_query(query, col, <span class="kw-2">&amp;</span>OracleDialect {})<span class="question-mark">?</span>;
+<a href=#937 id=937 data-nosnippet>937</a>    <span class="kw">let </span>row = conn.query_row(range_query.as_str(), <span class="kw-2">&amp;</span>[])<span class="question-mark">?</span>;
+<a href=#938 id=938 data-nosnippet>938</a>    <span class="kw">let </span>min_v: i64 = row.get(<span class="number">0</span>).unwrap_or(<span class="number">0</span>);
+<a href=#939 id=939 data-nosnippet>939</a>    <span class="kw">let </span>max_v: i64 = row.get(<span class="number">1</span>).unwrap_or(<span class="number">0</span>);
+<a href=#940 id=940 data-nosnippet>940</a>    (min_v, max_v)
+<a href=#941 id=941 data-nosnippet>941</a>}
+<a href=#942 id=942 data-nosnippet>942</a>
+<a href=#943 id=943 data-nosnippet>943</a><span class="attr">#[cfg(feature = <span class="string">"src_bigquery"</span>)]
+<a href=#944 id=944 data-nosnippet>944</a>#[throws(ConnectorXOutError)] </span><span class="comment">// TODO
+<a href=#945 id=945 data-nosnippet>945</a></span><span class="kw">fn </span>bigquery_get_partition_range(conn: <span class="kw-2">&amp;</span>Url, query: <span class="kw-2">&amp;</span>str, col: <span class="kw-2">&amp;</span>str) -&gt; (i64, i64) {
+<a href=#946 id=946 data-nosnippet>946</a>    <span class="kw">let </span>rt = Runtime::new().expect(<span class="string">"Failed to create runtime"</span>);
+<a href=#947 id=947 data-nosnippet>947</a>    <span class="kw">let </span>url = Url::parse(conn.as_str())<span class="question-mark">?</span>;
+<a href=#948 id=948 data-nosnippet>948</a>    <span class="kw">let </span>sa_key_path = url.path();
+<a href=#949 id=949 data-nosnippet>949</a>    <span class="kw">let </span>client = rt.block_on(gcp_bigquery_client::Client::from_service_account_key_file(
+<a href=#950 id=950 data-nosnippet>950</a>        sa_key_path,
+<a href=#951 id=951 data-nosnippet>951</a>    ))<span class="question-mark">?</span>;
+<a href=#952 id=952 data-nosnippet>952</a>
+<a href=#953 id=953 data-nosnippet>953</a>    <span class="kw">let </span>auth_data = std::fs::read_to_string(sa_key_path)<span class="question-mark">?</span>;
+<a href=#954 id=954 data-nosnippet>954</a>    <span class="kw">let </span>auth_json: serde_json::Value = serde_json::from_str(<span class="kw-2">&amp;</span>auth_data)<span class="question-mark">?</span>;
+<a href=#955 id=955 data-nosnippet>955</a>    <span class="kw">let </span>project_id = auth_json
+<a href=#956 id=956 data-nosnippet>956</a>        .get(<span class="string">"project_id"</span>)
+<a href=#957 id=957 data-nosnippet>957</a>        .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"Cannot get project_id from auth file"</span>))<span class="question-mark">?
+<a href=#958 id=958 data-nosnippet>958</a>        </span>.as_str()
+<a href=#959 id=959 data-nosnippet>959</a>        .ok_or_else(|| <span class="macro">anyhow!</span>(<span class="string">"Cannot get project_id as string from auth file"</span>))<span class="question-mark">?</span>;
+<a href=#960 id=960 data-nosnippet>960</a>    <span class="kw">let </span>range_query = get_partition_range_query(query, col, <span class="kw-2">&amp;</span>BigQueryDialect {})<span class="question-mark">?</span>;
+<a href=#961 id=961 data-nosnippet>961</a>
+<a href=#962 id=962 data-nosnippet>962</a>    <span class="kw">let </span>query_result = rt.block_on(client.job().query(
+<a href=#963 id=963 data-nosnippet>963</a>        project_id,
+<a href=#964 id=964 data-nosnippet>964</a>        gcp_bigquery_client::model::query_request::QueryRequest::new(range_query.as_str()),
+<a href=#965 id=965 data-nosnippet>965</a>    ))<span class="question-mark">?</span>;
+<a href=#966 id=966 data-nosnippet>966</a>    <span class="kw">let </span><span class="kw-2">mut </span>rs = gcp_bigquery_client::model::query_response::ResultSet::new_from_query_response(
+<a href=#967 id=967 data-nosnippet>967</a>        query_result,
+<a href=#968 id=968 data-nosnippet>968</a>    );
+<a href=#969 id=969 data-nosnippet>969</a>    rs.next_row();
+<a href=#970 id=970 data-nosnippet>970</a>    <span class="kw">let </span>min_v = rs.get_i64(<span class="number">0</span>)<span class="question-mark">?</span>.unwrap_or(<span class="number">0</span>);
+<a href=#971 id=971 data-nosnippet>971</a>    <span class="kw">let </span>max_v = rs.get_i64(<span class="number">1</span>)<span class="question-mark">?</span>.unwrap_or(<span class="number">0</span>);
+<a href=#972 id=972 data-nosnippet>972</a>
+<a href=#973 id=973 data-nosnippet>973</a>    (min_v, max_v)
+<a href=#974 id=974 data-nosnippet>974</a>}
+<a href=#975 id=975 data-nosnippet>975</a>
+<a href=#976 id=976 data-nosnippet>976</a><span class="attr">#[cfg(feature = <span class="string">"src_trino"</span>)]
+<a href=#977 id=977 data-nosnippet>977</a>#[throws(ConnectorXOutError)]
+<a href=#978 id=978 data-nosnippet>978</a></span><span class="kw">fn </span>trino_get_partition_range(conn: <span class="kw-2">&amp;</span>Url, query: <span class="kw-2">&amp;</span>str, col: <span class="kw-2">&amp;</span>str) -&gt; (i64, i64) {
+<a href=#979 id=979 data-nosnippet>979</a>    <span class="kw">use </span><span class="kw">crate</span>::sources::trino::{build_client_from_url, TrinoDialect, TrinoPartitionQueryResult};
 <a href=#980 id=980 data-nosnippet>980</a>
-<a href=#981 id=981 data-nosnippet>981</a>    <span class="kw">let </span>client =
-<a href=#982 id=982 data-nosnippet>982</a>        build_client_from_url(conn).map_err(|e| <span class="macro">anyhow!</span>(<span class="string">"Failed to build Trino client: {}"</span>, e))<span class="question-mark">?</span>;
-<a href=#983 id=983 data-nosnippet>983</a>
-<a href=#984 id=984 data-nosnippet>984</a>    <span class="kw">let </span>range_query = get_partition_range_query(query, col, <span class="kw-2">&amp;</span>TrinoDialect {})<span class="question-mark">?</span>;
-<a href=#985 id=985 data-nosnippet>985</a>    <span class="kw">let </span>query_result = rt.block_on(client.get_all::&lt;TrinoPartitionQueryResult&gt;(range_query));
-<a href=#986 id=986 data-nosnippet>986</a>
-<a href=#987 id=987 data-nosnippet>987</a>    <span class="kw">let </span>query_result = query_result
-<a href=#988 id=988 data-nosnippet>988</a>        .map(|data_set| data_set.into_vec())
-<a href=#989 id=989 data-nosnippet>989</a>        .map_err(|e| <span class="macro">anyhow!</span>(<span class="string">"Failed to get query result: {}"</span>, e))<span class="question-mark">?</span>;
-<a href=#990 id=990 data-nosnippet>990</a>
-<a href=#991 id=991 data-nosnippet>991</a>    <span class="comment">// MIN/MAX over no rows gives one row of NULLs, so the columns are
-<a href=#992 id=992 data-nosnippet>992</a>    // optional. That case, and an empty data set, map to (0, 0) as with prusto.
-<a href=#993 id=993 data-nosnippet>993</a>    </span><span class="kw">match </span>query_result.first() {
-<a href=#994 id=994 data-nosnippet>994</a>        <span class="prelude-val">Some</span>(row) =&gt; (row._col0.unwrap_or(<span class="number">0</span>), row._col1.unwrap_or(<span class="number">0</span>)),
-<a href=#995 id=995 data-nosnippet>995</a>        <span class="prelude-val">None </span>=&gt; (<span class="number">0</span>, <span class="number">0</span>),
-<a href=#996 id=996 data-nosnippet>996</a>    }
-<a href=#997 id=997 data-nosnippet>997</a>}
-<a href=#998 id=998 data-nosnippet>998</a>
-<a href=#999 id=999 data-nosnippet>999</a><span class="attr">#[cfg(feature = <span class="string">"src_clickhouse"</span>)]
-<a href=#1000 id=1000 data-nosnippet>1000</a>#[throws(ConnectorXOutError)]
-<a href=#1001 id=1001 data-nosnippet>1001</a></span><span class="kw">fn </span>clickhouse_get_partition_range(conn: <span class="kw-2">&amp;</span>Url, query: <span class="kw-2">&amp;</span>str, col: <span class="kw-2">&amp;</span>str) -&gt; (i64, i64) {
-<a href=#1002 id=1002 data-nosnippet>1002</a>    <span class="kw">use </span>sqlparser::dialect::ClickHouseDialect;
-<a href=#1003 id=1003 data-nosnippet>1003</a>
-<a href=#1004 id=1004 data-nosnippet>1004</a>    <span class="kw">let </span>rt = Arc::new(tokio::runtime::Runtime::new().expect(<span class="string">"Failed to create runtime"</span>));
-<a href=#1005 id=1005 data-nosnippet>1005</a>    <span class="kw">let </span>clickhouse_source = ClickHouseSource::new(rt.clone(), conn.as_str())
-<a href=#1006 id=1006 data-nosnippet>1006</a>        .expect(<span class="string">"Failed to create ClickHouse client"</span>);
-<a href=#1007 id=1007 data-nosnippet>1007</a>
-<a href=#1008 id=1008 data-nosnippet>1008</a>    <span class="kw">let </span>range_query = get_partition_range_query(query, col, <span class="kw-2">&amp;</span>ClickHouseDialect {})<span class="question-mark">?</span>;
+<a href=#981 id=981 data-nosnippet>981</a>    <span class="kw">let </span>rt = Runtime::new().expect(<span class="string">"Failed to create runtime"</span>);
+<a href=#982 id=982 data-nosnippet>982</a>
+<a href=#983 id=983 data-nosnippet>983</a>    <span class="kw">let </span>client =
+<a href=#984 id=984 data-nosnippet>984</a>        build_client_from_url(conn).map_err(|e| <span class="macro">anyhow!</span>(<span class="string">"Failed to build Trino client: {}"</span>, e))<span class="question-mark">?</span>;
+<a href=#985 id=985 data-nosnippet>985</a>
+<a href=#986 id=986 data-nosnippet>986</a>    <span class="kw">let </span>range_query = get_partition_range_query(query, col, <span class="kw-2">&amp;</span>TrinoDialect {})<span class="question-mark">?</span>;
+<a href=#987 id=987 data-nosnippet>987</a>    <span class="kw">let </span>query_result = rt.block_on(client.get_all::&lt;TrinoPartitionQueryResult&gt;(range_query));
+<a href=#988 id=988 data-nosnippet>988</a>
+<a href=#989 id=989 data-nosnippet>989</a>    <span class="kw">let </span>query_result = query_result
+<a href=#990 id=990 data-nosnippet>990</a>        .map(|data_set| data_set.into_vec())
+<a href=#991 id=991 data-nosnippet>991</a>        .map_err(|e| <span class="macro">anyhow!</span>(<span class="string">"Failed to get query result: {}"</span>, e))<span class="question-mark">?</span>;
+<a href=#992 id=992 data-nosnippet>992</a>
+<a href=#993 id=993 data-nosnippet>993</a>    <span class="comment">// MIN/MAX over no rows gives one row of NULLs, so the columns are
+<a href=#994 id=994 data-nosnippet>994</a>    // optional. That case, and an empty data set, map to (0, 0) as with prusto.
+<a href=#995 id=995 data-nosnippet>995</a>    </span><span class="kw">match </span>query_result.first() {
+<a href=#996 id=996 data-nosnippet>996</a>        <span class="prelude-val">Some</span>(row) =&gt; (row._col0.unwrap_or(<span class="number">0</span>), row._col1.unwrap_or(<span class="number">0</span>)),
+<a href=#997 id=997 data-nosnippet>997</a>        <span class="prelude-val">None </span>=&gt; (<span class="number">0</span>, <span class="number">0</span>),
+<a href=#998 id=998 data-nosnippet>998</a>    }
+<a href=#999 id=999 data-nosnippet>999</a>}
+<a href=#1000 id=1000 data-nosnippet>1000</a>
+<a href=#1001 id=1001 data-nosnippet>1001</a><span class="attr">#[cfg(feature = <span class="string">"src_clickhouse"</span>)]
+<a href=#1002 id=1002 data-nosnippet>1002</a>#[throws(ConnectorXOutError)]
+<a href=#1003 id=1003 data-nosnippet>1003</a></span><span class="kw">fn </span>clickhouse_get_partition_range(conn: <span class="kw-2">&amp;</span>Url, query: <span class="kw-2">&amp;</span>str, col: <span class="kw-2">&amp;</span>str) -&gt; (i64, i64) {
+<a href=#1004 id=1004 data-nosnippet>1004</a>    <span class="kw">use </span>sqlparser::dialect::ClickHouseDialect;
+<a href=#1005 id=1005 data-nosnippet>1005</a>
+<a href=#1006 id=1006 data-nosnippet>1006</a>    <span class="kw">let </span>rt = Arc::new(tokio::runtime::Runtime::new().expect(<span class="string">"Failed to create runtime"</span>));
+<a href=#1007 id=1007 data-nosnippet>1007</a>    <span class="kw">let </span>clickhouse_source = ClickHouseSource::new(rt.clone(), conn.as_str())
+<a href=#1008 id=1008 data-nosnippet>1008</a>        .expect(<span class="string">"Failed to create ClickHouse client"</span>);
 <a href=#1009 id=1009 data-nosnippet>1009</a>
-<a href=#1010 id=1010 data-nosnippet>1010</a>    <span class="kw">let </span>response = rt.block_on(<span class="kw">async </span>{
-<a href=#1011 id=1011 data-nosnippet>1011</a>        <span class="kw">let </span><span class="kw-2">mut </span>cursor = clickhouse_source
-<a href=#1012 id=1012 data-nosnippet>1012</a>            .client
-<a href=#1013 id=1013 data-nosnippet>1013</a>            .query(range_query.as_str())
-<a href=#1014 id=1014 data-nosnippet>1014</a>            .fetch_bytes(<span class="string">"JSONCompact"</span>)
-<a href=#1015 id=1015 data-nosnippet>1015</a>            .map_err(|e| <span class="macro">anyhow!</span>(<span class="string">"ClickHouse error: {}"</span>, e))<span class="question-mark">?</span>;
-<a href=#1016 id=1016 data-nosnippet>1016</a>        <span class="kw">let </span>bytes = cursor
-<a href=#1017 id=1017 data-nosnippet>1017</a>            .collect()
-<a href=#1018 id=1018 data-nosnippet>1018</a>            .<span class="kw">await
-<a href=#1019 id=1019 data-nosnippet>1019</a>            </span>.map_err(|e| <span class="macro">anyhow!</span>(<span class="string">"ClickHouse error: {}"</span>, e))<span class="question-mark">?</span>;
-<a href=#1020 id=1020 data-nosnippet>1020</a>        <span class="prelude-val">Ok</span>::&lt;<span class="kw">_</span>, ClickHouseSourceError&gt;(bytes)
-<a href=#1021 id=1021 data-nosnippet>1021</a>    })<span class="question-mark">?</span>;
-<a href=#1022 id=1022 data-nosnippet>1022</a>
-<a href=#1023 id=1023 data-nosnippet>1023</a>    <span class="attr">#[derive(Debug, Deserialize)]
-<a href=#1024 id=1024 data-nosnippet>1024</a>    </span><span class="kw">struct </span>MinMaxResponse {
-<a href=#1025 id=1025 data-nosnippet>1025</a>        data: Vec&lt;Vec&lt;JsonValue&gt;&gt;,
-<a href=#1026 id=1026 data-nosnippet>1026</a>    }
-<a href=#1027 id=1027 data-nosnippet>1027</a>
-<a href=#1028 id=1028 data-nosnippet>1028</a>    <span class="kw">let </span>parsed: MinMaxResponse = serde_json::from_slice(<span class="kw-2">&amp;</span>response)
-<a href=#1029 id=1029 data-nosnippet>1029</a>        .map_err(|e| <span class="macro">anyhow!</span>(<span class="string">"Failed to parse min max response: {}"</span>, e))<span class="question-mark">?</span>;
-<a href=#1030 id=1030 data-nosnippet>1030</a>
-<a href=#1031 id=1031 data-nosnippet>1031</a>    <span class="kw">let </span>(min_v, max_v) = <span class="kw">if let </span><span class="prelude-val">Some</span>(row) = parsed.data.first() {
-<a href=#1032 id=1032 data-nosnippet>1032</a>        <span class="kw">let </span>min_v = row.first().and_then(|v| v.as_i64()).unwrap_or(<span class="number">0</span>);
-<a href=#1033 id=1033 data-nosnippet>1033</a>        <span class="kw">let </span>max_v = row.get(<span class="number">1</span>).and_then(|v| v.as_i64()).unwrap_or(<span class="number">0</span>);
-<a href=#1034 id=1034 data-nosnippet>1034</a>
-<a href=#1035 id=1035 data-nosnippet>1035</a>        (min_v, max_v)
-<a href=#1036 id=1036 data-nosnippet>1036</a>    } <span class="kw">else </span>{
-<a href=#1037 id=1037 data-nosnippet>1037</a>        (<span class="number">0</span>, <span class="number">0</span>)
-<a href=#1038 id=1038 data-nosnippet>1038</a>    };
-<a href=#1039 id=1039 data-nosnippet>1039</a>
-<a href=#1040 id=1040 data-nosnippet>1040</a>    (min_v, max_v)
-<a href=#1041 id=1041 data-nosnippet>1041</a>}
-<a href=#1042 id=1042 data-nosnippet>1042</a>
-<a href=#1043 id=1043 data-nosnippet>1043</a><span class="attr">#[cfg(test)]
-<a href=#1044 id=1044 data-nosnippet>1044</a></span><span class="kw">mod </span>tests {
-<a href=#1045 id=1045 data-nosnippet>1045</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#1046 id=1046 data-nosnippet>1046</a>
-<a href=#1047 id=1047 data-nosnippet>1047</a>    <span class="doccomment">/// Builds a `SourceConn` backed by SQLite, which does not require a live
-<a href=#1048 id=1048 data-nosnippet>1048</a>    /// database connection to generate partition queries (the SQL is
-<a href=#1049 id=1049 data-nosnippet>1049</a>    /// generated purely from the parsed dialect).
-<a href=#1050 id=1050 data-nosnippet>1050</a>    </span><span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
-<a href=#1051 id=1051 data-nosnippet>1051</a>    </span><span class="kw">fn </span>sqlite_source_conn() -&gt; SourceConn {
-<a href=#1052 id=1052 data-nosnippet>1052</a>        SourceConn::new(
-<a href=#1053 id=1053 data-nosnippet>1053</a>            SourceType::SQLite,
-<a href=#1054 id=1054 data-nosnippet>1054</a>            Url::parse(<span class="string">"sqlite://test.db"</span>).unwrap(),
-<a href=#1055 id=1055 data-nosnippet>1055</a>            <span class="string">"binary"</span>.to_string(),
-<a href=#1056 id=1056 data-nosnippet>1056</a>        )
-<a href=#1057 id=1057 data-nosnippet>1057</a>    }
-<a href=#1058 id=1058 data-nosnippet>1058</a>
-<a href=#1059 id=1059 data-nosnippet>1059</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
-<a href=#1060 id=1060 data-nosnippet>1060</a>    </span><span class="kw">fn </span>queries_as_strings(queries: <span class="kw-2">&amp;</span>[CXQuery]) -&gt; Vec&lt;String&gt; {
-<a href=#1061 id=1061 data-nosnippet>1061</a>        queries.iter().map(|q| q.to_string()).collect()
-<a href=#1062 id=1062 data-nosnippet>1062</a>    }
-<a href=#1063 id=1063 data-nosnippet>1063</a>
-<a href=#1064 id=1064 data-nosnippet>1064</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
-<a href=#1065 id=1065 data-nosnippet>1065</a>    #[test]
-<a href=#1066 id=1066 data-nosnippet>1066</a>    </span><span class="kw">fn </span>partitions_evenly_divisible_range() {
-<a href=#1067 id=1067 data-nosnippet>1067</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="prelude-val">Some</span>(<span class="number">9</span>), <span class="number">2</span>);
-<a href=#1068 id=1068 data-nosnippet>1068</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
-<a href=#1069 id=1069 data-nosnippet>1069</a>        <span class="kw">let </span>queries = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn).unwrap();
-<a href=#1070 id=1070 data-nosnippet>1070</a>
-<a href=#1071 id=1071 data-nosnippet>1071</a>        <span class="macro">assert_eq!</span>(queries.len(), <span class="number">2</span>);
-<a href=#1072 id=1072 data-nosnippet>1072</a>        <span class="kw">let </span>strings = queries_as_strings(<span class="kw-2">&amp;</span>queries);
-<a href=#1073 id=1073 data-nosnippet>1073</a>        <span class="macro">assert!</span>(strings[<span class="number">0</span>].contains(<span class="string">"0 &lt;="</span>) &amp;&amp; strings[<span class="number">0</span>].contains(<span class="string">"&lt; 5"</span>));
-<a href=#1074 id=1074 data-nosnippet>1074</a>        <span class="macro">assert!</span>(strings[<span class="number">1</span>].contains(<span class="string">"5 &lt;="</span>) &amp;&amp; strings[<span class="number">1</span>].contains(<span class="string">"&lt; 10"</span>));
-<a href=#1075 id=1075 data-nosnippet>1075</a>    }
-<a href=#1076 id=1076 data-nosnippet>1076</a>
-<a href=#1077 id=1077 data-nosnippet>1077</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
-<a href=#1078 id=1078 data-nosnippet>1078</a>    #[test]
-<a href=#1079 id=1079 data-nosnippet>1079</a>    </span><span class="kw">fn </span>partitions_range_not_evenly_divisible() {
-<a href=#1080 id=1080 data-nosnippet>1080</a>        <span class="comment">// Range [0, 10] has 11 values split across 3 partitions: sizes 3, 3, 3 with
-<a href=#1081 id=1081 data-nosnippet>1081</a>        // remainder handled by the last partition absorbing everything up to max + 1.
-<a href=#1082 id=1082 data-nosnippet>1082</a>        </span><span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="prelude-val">Some</span>(<span class="number">10</span>), <span class="number">3</span>);
-<a href=#1083 id=1083 data-nosnippet>1083</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
-<a href=#1084 id=1084 data-nosnippet>1084</a>        <span class="kw">let </span>queries = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn).unwrap();
-<a href=#1085 id=1085 data-nosnippet>1085</a>
-<a href=#1086 id=1086 data-nosnippet>1086</a>        <span class="macro">assert_eq!</span>(queries.len(), <span class="number">3</span>);
-<a href=#1087 id=1087 data-nosnippet>1087</a>        <span class="kw">let </span>strings = queries_as_strings(<span class="kw-2">&amp;</span>queries);
-<a href=#1088 id=1088 data-nosnippet>1088</a>        <span class="macro">assert!</span>(strings[<span class="number">0</span>].contains(<span class="string">"0 &lt;="</span>) &amp;&amp; strings[<span class="number">0</span>].contains(<span class="string">"&lt; 3"</span>));
-<a href=#1089 id=1089 data-nosnippet>1089</a>        <span class="macro">assert!</span>(strings[<span class="number">1</span>].contains(<span class="string">"3 &lt;="</span>) &amp;&amp; strings[<span class="number">1</span>].contains(<span class="string">"&lt; 6"</span>));
-<a href=#1090 id=1090 data-nosnippet>1090</a>        <span class="comment">// Last partition always goes up to max + 1, regardless of even division.
-<a href=#1091 id=1091 data-nosnippet>1091</a>        </span><span class="macro">assert!</span>(strings[<span class="number">2</span>].contains(<span class="string">"6 &lt;="</span>) &amp;&amp; strings[<span class="number">2</span>].contains(<span class="string">"&lt; 11"</span>));
-<a href=#1092 id=1092 data-nosnippet>1092</a>    }
-<a href=#1093 id=1093 data-nosnippet>1093</a>
-<a href=#1094 id=1094 data-nosnippet>1094</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
-<a href=#1095 id=1095 data-nosnippet>1095</a>    #[test]
-<a href=#1096 id=1096 data-nosnippet>1096</a>    </span><span class="kw">fn </span>single_partition_covers_whole_range() {
-<a href=#1097 id=1097 data-nosnippet>1097</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">5</span>), <span class="prelude-val">Some</span>(<span class="number">15</span>), <span class="number">1</span>);
-<a href=#1098 id=1098 data-nosnippet>1098</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
-<a href=#1099 id=1099 data-nosnippet>1099</a>        <span class="kw">let </span>queries = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn).unwrap();
-<a href=#1100 id=1100 data-nosnippet>1100</a>
-<a href=#1101 id=1101 data-nosnippet>1101</a>        <span class="macro">assert_eq!</span>(queries.len(), <span class="number">1</span>);
-<a href=#1102 id=1102 data-nosnippet>1102</a>        <span class="kw">let </span>strings = queries_as_strings(<span class="kw-2">&amp;</span>queries);
-<a href=#1103 id=1103 data-nosnippet>1103</a>        <span class="macro">assert!</span>(strings[<span class="number">0</span>].contains(<span class="string">"5 &lt;="</span>) &amp;&amp; strings[<span class="number">0</span>].contains(<span class="string">"&lt; 16"</span>));
-<a href=#1104 id=1104 data-nosnippet>1104</a>    }
-<a href=#1105 id=1105 data-nosnippet>1105</a>
-<a href=#1106 id=1106 data-nosnippet>1106</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
-<a href=#1107 id=1107 data-nosnippet>1107</a>    #[test]
-<a href=#1108 id=1108 data-nosnippet>1108</a>    </span><span class="kw">fn </span>min_equals_max_single_row_range() {
-<a href=#1109 id=1109 data-nosnippet>1109</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">7</span>), <span class="prelude-val">Some</span>(<span class="number">7</span>), <span class="number">1</span>);
-<a href=#1110 id=1110 data-nosnippet>1110</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
-<a href=#1111 id=1111 data-nosnippet>1111</a>        <span class="kw">let </span>queries = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn).unwrap();
-<a href=#1112 id=1112 data-nosnippet>1112</a>
-<a href=#1113 id=1113 data-nosnippet>1113</a>        <span class="macro">assert_eq!</span>(queries.len(), <span class="number">1</span>);
-<a href=#1114 id=1114 data-nosnippet>1114</a>        <span class="kw">let </span>strings = queries_as_strings(<span class="kw-2">&amp;</span>queries);
-<a href=#1115 id=1115 data-nosnippet>1115</a>        <span class="macro">assert!</span>(strings[<span class="number">0</span>].contains(<span class="string">"7 &lt;="</span>) &amp;&amp; strings[<span class="number">0</span>].contains(<span class="string">"&lt; 8"</span>));
-<a href=#1116 id=1116 data-nosnippet>1116</a>    }
-<a href=#1117 id=1117 data-nosnippet>1117</a>
-<a href=#1118 id=1118 data-nosnippet>1118</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
-<a href=#1119 id=1119 data-nosnippet>1119</a>    #[test]
-<a href=#1120 id=1120 data-nosnippet>1120</a>    </span><span class="kw">fn </span>negative_range_partitions_correctly() {
-<a href=#1121 id=1121 data-nosnippet>1121</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(-<span class="number">10</span>), <span class="prelude-val">Some</span>(-<span class="number">1</span>), <span class="number">2</span>);
-<a href=#1122 id=1122 data-nosnippet>1122</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
-<a href=#1123 id=1123 data-nosnippet>1123</a>        <span class="kw">let </span>queries = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn).unwrap();
-<a href=#1124 id=1124 data-nosnippet>1124</a>
-<a href=#1125 id=1125 data-nosnippet>1125</a>        <span class="macro">assert_eq!</span>(queries.len(), <span class="number">2</span>);
-<a href=#1126 id=1126 data-nosnippet>1126</a>        <span class="kw">let </span>strings = queries_as_strings(<span class="kw-2">&amp;</span>queries);
-<a href=#1127 id=1127 data-nosnippet>1127</a>        <span class="macro">assert!</span>(strings[<span class="number">0</span>].contains(<span class="string">"-10 &lt;="</span>) &amp;&amp; strings[<span class="number">0</span>].contains(<span class="string">"&lt; -5"</span>));
-<a href=#1128 id=1128 data-nosnippet>1128</a>        <span class="macro">assert!</span>(strings[<span class="number">1</span>].contains(<span class="string">"-5 &lt;="</span>) &amp;&amp; strings[<span class="number">1</span>].contains(<span class="string">"&lt; 0"</span>));
-<a href=#1129 id=1129 data-nosnippet>1129</a>    }
-<a href=#1130 id=1130 data-nosnippet>1130</a>
-<a href=#1131 id=1131 data-nosnippet>1131</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
-<a href=#1132 id=1132 data-nosnippet>1132</a>    #[test]
-<a href=#1133 id=1133 data-nosnippet>1133</a>    </span><span class="kw">fn </span>partially_specified_range_returns_error() {
-<a href=#1134 id=1134 data-nosnippet>1134</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="prelude-val">None</span>, <span class="number">2</span>);
-<a href=#1135 id=1135 data-nosnippet>1135</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
-<a href=#1136 id=1136 data-nosnippet>1136</a>        <span class="kw">let </span>result = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn);
-<a href=#1137 id=1137 data-nosnippet>1137</a>
-<a href=#1138 id=1138 data-nosnippet>1138</a>        <span class="macro">assert!</span>(result.is_err());
-<a href=#1139 id=1139 data-nosnippet>1139</a>    }
-<a href=#1140 id=1140 data-nosnippet>1140</a>
-<a href=#1141 id=1141 data-nosnippet>1141</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
-<a href=#1142 id=1142 data-nosnippet>1142</a>    #[test]
-<a href=#1143 id=1143 data-nosnippet>1143</a>    </span><span class="kw">fn </span>zero_partitions_returns_error_on_division_by_zero() {
-<a href=#1144 id=1144 data-nosnippet>1144</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="prelude-val">Some</span>(<span class="number">9</span>), <span class="number">0</span>);
-<a href=#1145 id=1145 data-nosnippet>1145</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
-<a href=#1146 id=1146 data-nosnippet>1146</a>        <span class="kw">let </span>result = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn);
-<a href=#1147 id=1147 data-nosnippet>1147</a>        <span class="macro">assert!</span>(result.is_err());
-<a href=#1148 id=1148 data-nosnippet>1148</a>        <span class="kw">let </span>err = result.unwrap_err().to_string();
-<a href=#1149 id=1149 data-nosnippet>1149</a>        <span class="macro">assert!</span>(err.contains(<span class="string">"partition count (num) must be greater than zero"</span>));
-<a href=#1150 id=1150 data-nosnippet>1150</a>    }
-<a href=#1151 id=1151 data-nosnippet>1151</a>
-<a href=#1152 id=1152 data-nosnippet>1152</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
-<a href=#1153 id=1153 data-nosnippet>1153</a>    #[test]
-<a href=#1154 id=1154 data-nosnippet>1154</a>    </span><span class="kw">fn </span>inverted_range_returns_error() {
-<a href=#1155 id=1155 data-nosnippet>1155</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">10</span>), <span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="number">2</span>);
-<a href=#1156 id=1156 data-nosnippet>1156</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
-<a href=#1157 id=1157 data-nosnippet>1157</a>        <span class="kw">let </span>result = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn);
-<a href=#1158 id=1158 data-nosnippet>1158</a>        <span class="macro">assert!</span>(result.is_err());
-<a href=#1159 id=1159 data-nosnippet>1159</a>        <span class="kw">let </span>err = result.unwrap_err().to_string();
-<a href=#1160 id=1160 data-nosnippet>1160</a>        <span class="macro">assert!</span>(
-<a href=#1161 id=1161 data-nosnippet>1161</a>            err.contains(<span class="string">"partition range is invalid"</span>),
-<a href=#1162 id=1162 data-nosnippet>1162</a>            <span class="string">"unexpected error message: {}"</span>,
-<a href=#1163 id=1163 data-nosnippet>1163</a>            err
-<a href=#1164 id=1164 data-nosnippet>1164</a>        );
-<a href=#1165 id=1165 data-nosnippet>1165</a>    }
-<a href=#1166 id=1166 data-nosnippet>1166</a>
-<a href=#1167 id=1167 data-nosnippet>1167</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
-<a href=#1168 id=1168 data-nosnippet>1168</a>    #[test]
-<a href=#1169 id=1169 data-nosnippet>1169</a>    </span><span class="kw">fn </span>more_partitions_than_range_values_preserves_partition_count() {
-<a href=#1170 id=1170 data-nosnippet>1170</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="prelude-val">Some</span>(<span class="number">1</span>), <span class="number">4</span>);
-<a href=#1171 id=1171 data-nosnippet>1171</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
-<a href=#1172 id=1172 data-nosnippet>1172</a>        <span class="kw">let </span>queries = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn).unwrap();
-<a href=#1173 id=1173 data-nosnippet>1173</a>
-<a href=#1174 id=1174 data-nosnippet>1174</a>        <span class="macro">assert_eq!</span>(queries.len(), <span class="number">4</span>);
-<a href=#1175 id=1175 data-nosnippet>1175</a>        <span class="kw">let </span>strings = queries_as_strings(<span class="kw-2">&amp;</span>queries);
-<a href=#1176 id=1176 data-nosnippet>1176</a>        <span class="macro">assert!</span>(strings[<span class="number">0</span>].contains(<span class="string">"0 &lt;="</span>) &amp;&amp; strings[<span class="number">0</span>].contains(<span class="string">"&lt; 0"</span>));
-<a href=#1177 id=1177 data-nosnippet>1177</a>        <span class="macro">assert!</span>(strings[<span class="number">1</span>].contains(<span class="string">"0 &lt;="</span>) &amp;&amp; strings[<span class="number">1</span>].contains(<span class="string">"&lt; 0"</span>));
-<a href=#1178 id=1178 data-nosnippet>1178</a>        <span class="macro">assert!</span>(strings[<span class="number">2</span>].contains(<span class="string">"0 &lt;="</span>) &amp;&amp; strings[<span class="number">2</span>].contains(<span class="string">"&lt; 0"</span>));
-<a href=#1179 id=1179 data-nosnippet>1179</a>        <span class="macro">assert!</span>(strings[<span class="number">3</span>].contains(<span class="string">"0 &lt;="</span>) &amp;&amp; strings[<span class="number">3</span>].contains(<span class="string">"&lt; 2"</span>));
-<a href=#1180 id=1180 data-nosnippet>1180</a>    }
-<a href=#1181 id=1181 data-nosnippet>1181</a>
-<a href=#1182 id=1182 data-nosnippet>1182</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
-<a href=#1183 id=1183 data-nosnippet>1183</a>    #[test]
-<a href=#1184 id=1184 data-nosnippet>1184</a>    </span><span class="kw">fn </span>large_range_does_not_overflow_with_small_num() {
-<a href=#1185 id=1185 data-nosnippet>1185</a>        <span class="comment">// Sanity check that reasonably large but safe ranges partition correctly
-<a href=#1186 id=1186 data-nosnippet>1186</a>        // without overflow for a small number of partitions.
-<a href=#1187 id=1187 data-nosnippet>1187</a>        </span><span class="kw">let </span>part = PartitionQuery::new(
-<a href=#1188 id=1188 data-nosnippet>1188</a>            <span class="string">"SELECT * FROM test"</span>,
-<a href=#1189 id=1189 data-nosnippet>1189</a>            <span class="string">"id"</span>,
-<a href=#1190 id=1190 data-nosnippet>1190</a>            <span class="prelude-val">Some</span>(<span class="number">0</span>),
-<a href=#1191 id=1191 data-nosnippet>1191</a>            <span class="prelude-val">Some</span>(<span class="number">1_000_000_000_000</span>),
-<a href=#1192 id=1192 data-nosnippet>1192</a>            <span class="number">4</span>,
-<a href=#1193 id=1193 data-nosnippet>1193</a>        );
-<a href=#1194 id=1194 data-nosnippet>1194</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
-<a href=#1195 id=1195 data-nosnippet>1195</a>        <span class="kw">let </span>queries = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn).unwrap();
-<a href=#1196 id=1196 data-nosnippet>1196</a>
-<a href=#1197 id=1197 data-nosnippet>1197</a>        <span class="macro">assert_eq!</span>(queries.len(), <span class="number">4</span>);
-<a href=#1198 id=1198 data-nosnippet>1198</a>        <span class="kw">let </span>strings = queries_as_strings(<span class="kw-2">&amp;</span>queries);
-<a href=#1199 id=1199 data-nosnippet>1199</a>        <span class="macro">assert!</span>(strings[<span class="number">0</span>].contains(<span class="string">"0 &lt;="</span>));
-<a href=#1200 id=1200 data-nosnippet>1200</a>        <span class="macro">assert!</span>(strings[<span class="number">3</span>].contains(<span class="string">"&lt; 1000000000001"</span>));
-<a href=#1201 id=1201 data-nosnippet>1201</a>    }
-<a href=#1202 id=1202 data-nosnippet>1202</a>
-<a href=#1203 id=1203 data-nosnippet>1203</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
-<a href=#1204 id=1204 data-nosnippet>1204</a>    #[test]
-<a href=#1205 id=1205 data-nosnippet>1205</a>    </span><span class="kw">fn </span>many_small_partitions_produce_correct_count_and_bounds() {
-<a href=#1206 id=1206 data-nosnippet>1206</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">1</span>), <span class="prelude-val">Some</span>(<span class="number">100</span>), <span class="number">10</span>);
-<a href=#1207 id=1207 data-nosnippet>1207</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
-<a href=#1208 id=1208 data-nosnippet>1208</a>        <span class="kw">let </span>queries = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn).unwrap();
-<a href=#1209 id=1209 data-nosnippet>1209</a>
-<a href=#1210 id=1210 data-nosnippet>1210</a>        <span class="macro">assert_eq!</span>(queries.len(), <span class="number">10</span>);
-<a href=#1211 id=1211 data-nosnippet>1211</a>        <span class="kw">let </span>strings = queries_as_strings(<span class="kw-2">&amp;</span>queries);
-<a href=#1212 id=1212 data-nosnippet>1212</a>        <span class="macro">assert!</span>(strings[<span class="number">0</span>].contains(<span class="string">"1 &lt;="</span>) &amp;&amp; strings[<span class="number">0</span>].contains(<span class="string">"&lt; 11"</span>));
-<a href=#1213 id=1213 data-nosnippet>1213</a>        <span class="macro">assert!</span>(strings[<span class="number">9</span>].contains(<span class="string">"91 &lt;="</span>) &amp;&amp; strings[<span class="number">9</span>].contains(<span class="string">"&lt; 101"</span>));
-<a href=#1214 id=1214 data-nosnippet>1214</a>    }
-<a href=#1215 id=1215 data-nosnippet>1215</a>
-<a href=#1216 id=1216 data-nosnippet>1216</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
-<a href=#1217 id=1217 data-nosnippet>1217</a>    #[test]
-<a href=#1218 id=1218 data-nosnippet>1218</a>    </span><span class="kw">fn </span>partition_range_overflow() {
-<a href=#1219 id=1219 data-nosnippet>1219</a>        <span class="comment">// (max - min + 1) overflows i64 when min is i64::MIN and max is i64::MAX
-<a href=#1220 id=1220 data-nosnippet>1220</a>        </span><span class="kw">let </span>part = PartitionQuery::new(
-<a href=#1221 id=1221 data-nosnippet>1221</a>            <span class="string">"SELECT * FROM test"</span>,
-<a href=#1222 id=1222 data-nosnippet>1222</a>            <span class="string">"id"</span>,
-<a href=#1223 id=1223 data-nosnippet>1223</a>            <span class="prelude-val">Some</span>(i64::MIN),
-<a href=#1224 id=1224 data-nosnippet>1224</a>            <span class="prelude-val">Some</span>(i64::MAX),
-<a href=#1225 id=1225 data-nosnippet>1225</a>            <span class="number">2</span>,
-<a href=#1226 id=1226 data-nosnippet>1226</a>        );
-<a href=#1227 id=1227 data-nosnippet>1227</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
-<a href=#1228 id=1228 data-nosnippet>1228</a>        <span class="kw">let </span>res = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn);
-<a href=#1229 id=1229 data-nosnippet>1229</a>        <span class="macro">assert!</span>(res.is_err());
-<a href=#1230 id=1230 data-nosnippet>1230</a>        <span class="kw">let </span>err = res.unwrap_err().to_string();
-<a href=#1231 id=1231 data-nosnippet>1231</a>        <span class="macro">assert!</span>(
-<a href=#1232 id=1232 data-nosnippet>1232</a>            err.contains(<span class="string">"partition range overflow"</span>),
-<a href=#1233 id=1233 data-nosnippet>1233</a>            <span class="string">"unexpected error message: {}"</span>,
-<a href=#1234 id=1234 data-nosnippet>1234</a>            err
-<a href=#1235 id=1235 data-nosnippet>1235</a>        );
-<a href=#1236 id=1236 data-nosnippet>1236</a>    }
-<a href=#1237 id=1237 data-nosnippet>1237</a>
-<a href=#1238 id=1238 data-nosnippet>1238</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
-<a href=#1239 id=1239 data-nosnippet>1239</a>    #[test]
-<a href=#1240 id=1240 data-nosnippet>1240</a>    </span><span class="kw">fn </span>partition_upper_overflow_at_i64_max() {
-<a href=#1241 id=1241 data-nosnippet>1241</a>        <span class="comment">// max is i64::MAX; range_len is 6 (does not overflow),
-<a href=#1242 id=1242 data-nosnippet>1242</a>        // but max + 1 for the partition upper bound overflows i64.
-<a href=#1243 id=1243 data-nosnippet>1243</a>        </span><span class="kw">let </span>part = PartitionQuery::new(
-<a href=#1244 id=1244 data-nosnippet>1244</a>            <span class="string">"SELECT * FROM test"</span>,
-<a href=#1245 id=1245 data-nosnippet>1245</a>            <span class="string">"id"</span>,
-<a href=#1246 id=1246 data-nosnippet>1246</a>            <span class="prelude-val">Some</span>(i64::MAX - <span class="number">5</span>),
-<a href=#1247 id=1247 data-nosnippet>1247</a>            <span class="prelude-val">Some</span>(i64::MAX),
-<a href=#1248 id=1248 data-nosnippet>1248</a>            <span class="number">1</span>,
-<a href=#1249 id=1249 data-nosnippet>1249</a>        );
-<a href=#1250 id=1250 data-nosnippet>1250</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
-<a href=#1251 id=1251 data-nosnippet>1251</a>        <span class="kw">let </span>res = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn);
-<a href=#1252 id=1252 data-nosnippet>1252</a>        <span class="macro">assert!</span>(res.is_err());
-<a href=#1253 id=1253 data-nosnippet>1253</a>        <span class="kw">let </span>err = res.unwrap_err().to_string();
-<a href=#1254 id=1254 data-nosnippet>1254</a>        <span class="macro">assert!</span>(
-<a href=#1255 id=1255 data-nosnippet>1255</a>            err.contains(<span class="string">"partition upper bound overflow"</span>),
-<a href=#1256 id=1256 data-nosnippet>1256</a>            <span class="string">"unexpected error message: {}"</span>,
-<a href=#1257 id=1257 data-nosnippet>1257</a>            err
-<a href=#1258 id=1258 data-nosnippet>1258</a>        );
-<a href=#1259 id=1259 data-nosnippet>1259</a>    }
-<a href=#1260 id=1260 data-nosnippet>1260</a>
-<a href=#1261 id=1261 data-nosnippet>1261</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
-<a href=#1262 id=1262 data-nosnippet>1262</a>    #[test]
-<a href=#1263 id=1263 data-nosnippet>1263</a>    </span><span class="kw">fn </span>partition_upper_overflow_multi_partition() {
-<a href=#1264 id=1264 data-nosnippet>1264</a>        <span class="comment">// Multi-partition where first partition succeeds but last partition overflows max + 1
-<a href=#1265 id=1265 data-nosnippet>1265</a>        </span><span class="kw">let </span>part = PartitionQuery::new(
-<a href=#1266 id=1266 data-nosnippet>1266</a>            <span class="string">"SELECT * FROM test"</span>,
-<a href=#1267 id=1267 data-nosnippet>1267</a>            <span class="string">"id"</span>,
-<a href=#1268 id=1268 data-nosnippet>1268</a>            <span class="prelude-val">Some</span>(i64::MAX - <span class="number">5</span>),
-<a href=#1269 id=1269 data-nosnippet>1269</a>            <span class="prelude-val">Some</span>(i64::MAX),
-<a href=#1270 id=1270 data-nosnippet>1270</a>            <span class="number">2</span>,
-<a href=#1271 id=1271 data-nosnippet>1271</a>        );
-<a href=#1272 id=1272 data-nosnippet>1272</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
-<a href=#1273 id=1273 data-nosnippet>1273</a>        <span class="kw">let </span>res = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn);
-<a href=#1274 id=1274 data-nosnippet>1274</a>        <span class="macro">assert!</span>(res.is_err());
-<a href=#1275 id=1275 data-nosnippet>1275</a>        <span class="kw">let </span>err = res.unwrap_err().to_string();
-<a href=#1276 id=1276 data-nosnippet>1276</a>        <span class="macro">assert!</span>(
-<a href=#1277 id=1277 data-nosnippet>1277</a>            err.contains(<span class="string">"partition upper bound overflow"</span>),
-<a href=#1278 id=1278 data-nosnippet>1278</a>            <span class="string">"unexpected error message: {}"</span>,
-<a href=#1279 id=1279 data-nosnippet>1279</a>            err
-<a href=#1280 id=1280 data-nosnippet>1280</a>        );
-<a href=#1281 id=1281 data-nosnippet>1281</a>    }
-<a href=#1282 id=1282 data-nosnippet>1282</a>
-<a href=#1283 id=1283 data-nosnippet>1283</a>    <span class="doccomment">/// A source without partition support is an error, not a panic, both when
-<a href=#1284 id=1284 data-nosnippet>1284</a>    /// the range has to be queried and when it is given.
-<a href=#1285 id=1285 data-nosnippet>1285</a>    </span><span class="attr">#[test]
-<a href=#1286 id=1286 data-nosnippet>1286</a>    </span><span class="kw">fn </span>unsupported_source_is_an_error() {
-<a href=#1287 id=1287 data-nosnippet>1287</a>        <span class="kw">let </span>conn = SourceConn::try_from(<span class="string">"nosuchdb://127.0.0.1:1/db"</span>).unwrap();
-<a href=#1288 id=1288 data-nosnippet>1288</a>
-<a href=#1289 id=1289 data-nosnippet>1289</a>        <span class="kw">let </span>err = get_col_range(<span class="kw-2">&amp;</span>conn, <span class="string">"SELECT * FROM t"</span>, <span class="string">"id"</span>).unwrap_err();
-<a href=#1290 id=1290 data-nosnippet>1290</a>        <span class="macro">assert_eq!</span>(err.to_string(), <span class="string">"Source Unknown not supported."</span>);
-<a href=#1291 id=1291 data-nosnippet>1291</a>
-<a href=#1292 id=1292 data-nosnippet>1292</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM t"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="prelude-val">Some</span>(<span class="number">9</span>), <span class="number">2</span>);
-<a href=#1293 id=1293 data-nosnippet>1293</a>        <span class="kw">let </span>err = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>conn).unwrap_err();
-<a href=#1294 id=1294 data-nosnippet>1294</a>        <span class="macro">assert_eq!</span>(err.to_string(), <span class="string">"Source Unknown not supported."</span>);
-<a href=#1295 id=1295 data-nosnippet>1295</a>    }
-<a href=#1296 id=1296 data-nosnippet>1296</a>}
+<a href=#1010 id=1010 data-nosnippet>1010</a>    <span class="kw">let </span>range_query = get_partition_range_query(query, col, <span class="kw-2">&amp;</span>ClickHouseDialect {})<span class="question-mark">?</span>;
+<a href=#1011 id=1011 data-nosnippet>1011</a>
+<a href=#1012 id=1012 data-nosnippet>1012</a>    <span class="kw">let </span>response = rt.block_on(<span class="kw">async </span>{
+<a href=#1013 id=1013 data-nosnippet>1013</a>        <span class="kw">let </span><span class="kw-2">mut </span>cursor = clickhouse_source
+<a href=#1014 id=1014 data-nosnippet>1014</a>            .client
+<a href=#1015 id=1015 data-nosnippet>1015</a>            .query(range_query.as_str())
+<a href=#1016 id=1016 data-nosnippet>1016</a>            .fetch_bytes(<span class="string">"JSONCompact"</span>)
+<a href=#1017 id=1017 data-nosnippet>1017</a>            .map_err(|e| <span class="macro">anyhow!</span>(<span class="string">"ClickHouse error: {}"</span>, e))<span class="question-mark">?</span>;
+<a href=#1018 id=1018 data-nosnippet>1018</a>        <span class="kw">let </span>bytes = cursor
+<a href=#1019 id=1019 data-nosnippet>1019</a>            .collect()
+<a href=#1020 id=1020 data-nosnippet>1020</a>            .<span class="kw">await
+<a href=#1021 id=1021 data-nosnippet>1021</a>            </span>.map_err(|e| <span class="macro">anyhow!</span>(<span class="string">"ClickHouse error: {}"</span>, e))<span class="question-mark">?</span>;
+<a href=#1022 id=1022 data-nosnippet>1022</a>        <span class="prelude-val">Ok</span>::&lt;<span class="kw">_</span>, ClickHouseSourceError&gt;(bytes)
+<a href=#1023 id=1023 data-nosnippet>1023</a>    })<span class="question-mark">?</span>;
+<a href=#1024 id=1024 data-nosnippet>1024</a>
+<a href=#1025 id=1025 data-nosnippet>1025</a>    <span class="attr">#[derive(Debug, Deserialize)]
+<a href=#1026 id=1026 data-nosnippet>1026</a>    </span><span class="kw">struct </span>MinMaxResponse {
+<a href=#1027 id=1027 data-nosnippet>1027</a>        data: Vec&lt;Vec&lt;JsonValue&gt;&gt;,
+<a href=#1028 id=1028 data-nosnippet>1028</a>    }
+<a href=#1029 id=1029 data-nosnippet>1029</a>
+<a href=#1030 id=1030 data-nosnippet>1030</a>    <span class="kw">let </span>parsed: MinMaxResponse = serde_json::from_slice(<span class="kw-2">&amp;</span>response)
+<a href=#1031 id=1031 data-nosnippet>1031</a>        .map_err(|e| <span class="macro">anyhow!</span>(<span class="string">"Failed to parse min max response: {}"</span>, e))<span class="question-mark">?</span>;
+<a href=#1032 id=1032 data-nosnippet>1032</a>
+<a href=#1033 id=1033 data-nosnippet>1033</a>    <span class="kw">let </span>(min_v, max_v) = <span class="kw">if let </span><span class="prelude-val">Some</span>(row) = parsed.data.first() {
+<a href=#1034 id=1034 data-nosnippet>1034</a>        <span class="kw">let </span>min_v = row.first().and_then(|v| v.as_i64()).unwrap_or(<span class="number">0</span>);
+<a href=#1035 id=1035 data-nosnippet>1035</a>        <span class="kw">let </span>max_v = row.get(<span class="number">1</span>).and_then(|v| v.as_i64()).unwrap_or(<span class="number">0</span>);
+<a href=#1036 id=1036 data-nosnippet>1036</a>
+<a href=#1037 id=1037 data-nosnippet>1037</a>        (min_v, max_v)
+<a href=#1038 id=1038 data-nosnippet>1038</a>    } <span class="kw">else </span>{
+<a href=#1039 id=1039 data-nosnippet>1039</a>        (<span class="number">0</span>, <span class="number">0</span>)
+<a href=#1040 id=1040 data-nosnippet>1040</a>    };
+<a href=#1041 id=1041 data-nosnippet>1041</a>
+<a href=#1042 id=1042 data-nosnippet>1042</a>    (min_v, max_v)
+<a href=#1043 id=1043 data-nosnippet>1043</a>}
+<a href=#1044 id=1044 data-nosnippet>1044</a>
+<a href=#1045 id=1045 data-nosnippet>1045</a><span class="attr">#[cfg(test)]
+<a href=#1046 id=1046 data-nosnippet>1046</a></span><span class="kw">mod </span>tests {
+<a href=#1047 id=1047 data-nosnippet>1047</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#1048 id=1048 data-nosnippet>1048</a>
+<a href=#1049 id=1049 data-nosnippet>1049</a>    <span class="doccomment">/// Builds a `SourceConn` backed by SQLite, which does not require a live
+<a href=#1050 id=1050 data-nosnippet>1050</a>    /// database connection to generate partition queries (the SQL is
+<a href=#1051 id=1051 data-nosnippet>1051</a>    /// generated purely from the parsed dialect).
+<a href=#1052 id=1052 data-nosnippet>1052</a>    </span><span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
+<a href=#1053 id=1053 data-nosnippet>1053</a>    </span><span class="kw">fn </span>sqlite_source_conn() -&gt; SourceConn {
+<a href=#1054 id=1054 data-nosnippet>1054</a>        SourceConn::new(
+<a href=#1055 id=1055 data-nosnippet>1055</a>            SourceType::SQLite,
+<a href=#1056 id=1056 data-nosnippet>1056</a>            Url::parse(<span class="string">"sqlite://test.db"</span>).unwrap(),
+<a href=#1057 id=1057 data-nosnippet>1057</a>            <span class="string">"binary"</span>.to_string(),
+<a href=#1058 id=1058 data-nosnippet>1058</a>        )
+<a href=#1059 id=1059 data-nosnippet>1059</a>    }
+<a href=#1060 id=1060 data-nosnippet>1060</a>
+<a href=#1061 id=1061 data-nosnippet>1061</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
+<a href=#1062 id=1062 data-nosnippet>1062</a>    </span><span class="kw">fn </span>queries_as_strings(queries: <span class="kw-2">&amp;</span>[CXQuery]) -&gt; Vec&lt;String&gt; {
+<a href=#1063 id=1063 data-nosnippet>1063</a>        queries.iter().map(|q| q.to_string()).collect()
+<a href=#1064 id=1064 data-nosnippet>1064</a>    }
+<a href=#1065 id=1065 data-nosnippet>1065</a>
+<a href=#1066 id=1066 data-nosnippet>1066</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
+<a href=#1067 id=1067 data-nosnippet>1067</a>    #[test]
+<a href=#1068 id=1068 data-nosnippet>1068</a>    </span><span class="kw">fn </span>partitions_evenly_divisible_range() {
+<a href=#1069 id=1069 data-nosnippet>1069</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="prelude-val">Some</span>(<span class="number">9</span>), <span class="number">2</span>);
+<a href=#1070 id=1070 data-nosnippet>1070</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
+<a href=#1071 id=1071 data-nosnippet>1071</a>        <span class="kw">let </span>queries = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn).unwrap();
+<a href=#1072 id=1072 data-nosnippet>1072</a>
+<a href=#1073 id=1073 data-nosnippet>1073</a>        <span class="macro">assert_eq!</span>(queries.len(), <span class="number">2</span>);
+<a href=#1074 id=1074 data-nosnippet>1074</a>        <span class="kw">let </span>strings = queries_as_strings(<span class="kw-2">&amp;</span>queries);
+<a href=#1075 id=1075 data-nosnippet>1075</a>        <span class="macro">assert!</span>(strings[<span class="number">0</span>].contains(<span class="string">"0 &lt;="</span>) &amp;&amp; strings[<span class="number">0</span>].contains(<span class="string">"&lt; 5"</span>));
+<a href=#1076 id=1076 data-nosnippet>1076</a>        <span class="macro">assert!</span>(strings[<span class="number">1</span>].contains(<span class="string">"5 &lt;="</span>) &amp;&amp; strings[<span class="number">1</span>].contains(<span class="string">"&lt; 10"</span>));
+<a href=#1077 id=1077 data-nosnippet>1077</a>    }
+<a href=#1078 id=1078 data-nosnippet>1078</a>
+<a href=#1079 id=1079 data-nosnippet>1079</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
+<a href=#1080 id=1080 data-nosnippet>1080</a>    #[test]
+<a href=#1081 id=1081 data-nosnippet>1081</a>    </span><span class="kw">fn </span>partitions_range_not_evenly_divisible() {
+<a href=#1082 id=1082 data-nosnippet>1082</a>        <span class="comment">// Range [0, 10] has 11 values split across 3 partitions: sizes 3, 3, 3 with
+<a href=#1083 id=1083 data-nosnippet>1083</a>        // remainder handled by the last partition absorbing everything up to max + 1.
+<a href=#1084 id=1084 data-nosnippet>1084</a>        </span><span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="prelude-val">Some</span>(<span class="number">10</span>), <span class="number">3</span>);
+<a href=#1085 id=1085 data-nosnippet>1085</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
+<a href=#1086 id=1086 data-nosnippet>1086</a>        <span class="kw">let </span>queries = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn).unwrap();
+<a href=#1087 id=1087 data-nosnippet>1087</a>
+<a href=#1088 id=1088 data-nosnippet>1088</a>        <span class="macro">assert_eq!</span>(queries.len(), <span class="number">3</span>);
+<a href=#1089 id=1089 data-nosnippet>1089</a>        <span class="kw">let </span>strings = queries_as_strings(<span class="kw-2">&amp;</span>queries);
+<a href=#1090 id=1090 data-nosnippet>1090</a>        <span class="macro">assert!</span>(strings[<span class="number">0</span>].contains(<span class="string">"0 &lt;="</span>) &amp;&amp; strings[<span class="number">0</span>].contains(<span class="string">"&lt; 3"</span>));
+<a href=#1091 id=1091 data-nosnippet>1091</a>        <span class="macro">assert!</span>(strings[<span class="number">1</span>].contains(<span class="string">"3 &lt;="</span>) &amp;&amp; strings[<span class="number">1</span>].contains(<span class="string">"&lt; 6"</span>));
+<a href=#1092 id=1092 data-nosnippet>1092</a>        <span class="comment">// Last partition always goes up to max + 1, regardless of even division.
+<a href=#1093 id=1093 data-nosnippet>1093</a>        </span><span class="macro">assert!</span>(strings[<span class="number">2</span>].contains(<span class="string">"6 &lt;="</span>) &amp;&amp; strings[<span class="number">2</span>].contains(<span class="string">"&lt; 11"</span>));
+<a href=#1094 id=1094 data-nosnippet>1094</a>    }
+<a href=#1095 id=1095 data-nosnippet>1095</a>
+<a href=#1096 id=1096 data-nosnippet>1096</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
+<a href=#1097 id=1097 data-nosnippet>1097</a>    #[test]
+<a href=#1098 id=1098 data-nosnippet>1098</a>    </span><span class="kw">fn </span>single_partition_covers_whole_range() {
+<a href=#1099 id=1099 data-nosnippet>1099</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">5</span>), <span class="prelude-val">Some</span>(<span class="number">15</span>), <span class="number">1</span>);
+<a href=#1100 id=1100 data-nosnippet>1100</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
+<a href=#1101 id=1101 data-nosnippet>1101</a>        <span class="kw">let </span>queries = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn).unwrap();
+<a href=#1102 id=1102 data-nosnippet>1102</a>
+<a href=#1103 id=1103 data-nosnippet>1103</a>        <span class="macro">assert_eq!</span>(queries.len(), <span class="number">1</span>);
+<a href=#1104 id=1104 data-nosnippet>1104</a>        <span class="kw">let </span>strings = queries_as_strings(<span class="kw-2">&amp;</span>queries);
+<a href=#1105 id=1105 data-nosnippet>1105</a>        <span class="macro">assert!</span>(strings[<span class="number">0</span>].contains(<span class="string">"5 &lt;="</span>) &amp;&amp; strings[<span class="number">0</span>].contains(<span class="string">"&lt; 16"</span>));
+<a href=#1106 id=1106 data-nosnippet>1106</a>    }
+<a href=#1107 id=1107 data-nosnippet>1107</a>
+<a href=#1108 id=1108 data-nosnippet>1108</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
+<a href=#1109 id=1109 data-nosnippet>1109</a>    #[test]
+<a href=#1110 id=1110 data-nosnippet>1110</a>    </span><span class="kw">fn </span>min_equals_max_single_row_range() {
+<a href=#1111 id=1111 data-nosnippet>1111</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">7</span>), <span class="prelude-val">Some</span>(<span class="number">7</span>), <span class="number">1</span>);
+<a href=#1112 id=1112 data-nosnippet>1112</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
+<a href=#1113 id=1113 data-nosnippet>1113</a>        <span class="kw">let </span>queries = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn).unwrap();
+<a href=#1114 id=1114 data-nosnippet>1114</a>
+<a href=#1115 id=1115 data-nosnippet>1115</a>        <span class="macro">assert_eq!</span>(queries.len(), <span class="number">1</span>);
+<a href=#1116 id=1116 data-nosnippet>1116</a>        <span class="kw">let </span>strings = queries_as_strings(<span class="kw-2">&amp;</span>queries);
+<a href=#1117 id=1117 data-nosnippet>1117</a>        <span class="macro">assert!</span>(strings[<span class="number">0</span>].contains(<span class="string">"7 &lt;="</span>) &amp;&amp; strings[<span class="number">0</span>].contains(<span class="string">"&lt; 8"</span>));
+<a href=#1118 id=1118 data-nosnippet>1118</a>    }
+<a href=#1119 id=1119 data-nosnippet>1119</a>
+<a href=#1120 id=1120 data-nosnippet>1120</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
+<a href=#1121 id=1121 data-nosnippet>1121</a>    #[test]
+<a href=#1122 id=1122 data-nosnippet>1122</a>    </span><span class="kw">fn </span>negative_range_partitions_correctly() {
+<a href=#1123 id=1123 data-nosnippet>1123</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(-<span class="number">10</span>), <span class="prelude-val">Some</span>(-<span class="number">1</span>), <span class="number">2</span>);
+<a href=#1124 id=1124 data-nosnippet>1124</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
+<a href=#1125 id=1125 data-nosnippet>1125</a>        <span class="kw">let </span>queries = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn).unwrap();
+<a href=#1126 id=1126 data-nosnippet>1126</a>
+<a href=#1127 id=1127 data-nosnippet>1127</a>        <span class="macro">assert_eq!</span>(queries.len(), <span class="number">2</span>);
+<a href=#1128 id=1128 data-nosnippet>1128</a>        <span class="kw">let </span>strings = queries_as_strings(<span class="kw-2">&amp;</span>queries);
+<a href=#1129 id=1129 data-nosnippet>1129</a>        <span class="macro">assert!</span>(strings[<span class="number">0</span>].contains(<span class="string">"-10 &lt;="</span>) &amp;&amp; strings[<span class="number">0</span>].contains(<span class="string">"&lt; -5"</span>));
+<a href=#1130 id=1130 data-nosnippet>1130</a>        <span class="macro">assert!</span>(strings[<span class="number">1</span>].contains(<span class="string">"-5 &lt;="</span>) &amp;&amp; strings[<span class="number">1</span>].contains(<span class="string">"&lt; 0"</span>));
+<a href=#1131 id=1131 data-nosnippet>1131</a>    }
+<a href=#1132 id=1132 data-nosnippet>1132</a>
+<a href=#1133 id=1133 data-nosnippet>1133</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
+<a href=#1134 id=1134 data-nosnippet>1134</a>    #[test]
+<a href=#1135 id=1135 data-nosnippet>1135</a>    </span><span class="kw">fn </span>partially_specified_range_returns_error() {
+<a href=#1136 id=1136 data-nosnippet>1136</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="prelude-val">None</span>, <span class="number">2</span>);
+<a href=#1137 id=1137 data-nosnippet>1137</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
+<a href=#1138 id=1138 data-nosnippet>1138</a>        <span class="kw">let </span>result = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn);
+<a href=#1139 id=1139 data-nosnippet>1139</a>
+<a href=#1140 id=1140 data-nosnippet>1140</a>        <span class="macro">assert!</span>(result.is_err());
+<a href=#1141 id=1141 data-nosnippet>1141</a>    }
+<a href=#1142 id=1142 data-nosnippet>1142</a>
+<a href=#1143 id=1143 data-nosnippet>1143</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
+<a href=#1144 id=1144 data-nosnippet>1144</a>    #[test]
+<a href=#1145 id=1145 data-nosnippet>1145</a>    </span><span class="kw">fn </span>zero_partitions_returns_error_on_division_by_zero() {
+<a href=#1146 id=1146 data-nosnippet>1146</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="prelude-val">Some</span>(<span class="number">9</span>), <span class="number">0</span>);
+<a href=#1147 id=1147 data-nosnippet>1147</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
+<a href=#1148 id=1148 data-nosnippet>1148</a>        <span class="kw">let </span>result = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn);
+<a href=#1149 id=1149 data-nosnippet>1149</a>        <span class="macro">assert!</span>(result.is_err());
+<a href=#1150 id=1150 data-nosnippet>1150</a>        <span class="kw">let </span>err = result.unwrap_err().to_string();
+<a href=#1151 id=1151 data-nosnippet>1151</a>        <span class="macro">assert!</span>(err.contains(<span class="string">"partition count (num) must be greater than zero"</span>));
+<a href=#1152 id=1152 data-nosnippet>1152</a>    }
+<a href=#1153 id=1153 data-nosnippet>1153</a>
+<a href=#1154 id=1154 data-nosnippet>1154</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
+<a href=#1155 id=1155 data-nosnippet>1155</a>    #[test]
+<a href=#1156 id=1156 data-nosnippet>1156</a>    </span><span class="kw">fn </span>inverted_range_returns_error() {
+<a href=#1157 id=1157 data-nosnippet>1157</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">10</span>), <span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="number">2</span>);
+<a href=#1158 id=1158 data-nosnippet>1158</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
+<a href=#1159 id=1159 data-nosnippet>1159</a>        <span class="kw">let </span>result = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn);
+<a href=#1160 id=1160 data-nosnippet>1160</a>        <span class="macro">assert!</span>(result.is_err());
+<a href=#1161 id=1161 data-nosnippet>1161</a>        <span class="kw">let </span>err = result.unwrap_err().to_string();
+<a href=#1162 id=1162 data-nosnippet>1162</a>        <span class="macro">assert!</span>(
+<a href=#1163 id=1163 data-nosnippet>1163</a>            err.contains(<span class="string">"partition range is invalid"</span>),
+<a href=#1164 id=1164 data-nosnippet>1164</a>            <span class="string">"unexpected error message: {}"</span>,
+<a href=#1165 id=1165 data-nosnippet>1165</a>            err
+<a href=#1166 id=1166 data-nosnippet>1166</a>        );
+<a href=#1167 id=1167 data-nosnippet>1167</a>    }
+<a href=#1168 id=1168 data-nosnippet>1168</a>
+<a href=#1169 id=1169 data-nosnippet>1169</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
+<a href=#1170 id=1170 data-nosnippet>1170</a>    #[test]
+<a href=#1171 id=1171 data-nosnippet>1171</a>    </span><span class="kw">fn </span>more_partitions_than_range_values_preserves_partition_count() {
+<a href=#1172 id=1172 data-nosnippet>1172</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="prelude-val">Some</span>(<span class="number">1</span>), <span class="number">4</span>);
+<a href=#1173 id=1173 data-nosnippet>1173</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
+<a href=#1174 id=1174 data-nosnippet>1174</a>        <span class="kw">let </span>queries = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn).unwrap();
+<a href=#1175 id=1175 data-nosnippet>1175</a>
+<a href=#1176 id=1176 data-nosnippet>1176</a>        <span class="macro">assert_eq!</span>(queries.len(), <span class="number">4</span>);
+<a href=#1177 id=1177 data-nosnippet>1177</a>        <span class="kw">let </span>strings = queries_as_strings(<span class="kw-2">&amp;</span>queries);
+<a href=#1178 id=1178 data-nosnippet>1178</a>        <span class="macro">assert!</span>(strings[<span class="number">0</span>].contains(<span class="string">"0 &lt;="</span>) &amp;&amp; strings[<span class="number">0</span>].contains(<span class="string">"&lt; 0"</span>));
+<a href=#1179 id=1179 data-nosnippet>1179</a>        <span class="macro">assert!</span>(strings[<span class="number">1</span>].contains(<span class="string">"0 &lt;="</span>) &amp;&amp; strings[<span class="number">1</span>].contains(<span class="string">"&lt; 0"</span>));
+<a href=#1180 id=1180 data-nosnippet>1180</a>        <span class="macro">assert!</span>(strings[<span class="number">2</span>].contains(<span class="string">"0 &lt;="</span>) &amp;&amp; strings[<span class="number">2</span>].contains(<span class="string">"&lt; 0"</span>));
+<a href=#1181 id=1181 data-nosnippet>1181</a>        <span class="macro">assert!</span>(strings[<span class="number">3</span>].contains(<span class="string">"0 &lt;="</span>) &amp;&amp; strings[<span class="number">3</span>].contains(<span class="string">"&lt; 2"</span>));
+<a href=#1182 id=1182 data-nosnippet>1182</a>    }
+<a href=#1183 id=1183 data-nosnippet>1183</a>
+<a href=#1184 id=1184 data-nosnippet>1184</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
+<a href=#1185 id=1185 data-nosnippet>1185</a>    #[test]
+<a href=#1186 id=1186 data-nosnippet>1186</a>    </span><span class="kw">fn </span>large_range_does_not_overflow_with_small_num() {
+<a href=#1187 id=1187 data-nosnippet>1187</a>        <span class="comment">// Sanity check that reasonably large but safe ranges partition correctly
+<a href=#1188 id=1188 data-nosnippet>1188</a>        // without overflow for a small number of partitions.
+<a href=#1189 id=1189 data-nosnippet>1189</a>        </span><span class="kw">let </span>part = PartitionQuery::new(
+<a href=#1190 id=1190 data-nosnippet>1190</a>            <span class="string">"SELECT * FROM test"</span>,
+<a href=#1191 id=1191 data-nosnippet>1191</a>            <span class="string">"id"</span>,
+<a href=#1192 id=1192 data-nosnippet>1192</a>            <span class="prelude-val">Some</span>(<span class="number">0</span>),
+<a href=#1193 id=1193 data-nosnippet>1193</a>            <span class="prelude-val">Some</span>(<span class="number">1_000_000_000_000</span>),
+<a href=#1194 id=1194 data-nosnippet>1194</a>            <span class="number">4</span>,
+<a href=#1195 id=1195 data-nosnippet>1195</a>        );
+<a href=#1196 id=1196 data-nosnippet>1196</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
+<a href=#1197 id=1197 data-nosnippet>1197</a>        <span class="kw">let </span>queries = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn).unwrap();
+<a href=#1198 id=1198 data-nosnippet>1198</a>
+<a href=#1199 id=1199 data-nosnippet>1199</a>        <span class="macro">assert_eq!</span>(queries.len(), <span class="number">4</span>);
+<a href=#1200 id=1200 data-nosnippet>1200</a>        <span class="kw">let </span>strings = queries_as_strings(<span class="kw-2">&amp;</span>queries);
+<a href=#1201 id=1201 data-nosnippet>1201</a>        <span class="macro">assert!</span>(strings[<span class="number">0</span>].contains(<span class="string">"0 &lt;="</span>));
+<a href=#1202 id=1202 data-nosnippet>1202</a>        <span class="macro">assert!</span>(strings[<span class="number">3</span>].contains(<span class="string">"&lt; 1000000000001"</span>));
+<a href=#1203 id=1203 data-nosnippet>1203</a>    }
+<a href=#1204 id=1204 data-nosnippet>1204</a>
+<a href=#1205 id=1205 data-nosnippet>1205</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
+<a href=#1206 id=1206 data-nosnippet>1206</a>    #[test]
+<a href=#1207 id=1207 data-nosnippet>1207</a>    </span><span class="kw">fn </span>many_small_partitions_produce_correct_count_and_bounds() {
+<a href=#1208 id=1208 data-nosnippet>1208</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM test"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">1</span>), <span class="prelude-val">Some</span>(<span class="number">100</span>), <span class="number">10</span>);
+<a href=#1209 id=1209 data-nosnippet>1209</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
+<a href=#1210 id=1210 data-nosnippet>1210</a>        <span class="kw">let </span>queries = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn).unwrap();
+<a href=#1211 id=1211 data-nosnippet>1211</a>
+<a href=#1212 id=1212 data-nosnippet>1212</a>        <span class="macro">assert_eq!</span>(queries.len(), <span class="number">10</span>);
+<a href=#1213 id=1213 data-nosnippet>1213</a>        <span class="kw">let </span>strings = queries_as_strings(<span class="kw-2">&amp;</span>queries);
+<a href=#1214 id=1214 data-nosnippet>1214</a>        <span class="macro">assert!</span>(strings[<span class="number">0</span>].contains(<span class="string">"1 &lt;="</span>) &amp;&amp; strings[<span class="number">0</span>].contains(<span class="string">"&lt; 11"</span>));
+<a href=#1215 id=1215 data-nosnippet>1215</a>        <span class="macro">assert!</span>(strings[<span class="number">9</span>].contains(<span class="string">"91 &lt;="</span>) &amp;&amp; strings[<span class="number">9</span>].contains(<span class="string">"&lt; 101"</span>));
+<a href=#1216 id=1216 data-nosnippet>1216</a>    }
+<a href=#1217 id=1217 data-nosnippet>1217</a>
+<a href=#1218 id=1218 data-nosnippet>1218</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
+<a href=#1219 id=1219 data-nosnippet>1219</a>    #[test]
+<a href=#1220 id=1220 data-nosnippet>1220</a>    </span><span class="kw">fn </span>partition_range_overflow() {
+<a href=#1221 id=1221 data-nosnippet>1221</a>        <span class="comment">// (max - min + 1) overflows i64 when min is i64::MIN and max is i64::MAX
+<a href=#1222 id=1222 data-nosnippet>1222</a>        </span><span class="kw">let </span>part = PartitionQuery::new(
+<a href=#1223 id=1223 data-nosnippet>1223</a>            <span class="string">"SELECT * FROM test"</span>,
+<a href=#1224 id=1224 data-nosnippet>1224</a>            <span class="string">"id"</span>,
+<a href=#1225 id=1225 data-nosnippet>1225</a>            <span class="prelude-val">Some</span>(i64::MIN),
+<a href=#1226 id=1226 data-nosnippet>1226</a>            <span class="prelude-val">Some</span>(i64::MAX),
+<a href=#1227 id=1227 data-nosnippet>1227</a>            <span class="number">2</span>,
+<a href=#1228 id=1228 data-nosnippet>1228</a>        );
+<a href=#1229 id=1229 data-nosnippet>1229</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
+<a href=#1230 id=1230 data-nosnippet>1230</a>        <span class="kw">let </span>res = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn);
+<a href=#1231 id=1231 data-nosnippet>1231</a>        <span class="macro">assert!</span>(res.is_err());
+<a href=#1232 id=1232 data-nosnippet>1232</a>        <span class="kw">let </span>err = res.unwrap_err().to_string();
+<a href=#1233 id=1233 data-nosnippet>1233</a>        <span class="macro">assert!</span>(
+<a href=#1234 id=1234 data-nosnippet>1234</a>            err.contains(<span class="string">"partition range overflow"</span>),
+<a href=#1235 id=1235 data-nosnippet>1235</a>            <span class="string">"unexpected error message: {}"</span>,
+<a href=#1236 id=1236 data-nosnippet>1236</a>            err
+<a href=#1237 id=1237 data-nosnippet>1237</a>        );
+<a href=#1238 id=1238 data-nosnippet>1238</a>    }
+<a href=#1239 id=1239 data-nosnippet>1239</a>
+<a href=#1240 id=1240 data-nosnippet>1240</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
+<a href=#1241 id=1241 data-nosnippet>1241</a>    #[test]
+<a href=#1242 id=1242 data-nosnippet>1242</a>    </span><span class="kw">fn </span>partition_upper_overflow_at_i64_max() {
+<a href=#1243 id=1243 data-nosnippet>1243</a>        <span class="comment">// max is i64::MAX; range_len is 6 (does not overflow),
+<a href=#1244 id=1244 data-nosnippet>1244</a>        // but max + 1 for the partition upper bound overflows i64.
+<a href=#1245 id=1245 data-nosnippet>1245</a>        </span><span class="kw">let </span>part = PartitionQuery::new(
+<a href=#1246 id=1246 data-nosnippet>1246</a>            <span class="string">"SELECT * FROM test"</span>,
+<a href=#1247 id=1247 data-nosnippet>1247</a>            <span class="string">"id"</span>,
+<a href=#1248 id=1248 data-nosnippet>1248</a>            <span class="prelude-val">Some</span>(i64::MAX - <span class="number">5</span>),
+<a href=#1249 id=1249 data-nosnippet>1249</a>            <span class="prelude-val">Some</span>(i64::MAX),
+<a href=#1250 id=1250 data-nosnippet>1250</a>            <span class="number">1</span>,
+<a href=#1251 id=1251 data-nosnippet>1251</a>        );
+<a href=#1252 id=1252 data-nosnippet>1252</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
+<a href=#1253 id=1253 data-nosnippet>1253</a>        <span class="kw">let </span>res = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn);
+<a href=#1254 id=1254 data-nosnippet>1254</a>        <span class="macro">assert!</span>(res.is_err());
+<a href=#1255 id=1255 data-nosnippet>1255</a>        <span class="kw">let </span>err = res.unwrap_err().to_string();
+<a href=#1256 id=1256 data-nosnippet>1256</a>        <span class="macro">assert!</span>(
+<a href=#1257 id=1257 data-nosnippet>1257</a>            err.contains(<span class="string">"partition upper bound overflow"</span>),
+<a href=#1258 id=1258 data-nosnippet>1258</a>            <span class="string">"unexpected error message: {}"</span>,
+<a href=#1259 id=1259 data-nosnippet>1259</a>            err
+<a href=#1260 id=1260 data-nosnippet>1260</a>        );
+<a href=#1261 id=1261 data-nosnippet>1261</a>    }
+<a href=#1262 id=1262 data-nosnippet>1262</a>
+<a href=#1263 id=1263 data-nosnippet>1263</a>    <span class="attr">#[cfg(feature = <span class="string">"src_sqlite"</span>)]
+<a href=#1264 id=1264 data-nosnippet>1264</a>    #[test]
+<a href=#1265 id=1265 data-nosnippet>1265</a>    </span><span class="kw">fn </span>partition_upper_overflow_multi_partition() {
+<a href=#1266 id=1266 data-nosnippet>1266</a>        <span class="comment">// Multi-partition where first partition succeeds but last partition overflows max + 1
+<a href=#1267 id=1267 data-nosnippet>1267</a>        </span><span class="kw">let </span>part = PartitionQuery::new(
+<a href=#1268 id=1268 data-nosnippet>1268</a>            <span class="string">"SELECT * FROM test"</span>,
+<a href=#1269 id=1269 data-nosnippet>1269</a>            <span class="string">"id"</span>,
+<a href=#1270 id=1270 data-nosnippet>1270</a>            <span class="prelude-val">Some</span>(i64::MAX - <span class="number">5</span>),
+<a href=#1271 id=1271 data-nosnippet>1271</a>            <span class="prelude-val">Some</span>(i64::MAX),
+<a href=#1272 id=1272 data-nosnippet>1272</a>            <span class="number">2</span>,
+<a href=#1273 id=1273 data-nosnippet>1273</a>        );
+<a href=#1274 id=1274 data-nosnippet>1274</a>        <span class="kw">let </span>source_conn = sqlite_source_conn();
+<a href=#1275 id=1275 data-nosnippet>1275</a>        <span class="kw">let </span>res = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>source_conn);
+<a href=#1276 id=1276 data-nosnippet>1276</a>        <span class="macro">assert!</span>(res.is_err());
+<a href=#1277 id=1277 data-nosnippet>1277</a>        <span class="kw">let </span>err = res.unwrap_err().to_string();
+<a href=#1278 id=1278 data-nosnippet>1278</a>        <span class="macro">assert!</span>(
+<a href=#1279 id=1279 data-nosnippet>1279</a>            err.contains(<span class="string">"partition upper bound overflow"</span>),
+<a href=#1280 id=1280 data-nosnippet>1280</a>            <span class="string">"unexpected error message: {}"</span>,
+<a href=#1281 id=1281 data-nosnippet>1281</a>            err
+<a href=#1282 id=1282 data-nosnippet>1282</a>        );
+<a href=#1283 id=1283 data-nosnippet>1283</a>    }
+<a href=#1284 id=1284 data-nosnippet>1284</a>
+<a href=#1285 id=1285 data-nosnippet>1285</a>    <span class="doccomment">/// A source without partition support is an error, not a panic, both when
+<a href=#1286 id=1286 data-nosnippet>1286</a>    /// the range has to be queried and when it is given.
+<a href=#1287 id=1287 data-nosnippet>1287</a>    </span><span class="attr">#[test]
+<a href=#1288 id=1288 data-nosnippet>1288</a>    </span><span class="kw">fn </span>unsupported_source_is_an_error() {
+<a href=#1289 id=1289 data-nosnippet>1289</a>        <span class="kw">let </span>conn = SourceConn::try_from(<span class="string">"nosuchdb://127.0.0.1:1/db"</span>).unwrap();
+<a href=#1290 id=1290 data-nosnippet>1290</a>
+<a href=#1291 id=1291 data-nosnippet>1291</a>        <span class="kw">let </span>err = get_col_range(<span class="kw-2">&amp;</span>conn, <span class="string">"SELECT * FROM t"</span>, <span class="string">"id"</span>).unwrap_err();
+<a href=#1292 id=1292 data-nosnippet>1292</a>        <span class="macro">assert_eq!</span>(err.to_string(), <span class="string">"Source Unknown not supported."</span>);
+<a href=#1293 id=1293 data-nosnippet>1293</a>
+<a href=#1294 id=1294 data-nosnippet>1294</a>        <span class="kw">let </span>part = PartitionQuery::new(<span class="string">"SELECT * FROM t"</span>, <span class="string">"id"</span>, <span class="prelude-val">Some</span>(<span class="number">0</span>), <span class="prelude-val">Some</span>(<span class="number">9</span>), <span class="number">2</span>);
+<a href=#1295 id=1295 data-nosnippet>1295</a>        <span class="kw">let </span>err = partition(<span class="kw-2">&amp;</span>part, <span class="kw-2">&amp;</span>conn).unwrap_err();
+<a href=#1296 id=1296 data-nosnippet>1296</a>        <span class="macro">assert_eq!</span>(err.to_string(), <span class="string">"Source Unknown not supported."</span>);
+<a href=#1297 id=1297 data-nosnippet>1297</a>    }
+<a href=#1298 id=1298 data-nosnippet>1298</a>}
 </code></pre></div></section></main></body></html>

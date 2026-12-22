@@ -460,6 +460,7 @@
 <span class="n">cx</span><span class="o">.</span><span class="n">read_sql</span><span class="p">(</span><span class="n">conn</span><span class="p">,</span> <span class="n">query</span><span class="p">)</span>                                        <span class="c1"># read data from Oracle</span>
 </pre></div>
 </div>
+<p>Add <code class="docutils literal notranslate"><span class="pre">connect_timeout=&lt;seconds&gt;</span></code> to give up connecting sooner than the default 30 seconds, e.g. <code class="docutils literal notranslate"><span class="pre">oracle://username:password&#64;server:port/database?connect_timeout=5</span></code>. See <a class="reference internal" href="../api.html#connection-timeout"><span class="std std-ref">Connection timeout</span></a>.</p>
 </section>
 <section id="oracle-tns-alias-dns-connection">
 <h2>Oracle TNS Alias (DNS) Connection<a class="headerlink" href="#oracle-tns-alias-dns-connection" title="Link to this heading">#</a></h2>

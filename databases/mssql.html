@@ -510,6 +510,11 @@ its low-level types are not interchangeable with backend-specific types.</p>
 <li><p>Example: <code class="docutils literal notranslate"><span class="pre">mssql://host:port/db?encrypt=true&amp;trust_server_certificate_ca=/path/to/ca-cert.crt</span></code></p></li>
 </ul>
 </li>
+<li><p>By adding <code class="docutils literal notranslate"><span class="pre">connect_timeout=&lt;seconds&gt;</span></code> to connection uri parameter, connecting gives up after that many seconds instead of waiting up to 30 seconds for the connection pool. See <a class="reference internal" href="../api.html#connection-timeout"><span class="std std-ref">Connection timeout</span></a>.</p>
+<ul>
+<li><p>Example: <code class="docutils literal notranslate"><span class="pre">mssql://host:port/db?connect_timeout=5</span></code></p></li>
+</ul>
+</li>
 </ul>
 </section>
 <section id="mssql-tds-backend-details">
