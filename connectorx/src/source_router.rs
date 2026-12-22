@@ -49,6 +49,7 @@ impl TryFrom<&str> for SourceConn {
 
     fn try_from(conn: &str) -> Result<SourceConn> {
         let conn = protect_sqlite_dot_segments(conn);
+        let conn = lift_postgres_empty_host(&conn);
         let old_url = Url::parse(&conn).map_err(|e| anyhow!("parse error: {}", e))?;
 
         // parse connectorx protocol
@@ -133,6 +134,46 @@ fn protect_sqlite_dot_segments(conn: &str) -> std::borrow::Cow<'_, str> {
     }
     out.push_str(tail);
     out.into()
+}
+
+/// libpq names a Unix-socket directory with an empty host and a `host` parameter:
+/// `postgresql://user:pass@/db?host=/var/run/postgresql` (#820). The URL standard rejects user
+/// info or a port without a host ("empty host"), so move them into the `user`, `password` and
+/// `port` parameters, which libpq and `tokio_postgres` read the same way:
+/// `postgresql:///db?user=user&password=pass&host=/var/run/postgresql`. They go first, so a
+/// parameter the caller also wrote in the query still wins, as in libpq. Values stay
+/// percent-encoded; only a literal `&`, which would end the parameter, is escaped.
+fn lift_postgres_empty_host(conn: &str) -> std::borrow::Cow<'_, str> {
+    let Some((scheme, rest)) = conn.split_once("://") else {
+        return conn.into();
+    };
+    if !matches!(scheme.split('+').next(), Some("postgres" | "postgresql")) {
+        return conn.into();
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let Some((userinfo, hostport)) = authority.rsplit_once('@') else {
+        return conn.into();
+    };
+    let port = match hostport.strip_prefix(':') {
+        Some(port) => port,
+        None if hostport.is_empty() => "",
+        None => return conn.into(), // there is a host
+    };
+    let (user, password) = userinfo.split_once(':').unwrap_or((userinfo, ""));
+
+    let (tail, fragment) = match tail.find('#') {
+        Some(i) => tail.split_at(i),
+        None => (tail, ""),
+    };
+    let (path, query) = tail.split_once('?').unwrap_or((tail, ""));
+    let params: Vec<String> = [("user", user), ("password", password), ("port", port)]
+        .into_iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(key, value)| format!("{key}={}", value.replace('&', "%26")))
+        .chain((!query.is_empty()).then(|| query.to_string()))
+        .collect();
+    format!("{scheme}://{path}?{}{fragment}", params.join("&")).into()
 }
 
 #[cfg(test)]
@@ -252,6 +293,50 @@ mod tests {
         let conn = super::parse_source("mysql://h/db?cxprotocol=text", Some("binary")).unwrap();
         assert_eq!(conn.proto, "binary");
         assert_eq!(conn.conn.as_str(), "mysql://h/db");
+    }
+
+    /// libpq's form for a Unix socket leaves the host empty and names the socket directory in
+    /// `host` (#820). The URL standard rejects user info or a port without a host, so they move
+    /// into the `user`, `password` and `port` parameters, ahead of the caller's own.
+    #[test]
+    fn postgres_urls_with_an_empty_host_parse() {
+        for (url, expected) in [
+            (
+                "postgresql://user:pass@/db?host=/var/run/postgresql",
+                "postgresql:///db?user=user&password=pass&host=/var/run/postgresql",
+            ),
+            (
+                "postgres://user@:5433/db?host=/tmp&cxprotocol=cursor",
+                "postgres:///db?user=user&port=5433&host=/tmp",
+            ),
+            (
+                "postgresql://u%40x:p%26w&d@?host=/tmp",
+                "postgresql://?user=u%40x&password=p%26w%26d&host=/tmp",
+            ),
+            (
+                "postgresql://:pw@/db#frag",
+                "postgresql:///db?password=pw#frag",
+            ),
+            // Already valid: left alone.
+            ("postgresql:///db?host=/tmp", "postgresql:///db?host=/tmp"),
+            ("postgresql://user@%2Ftmp/db", "postgresql://user@%2Ftmp/db"),
+            (
+                "postgresql://u:p@[::1]:5432/db",
+                "postgresql://u:p@[::1]:5432/db",
+            ),
+        ] {
+            let conn = SourceConn::try_from(url).unwrap();
+            assert_eq!(format!("{:?}", conn.ty), "Postgres", "{url}");
+            assert_eq!(conn.conn.as_str(), expected, "{url}");
+        }
+        assert_eq!(
+            SourceConn::try_from("postgres://user@:5433/db?host=/tmp&cxprotocol=cursor")
+                .unwrap()
+                .proto,
+            "cursor"
+        );
+        // Other schemes keep rejecting an empty host.
+        assert!(SourceConn::try_from("mysql://user@/db").is_err());
     }
 
     #[test]

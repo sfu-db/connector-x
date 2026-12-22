@@ -89,6 +89,31 @@ pub(crate) fn is_trusted_connection(value: &str) -> bool {
     matches!(value.to_ascii_lowercase().as_str(), "true" | "yes" | "1")
 }
 
+/// Rejects a Windows domain login (`DOMAIN\\user`) that would otherwise be sent as SQL Server
+/// password authentication.
+///
+/// That is an NTLM login, and neither driver can do NTLM with an explicit username and password
+/// on Linux or macOS (Tiberius can on Windows, and uses it there). Sent as SQL Server auth, the
+/// server only answers `Login failed for user 'DOMAIN\\user'` (18456), or Tiberius's pool hides
+/// even that behind a timeout (#627). Fail before connecting and say why instead.
+pub(crate) fn reject_domain_login(user: &str) -> Result<(), MsSQLSourceError> {
+    if !user.contains('\\') {
+        return Ok(());
+    }
+    let hint = if cfg!(all(windows, feature = "src_mssql_tiberius")) {
+        " On Windows, the Tiberius driver (`cx.mssql_driver = \"tiberius\"`) supports domain \
+         logins."
+    } else {
+        ""
+    };
+    Err(anyhow::anyhow!(
+        "`{user}` is a Windows domain (NTLM) login, which ConnectorX can't use with a username \
+         and password. Use a SQL Server login, or integrated authentication \
+         (`trusted_connection=true`, Kerberos) without credentials in the URL.{hint}"
+    )
+    .into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_trusted_connection;

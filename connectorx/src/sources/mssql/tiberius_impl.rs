@@ -96,19 +96,10 @@ pub fn mssql_config(url: &Url) -> Config {
             debug!("mssql auth through trusted connection!");
             config.authentication(AuthMethod::Integrated);
         }
-        _ => {
-            debug!("mssql auth through sqlserver authentication");
-            config.authentication(AuthMethod::sql_server(
-                decode(url.username())?.into_owned(),
-                decode(url.password().unwrap_or(""))?.into_owned(),
-            ));
-        }
+        _ => config.authentication(credentials_auth(url)?),
     };
     #[cfg(all(not(windows), not(feature = "integrated-auth-gssapi")))]
-    config.authentication(AuthMethod::sql_server(
-        decode(url.username())?.into_owned(),
-        decode(url.password().unwrap_or(""))?.into_owned(),
-    ));
+    config.authentication(credentials_auth(url)?);
 
     match params.get("trust_server_certificate") {
         Some(v) if v.to_lowercase() == "true" => config.trust_cert(),
@@ -161,6 +152,23 @@ mod options_tests {
             .to_string()
             .contains("Entra ID access token support is not implemented for Tiberius"));
     }
+}
+
+/// Authentication from the URL's username and password: SQL Server authentication, or, on
+/// Windows, NTLM for a `DOMAIN\\user` login. Elsewhere Tiberius has no NTLM with explicit
+/// credentials, so a domain login is rejected with an explanation (#627).
+fn credentials_auth(url: &Url) -> Result<AuthMethod, MsSQLSourceError> {
+    let user = decode(url.username())?.into_owned();
+    let password = decode(url.password().unwrap_or(""))?.into_owned();
+    // `AuthMethod::windows` needs tiberius's `winauth` feature, which is on by default.
+    #[cfg(windows)]
+    if user.contains('\\') {
+        debug!("mssql auth through windows (NTLM) authentication");
+        return Ok(AuthMethod::windows(user, password));
+    }
+    super::reject_domain_login(&user)?;
+    debug!("mssql auth through sqlserver authentication");
+    Ok(AuthMethod::sql_server(user, password))
 }
 
 impl MsSQLSource {
@@ -542,5 +550,55 @@ impl<'r, 'a> Produce<'r, Option<DateTime<Utc>>> for MsSQLSourceParser<'a> {
         let (ridx, cidx) = self.next_loc()?;
         let value: Option<TiberiusDateTimeUtc> = self.rowbuf[ridx].try_get(cidx)?;
         value.map(|v| v.0)
+    }
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::*;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn domain_login_is_rejected_with_an_explanation() {
+        for query in ["", "?trusted_connection=false"] {
+            let url = Url::parse(&format!("mssql://DOMAIN%5Cuser:pw@localhost/db{query}")).unwrap();
+            let err = mssql_config(&url)
+                .err()
+                .expect("DOMAIN\\user must be rejected");
+            let msg = err.to_string();
+            assert!(msg.contains("`DOMAIN\\user`"), "{msg}");
+            assert!(msg.contains("Windows domain (NTLM) login"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn sql_server_login_is_unchanged() {
+        let url = Url::parse("mssql://user:p%40ss@localhost/db").unwrap();
+        assert!(mssql_config(&url).is_ok());
+    }
+
+    #[test]
+    fn trusted_connection_without_credentials_is_unchanged() {
+        let url = Url::parse("mssql://localhost/db?trusted_connection=true").unwrap();
+        assert!(mssql_config(&url).is_ok());
+    }
+
+    #[test]
+    fn credentials_select_sql_server_auth() {
+        let url = Url::parse("mssql://user:p%40ss@localhost/db").unwrap();
+        assert_eq!(
+            credentials_auth(&url).unwrap(),
+            AuthMethod::sql_server("user", "p@ss")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn domain_login_uses_windows_auth() {
+        let url = Url::parse("mssql://DOMAIN%5Cuser:pw@localhost/db").unwrap();
+        assert_eq!(
+            credentials_auth(&url).unwrap(),
+            AuthMethod::windows("DOMAIN\\user", "pw")
+        );
     }
 }
