@@ -46,6 +46,8 @@ macro_rules! impl_postgres_transport {
                 { Float4Array[Vec<Option<f32>>]                 => F64Array[Vec<f64>]                     | conversion option }
                 { Float8Array[Vec<Option<f64>>]                 => F64Array[Vec<f64>]                     | conversion option }
                 { NumericArray[Vec<Option<Decimal>>]            => F64Array[Vec<f64>]                     | conversion option }
+                { VarcharArray[Vec<Option<String>>]             => StrArray[Vec<Option<String>>]          | conversion auto }
+                { TextArray[Vec<Option<String>>]                => StrArray[Vec<Option<String>>]          | conversion none }
                 { Vector[Vector]                                => F64Array[Vec<f64>]                     | conversion option   }
                 { HalfVec[HalfVector]                           => F64Array[Vec<f64>]                     | conversion option   }
                 { Bit[Bit]                                      => Bytes[Vec<u8>]                         | conversion option   }
