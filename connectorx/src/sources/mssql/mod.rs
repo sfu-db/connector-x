@@ -107,6 +107,25 @@ pub(crate) fn reject_domain_login(user: &str) -> Result<(), MsSQLSourceError> {
     .into())
 }
 
+/// Run the first connect of a source, giving up after the URL's `connect_timeout` if it has one.
+/// Without the parameter the connect is bounded only by the driver and the OS.
+async fn with_connect_timeout<T, E>(
+    timeout: Option<std::time::Duration>,
+    connect: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<Result<T, E>, MsSQLSourceError> {
+    match timeout {
+        None => Ok(connect.await),
+        Some(timeout) => tokio::time::timeout(timeout, connect).await.map_err(|_| {
+            anyhow::anyhow!(
+                "could not connect to SQL Server within {}s ({})",
+                timeout.as_secs(),
+                crate::constants::CONNECT_TIMEOUT
+            )
+            .into()
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_trusted_connection;
