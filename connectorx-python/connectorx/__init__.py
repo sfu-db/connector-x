@@ -68,6 +68,9 @@ def rewrite_conn(
         if "redshift" in backend and "-iam" not in backend:
             conn = f"postgresql:{connection_details}"
             protocol = "cursor"
+        elif backend.split("+")[0] == "vertica":
+            # Vertica speaks the PostgreSQL protocol, but only 'simple' can read its results.
+            protocol = "simple"
         else:
             protocol = "binary"
     return conn, protocol
@@ -89,7 +92,8 @@ def get_meta(
       a SQL query or a list of SQL queries.
     protocol
       backend-specific transfer protocol directive; defaults to 'binary' (except for redshift
-      connection strings, where 'cursor' will be used instead).
+      connection strings, where 'cursor' will be used instead, and vertica, where 'simple' is
+      the only protocol).
 
     """
     conn, protocol = rewrite_conn(conn, protocol)
@@ -300,7 +304,8 @@ def read_sql(
       the return type of this function; one of "arrow", "arrow_stream", "pandas", "modin", "dask" or "polars".
     protocol
       backend-specific transfer protocol directive; defaults to 'binary' (except for redshift
-      connection strings, where 'cursor' will be used instead).
+      connection strings, where 'cursor' will be used instead, and vertica, where 'simple' is
+      the only protocol).
     partition_on
       the column on which to partition the result. On PostgreSQL 14+, "ctid" splits a query
       that reads one table by its pages instead, with no partition column needed.
@@ -617,6 +622,7 @@ _ServerBackendT = TypeVar(
         "mssql",
         "oracle",
         "duckdb",
+        "vertica",
     ],
 )
 

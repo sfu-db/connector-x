@@ -89,6 +89,7 @@ For more planned data sources, please check out our [discussion](https://github.
 - [x] Azure SQL Database (through mssql protocol)
 - [x] Oracle
 - [x] Big Query
+- [x] Vertica 25.2+ (through postgres protocol)
 - [ ] ODBC (WIP)
 - [ ] ...
 

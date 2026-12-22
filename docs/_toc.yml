@@ -16,4 +16,5 @@ chapters:
     - file: databases/postgres
     - file: databases/sqlite
     - file: databases/clickhouse
+    - file: databases/vertica
   - file: freq_questions
