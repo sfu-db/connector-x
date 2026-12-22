@@ -431,6 +431,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#connection-parameters">Connection Parameters</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#bytes-invalid-in-a-column-s-code-page">Bytes invalid in a column’s code page</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mssql-tds-backend-details"><code class="docutils literal notranslate"><span class="pre">mssql-tds</span></code> backend details</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#partitioning">Partitioning</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#sqlserver-pandas-type-mapping">SQLServer-Pandas Type Mapping</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#performance-r5-4xlarge-docker-in-another-ec2-instance">Performance (r5.4xlarge docker in another EC2 instance)</a></li>
 </ul>
@@ -603,6 +604,24 @@ TLS with certificate validation; chain validation is disabled only if
 Boolean values for <code class="docutils literal notranslate"><span class="pre">encrypt</span></code> and <code class="docutils literal notranslate"><span class="pre">trust_server_certificate</span></code> are case-insensitive.</p>
 <p><code class="docutils literal notranslate"><span class="pre">trust_server_certificate_ca</span></code> is rejected by the TDS backend: the driver’s
 certificate-pinning option is not a substitute for CA validation.</p>
+</section>
+<section id="partitioning">
+<h2>Partitioning<a class="headerlink" href="#partitioning" title="Link to this heading">#</a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">partition_on</span></code> takes an integer or float column, or a <code class="docutils literal notranslate"><span class="pre">uniqueidentifier</span></code> column:</p>
+<div class="highlight-py notranslate"><div class="highlight"><pre><span></span><span class="n">cx</span><span class="o">.</span><span class="n">read_sql</span><span class="p">(</span><span class="n">conn</span><span class="p">,</span> <span class="s2">"SELECT * FROM orders"</span><span class="p">,</span> <span class="n">partition_on</span><span class="o">=</span><span class="s2">"order_guid"</span><span class="p">,</span> <span class="n">partition_num</span><span class="o">=</span><span class="mi">8</span><span class="p">)</span>
+</pre></div>
+</div>
+<p>SQL Server does not sort GUIDs the way they read. For
+<code class="docutils literal notranslate"><span class="pre">b0b1b2b3-b4b5-b6b7-b8b9-b10b11b12b13b14b15</span></code> it compares the last group (<code class="docutils literal notranslate"><span class="pre">b10</span></code> to <code class="docutils literal notranslate"><span class="pre">b15</span></code>)
+first, then <code class="docutils literal notranslate"><span class="pre">b8</span> <span class="pre">b9</span></code>, then <code class="docutils literal notranslate"><span class="pre">b7</span> <span class="pre">b6</span></code>, <code class="docutils literal notranslate"><span class="pre">b5</span> <span class="pre">b4</span></code> and <code class="docutils literal notranslate"><span class="pre">b3</span> <span class="pre">b2</span> <span class="pre">b1</span> <span class="pre">b0</span></code>, bytes compared unsigned.
+ConnectorX reads <code class="docutils literal notranslate"><span class="pre">MIN</span></code> and <code class="docutils literal notranslate"><span class="pre">MAX</span></code> of the column, splits that range into <code class="docutils literal notranslate"><span class="pre">partition_num</span></code> equal
+ranges in this order, and reads each with <code class="docutils literal notranslate"><span class="pre">'&lt;guid&gt;'</span> <span class="pre">&lt;=</span> <span class="pre">col</span> <span class="pre">AND</span> <span class="pre">col</span> <span class="pre">&lt;</span> <span class="pre">'&lt;guid&gt;'</span></code>. Random
+(<code class="docutils literal notranslate"><span class="pre">NEWID()</span></code>) GUIDs spread evenly over the partitions, and so do sequential
+(<code class="docutils literal notranslate"><span class="pre">NEWSEQUENTIALID()</span></code>) ones generated since the server’s machine last started. After a
+restart the sequence can start again from a lower value, so sequential GUIDs from several
+runs can leave some partitions larger than others. To skip the <code class="docutils literal notranslate"><span class="pre">MIN</span></code>/<code class="docutils literal notranslate"><span class="pre">MAX</span></code> query, give the range as two GUID strings, both included:
+<code class="docutils literal notranslate"><span class="pre">partition_range=(&quot;&lt;min</span> <span class="pre">guid&gt;&quot;,</span> <span class="pre">&quot;&lt;max</span> <span class="pre">guid&gt;&quot;)</span></code>. As with numeric columns, rows whose partition
+column is NULL are not read.</p>
 </section>
 <section id="sqlserver-pandas-type-mapping">
 <h2>SQLServer-Pandas Type Mapping<a class="headerlink" href="#sqlserver-pandas-type-mapping" title="Link to this heading">#</a></h2>
@@ -800,6 +819,7 @@ certificate-pinning option is not a substitute for CA validation.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#connection-parameters">Connection Parameters</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#bytes-invalid-in-a-column-s-code-page">Bytes invalid in a column’s code page</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mssql-tds-backend-details"><code class="docutils literal notranslate"><span class="pre">mssql-tds</span></code> backend details</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#partitioning">Partitioning</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#sqlserver-pandas-type-mapping">SQLServer-Pandas Type Mapping</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#performance-r5-4xlarge-docker-in-another-ec2-instance">Performance (r5.4xlarge docker in another EC2 instance)</a></li>
 </ul>
