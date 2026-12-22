@@ -7,7 +7,7 @@ import datetime
 import numpy as np
 import ast
 
-from .. import read_sql
+from .. import get_meta, read_sql
 from . import STR_DTYPE
 
 # postgres_url fixture is now defined in conftest.py
@@ -1525,3 +1525,20 @@ def test_postgres_text_array_columns_pandas(postgres_url: str, protocol: str) ->
     ]
     assert df["test_varchararray"].tolist() == values
     assert df["test_textarray"].tolist() == values
+
+
+# JSON operators used to break the query rewrites (#121).
+@pytest.mark.parametrize("return_type", ["pandas", "arrow"])
+def test_postgres_json_operators(postgres_url: str, return_type: str) -> None:
+    query = (
+        "SELECT test_int4, test_json -> 'items' ->> 'product' AS product, "
+        "test_jsonb #>> '{items,qty}' AS qty FROM test_types "
+        "WHERE test_jsonb @> '{\"customer\": \"John Doe\"}'"
+    )
+    for kwargs in [{}, {"partition_on": "test_int4", "partition_num": 2}]:
+        df = read_sql(postgres_url, query, return_type=return_type, **kwargs)
+        if return_type == "arrow":
+            df = df.to_pandas()
+        assert df["product"].tolist() == ["Beer"]
+        assert df["qty"].tolist() == ["6"]
+    assert list(get_meta(postgres_url, query).columns) == ["test_int4", "product", "qty"]
