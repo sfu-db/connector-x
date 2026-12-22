@@ -646,3 +646,86 @@ def test_mssql_partitioned_pre_execution_queries(mssql_url: str, driver: str) ->
         cx.mssql_driver = previous
     assert len(df) > 0
     assert set(df["level"]) == {1}
+
+
+# test_big5's columns use code page 950 (Big5); rows 2 and 3 hold bytes that are not valid
+# Big5 (#620). See scripts/mssql.sql.
+BIG5_QUERY = "SELECT test_int, test_varchar, test_char, test_text FROM test_big5"
+
+
+def _with_encoding_errors(url: str, value: str) -> str:
+    return url + ("&" if "?" in url else "?") + f"encoding_errors={value}"
+
+
+def _read_big5(url: str, driver: str, return_type: str, **kwargs) -> pd.DataFrame:
+    previous = cx.mssql_driver
+    cx.mssql_driver = driver
+    try:
+        result = read_sql(url, BIG5_QUERY, return_type=return_type, **kwargs)
+    finally:
+        cx.mssql_driver = previous
+    if return_type == "arrow":
+        result = result.to_pandas()
+    return result.sort_values("test_int", ignore_index=True)
+
+
+@pytest.mark.parametrize("driver", ["mssql-tds", "tiberius"])
+@pytest.mark.parametrize("encoding_errors", [None, "strict", "replace"])
+def test_mssql_valid_big5_text(mssql_url: str, driver: str, encoding_errors) -> None:
+    if driver == "tiberius" and encoding_errors == "replace":
+        pytest.skip("the Tiberius driver rejects encoding_errors=replace")
+    url = mssql_url
+    if encoding_errors is not None:
+        url = _with_encoding_errors(url, encoding_errors)
+    previous = cx.mssql_driver
+    cx.mssql_driver = driver
+    try:
+        df = read_sql(url, BIG5_QUERY + " WHERE test_int = 1")
+    finally:
+        cx.mssql_driver = previous
+    assert df["test_varchar"].tolist() == ["中文"]
+    assert df["test_char"].tolist() == ["中文  "]
+    assert df["test_text"].tolist() == ["中文"]
+
+
+@pytest.mark.parametrize("driver", ["mssql-tds", "tiberius"])
+@pytest.mark.parametrize("return_type", ["pandas", "arrow"])
+@pytest.mark.parametrize("encoding_errors", [None, "strict"])
+def test_mssql_invalid_code_page_bytes_fail_by_default(
+    mssql_url: str, driver: str, return_type: str, encoding_errors
+) -> None:
+    url = mssql_url
+    if encoding_errors is not None:
+        url = _with_encoding_errors(url, encoding_errors)
+    with pytest.raises(RuntimeError) as excinfo:
+        _read_big5(url, driver, return_type)
+    message = str(excinfo.value)
+    for part in ["test_varchar", "code page 950", "encoding_errors=replace", "AS NVARCHAR"]:
+        assert part in message, message
+
+
+@pytest.mark.parametrize("return_type", ["pandas", "arrow"])
+@pytest.mark.parametrize("partition_num", [None, 2])
+def test_mssql_invalid_code_page_bytes_replace(
+    mssql_url: str, return_type: str, partition_num
+) -> None:
+    kwargs = {}
+    if partition_num is not None:
+        kwargs = {"partition_on": "test_int", "partition_num": partition_num}
+    df = _read_big5(
+        _with_encoding_errors(mssql_url, "replace"), "mssql-tds", return_type, **kwargs
+    )
+    assert df["test_varchar"].tolist() == ["中文", "\ufffd0", "\ufffd"]
+    assert df["test_char"].tolist()[:2] == ["中文  ", "蝜\ufffd\ufffd"]
+    assert pd.isna(df["test_char"][2])
+    assert df["test_text"].tolist() == ["中文", "\ufffd0", "\ufffd"]
+
+
+def test_mssql_tiberius_rejects_encoding_errors_replace(mssql_url: str) -> None:
+    with pytest.raises(RuntimeError, match="not supported by the Tiberius driver"):
+        _read_big5(_with_encoding_errors(mssql_url, "replace"), "tiberius", "pandas")
+
+
+def test_mssql_encoding_errors_rejects_unknown_values(mssql_url: str) -> None:
+    with pytest.raises(RuntimeError, match="invalid encoding_errors value"):
+        read_sql(_with_encoding_errors(mssql_url, "ignore"), "SELECT 1 AS x")
