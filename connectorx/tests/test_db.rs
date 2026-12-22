@@ -18,6 +18,7 @@ use testcontainers::{
 };
 
 static POSTGRES_URL_CACHE: OnceLock<Result<String, String>> = OnceLock::new();
+static POSTGIS_URL_CACHE: OnceLock<Result<String, String>> = OnceLock::new();
 static MYSQL_INIT: Once = Once::new();
 static MSSQL_INIT: Once = Once::new();
 static TRINO_INIT: Once = Once::new();
@@ -107,6 +108,80 @@ pub fn postgres_url() -> String {
         Ok(url) => url.clone(),
         Err(msg) => panic!("{msg}", msg = msg),
     }
+}
+
+/// A PostGIS server seeded with `scripts/postgis.sql`: `POSTGIS_URL` if set, else a
+/// testcontainer. Separate from [`postgres_url`] because the pgvector image it uses has no
+/// PostGIS. `Err` when neither is available, so callers can skip.
+#[cfg(feature = "src_postgres")]
+pub fn postgis_url() -> Result<String, String> {
+    if let Ok(url) = env::var("POSTGIS_URL") {
+        return Ok(url);
+    }
+
+    POSTGIS_URL_CACHE
+        .get_or_init(|| {
+            let sock = PathBuf::from("/var/run/docker.sock");
+            if !sock.exists() {
+                return Err(format!(
+                    "postgis testcontainer unavailable: docker socket not found at {}. Start Docker or set POSTGIS_URL.",
+                    sock.display()
+                ));
+            }
+
+            // The official image is amd64 only; imresamu/postgis is the same build for arm64 too.
+            let repo = if cfg!(target_arch = "aarch64") {
+                "imresamu/postgis"
+            } else {
+                "postgis/postgis"
+            };
+            let init_script = scripts_dir().join("postgis.sql");
+            let image = GenericImage::new(repo, "17-3.5")
+                .with_exposed_port(5432.tcp())
+                .with_wait_for(WaitFor::message_on_stdout(
+                    "database system is ready to accept connections",
+                ))
+                .with_startup_timeout(Duration::from_secs(180))
+                .with_env_var("POSTGRES_USER", "postgres")
+                .with_env_var("POSTGRES_PASSWORD", "postgres")
+                .with_env_var("POSTGRES_DB", "postgres")
+                .with_mount(Mount::bind_mount(
+                    init_script.to_string_lossy().into_owned(),
+                    "/docker-entrypoint-initdb.d/zz_postgis.sql".to_string(),
+                ));
+
+            let container = image
+                .start()
+                .map_err(|e| format!("start postgis testcontainer: {e}"))?;
+            let host = container
+                .get_host()
+                .map_err(|e| format!("get postgis container host: {e}"))?
+                .to_string();
+            let port = container
+                .get_host_port_ipv4(5432)
+                .map_err(|e| format!("get postgis exposed port: {e}"))?;
+            let url = format!("postgresql://postgres:postgres@{host}:{port}/postgres");
+
+            // The entrypoint logs "ready" for its temporary init server too; wait for the seed
+            // data to be there over TCP.
+            let deadline = Instant::now() + Duration::from_secs(120);
+            loop {
+                let ready = postgres::Client::connect(&url, postgres::NoTls)
+                    .and_then(|mut c| c.simple_query("SELECT 1 FROM postgis_types LIMIT 1"));
+                match ready {
+                    Ok(_) => break,
+                    Err(e) if Instant::now() >= deadline => {
+                        return Err(format!("postgis testcontainer not ready: {e}"))
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(500)),
+                }
+            }
+
+            // Keep the container alive for the test process lifetime.
+            std::mem::forget(container);
+            Ok(url)
+        })
+        .clone()
 }
 
 #[cfg(feature = "src_mysql")]
