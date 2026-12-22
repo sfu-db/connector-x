@@ -48,6 +48,7 @@ its low-level types are not interchangeable with backend-specific types.
 ### Connection Parameters
 * By adding `trusted_connection=true` to connection uri parameter, windows authentication will be enabled. `yes` and `1` (in any case) are accepted too, the spellings ODBC and SQLAlchemy `mssql+pyodbc` URLs use. 
     * Example: `mssql://host:port/db?trusted_connection=true`
+* Windows domain logins (`DOMAIN\user`, written `DOMAIN%5Cuser` in the URL) use NTLM, which ConnectorX does not support with a username and password: such a URL is rejected before connecting. Use a SQL Server login, or `trusted_connection=true` without credentials in the URL to log in as the current Windows or Kerberos user. The one exception is the Tiberius driver on Windows (`cx.mssql_driver = "tiberius"`), which logs in to a domain account with NTLM.
 * By adding `encrypt=true` to connection uri parameter, SQLServer will use SSL encryption. 
     * Example: `mssql://host:port/db?encrypt=true&trusted_connection=true`
 * By adding `trust_server_certificate=true` to connection uri parameter, the SQLServer certificate will not be validated and it is accepted as-is. 
