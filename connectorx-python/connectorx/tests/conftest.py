@@ -184,6 +184,37 @@ def postgres_url(postgres_container: Optional[Any]) -> str:
 
 
 @pytest.fixture(scope="session")
+def postgis_url() -> Generator[str, None, None]:
+    """
+    URL of a PostGIS server seeded with scripts/postgis.sql: POSTGIS_URL if set,
+    else a testcontainer. Separate from postgres_url because the pgvector image
+    that one uses has no PostGIS.
+    """
+    if os.environ.get("POSTGIS_URL"):
+        yield os.environ["POSTGIS_URL"]
+        return
+
+    if not TESTCONTAINERS_AVAILABLE:
+        pytest.skip("testcontainers is not installed. Install with: pip install testcontainers")
+
+    init_script = Path(__file__).parent.parent.parent.parent / "scripts" / "postgis.sql"
+    # The official image is amd64 only; imresamu/postgis is the same build for arm64 too.
+    image = "imresamu/postgis:17-3.5" if _is_arm64_host() else "postgis/postgis:17-3.5"
+    container = PostgresContainer(
+        image=image,
+        username="postgres",
+        password="postgres",
+        dbname="postgres",
+    ).with_volume_mapping(str(init_script), "/docker-entrypoint-initdb.d/zz_postgis.sql", mode="ro")
+
+    with container as postgis:
+        _wait_for_sqlalchemy_connectivity(
+            postgis.get_connection_url(), "SELECT 1 FROM postgis_types LIMIT 1"
+        )
+        yield postgis.get_connection_url(driver=None)
+
+
+@pytest.fixture(scope="session")
 def mysql_container() -> Generator[Optional[Any], None, None]:
     """
     Fixture that starts a MySQL container for tests.

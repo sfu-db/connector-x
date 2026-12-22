@@ -1712,3 +1712,110 @@ fn test_postgres_connect_timeout_reports_the_login_error() {
     let err = err.to_string();
     assert!(err.contains("password authentication failed"), "{err}");
 }
+
+fn postgis_url_or_skip() -> Option<String> {
+    match test_db::postgis_url() {
+        Ok(url) => Some(url),
+        Err(e) => {
+            eprintln!("Skipping PostGIS test: {e}");
+            None
+        }
+    }
+}
+
+/// Each geometry column next to the server's own `ST_AsEWKB` of it, which is `bytea`.
+const POSTGIS_QUERY: &str = "SELECT id, \
+     geom, ST_AsEWKB(geom) AS geom_ewkb, \
+     geom_srid, ST_AsEWKB(geom_srid) AS geom_srid_ewkb, \
+     geog, ST_AsEWKB(geog::geometry) AS geog_ewkb \
+     FROM postgis_types";
+
+/// Read `POSTGIS_QUERY` with `protocol`, in two partitions on `id` if `partitioned`, and return
+/// its rows sorted by `id`, each column as bytes.
+fn read_postgis(dburl: &str, protocol: &str, partitioned: bool) -> Vec<Vec<Option<Vec<u8>>>> {
+    let source_conn = parse_source(dburl, Some(protocol)).unwrap();
+    let queries = if partitioned {
+        let part = PartitionQuery::new(POSTGIS_QUERY, "id", None, None, 2);
+        let queries = partition(&part, &source_conn).unwrap();
+        assert_eq!(queries.len(), 2);
+        queries
+    } else {
+        vec![CXQuery::naked(POSTGIS_QUERY)]
+    };
+    let destination =
+        get_arrow(&source_conn, None, &queries, None).unwrap_or_else(|e| panic!("{protocol}: {e}"));
+    let batches = destination.arrow().unwrap();
+
+    let mut rows = vec![];
+    for batch in &batches {
+        for field in batch.schema().fields().iter().skip(1) {
+            assert_eq!(
+                field.data_type(),
+                &arrow::datatypes::DataType::LargeBinary,
+                "{protocol}: {}",
+                field.name()
+            );
+        }
+        let ids = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .unwrap();
+        for r in 0..batch.num_rows() {
+            let mut row = vec![Some(ids.value(r).to_be_bytes().to_vec())];
+            for c in 1..batch.num_columns() {
+                let col = batch
+                    .column(c)
+                    .as_any()
+                    .downcast_ref::<LargeBinaryArray>()
+                    .unwrap();
+                row.push((!col.is_null(r)).then(|| col.value(r).to_vec()));
+            }
+            rows.push(row);
+        }
+    }
+    rows.sort();
+    rows
+}
+
+/// PostGIS `geometry` and `geography` columns read as the EWKB the server itself produces, with
+/// every protocol, whole or partitioned (#723).
+#[test]
+fn test_postgis_types_postgres() {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let Some(dburl) = postgis_url_or_skip() else {
+        return;
+    };
+
+    for protocol in ["binary", "csv", "cursor", "simple"] {
+        for partitioned in [false, true] {
+            let rows = read_postgis(&dburl, protocol, partitioned);
+            let ctx = format!("{protocol}, partitioned: {partitioned}");
+            assert_eq!(rows.len(), 4, "{ctx}");
+            for row in &rows {
+                // geom, geom_srid and geog equal ST_AsEWKB of themselves.
+                for c in [1, 3, 5] {
+                    assert_eq!(row[c], row[c + 1], "{ctx}: column {c}");
+                }
+            }
+
+            // POINT(1 2) without an SRID is plain little-endian WKB.
+            assert_eq!(
+                hex::encode(rows[0][1].as_ref().unwrap()),
+                "0101000000000000000000f03f0000000000000040",
+                "{ctx}"
+            );
+            // An SRID survives: the type has the EWKB SRID flag, followed by 4326.
+            for c in [3, 5] {
+                let ewkb = rows[0][c].as_ref().unwrap();
+                assert_eq!(ewkb[4] & 0x20, 0x20, "{ctx}: column {c}");
+                assert_eq!(&ewkb[5..9], &4326u32.to_le_bytes(), "{ctx}: column {c}");
+            }
+            // Polygon (with a hole) and linestring: WKB type codes 3 and 2.
+            assert_eq!(rows[1][1].as_ref().unwrap()[1], 3, "{ctx}");
+            assert_eq!(rows[2][1].as_ref().unwrap()[1], 2, "{ctx}");
+            // NULLs stay NULL.
+            assert!(rows[3][1..].iter().all(Option::is_none), "{ctx}");
+        }
+    }
+}

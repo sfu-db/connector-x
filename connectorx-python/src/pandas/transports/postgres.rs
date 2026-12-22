@@ -4,7 +4,7 @@ use crate::pandas::{
     typesystem::{DateTimeWrapperMicro, PandasTypeSystem},
 };
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
-use connectorx::sources::postgres::{Bit, HalfVector, IpInet, SparseVector, Vector};
+use connectorx::sources::postgres::{Bit, HalfVector, IpInet, SparseVector, Vector, Wkb};
 use connectorx::{
     impl_transport,
     sources::postgres::{
@@ -67,6 +67,7 @@ macro_rules! impl_postgres_transport {
                 { TsVector[&'r str]                             => Str[&'r str]                           | conversion none }
                 { Time[NaiveTime]                               => String[String]                         | conversion option }
                 { ByteA[Vec<u8>]                                => Bytes[Vec<u8>]                         | conversion auto }
+                { Geometry[Wkb]                                 => Bytes[Vec<u8>]                         | conversion option }
                 { Enum[&'r str]                                 => Str[&'r str]                           | conversion none }
                 { HSTORE[HashMap<String, Option<String>>]       => String[String]                         | conversion option }
             }
@@ -98,6 +99,12 @@ impl<'py, P, C> TypeConversion<HalfVector, Vec<f64>> for PostgresPandasTransport
 impl<'py, P, C> TypeConversion<Bit, Vec<u8>> for PostgresPandasTransport<'py, P, C> {
     fn convert(val: Bit) -> Vec<u8> {
         val.as_bytes().to_vec()
+    }
+}
+
+impl<'py, P, C> TypeConversion<Wkb, Vec<u8>> for PostgresPandasTransport<'py, P, C> {
+    fn convert(val: Wkb) -> Vec<u8> {
+        val.0
     }
 }
 

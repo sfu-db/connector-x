@@ -1404,3 +1404,63 @@ def test_postgres_partitioned_pandas_counts_each_partition(postgres_url: str) ->
     got = read_sql(postgres_url, query, partition_on="id", partition_num=4)
     assert len(got) == 1100
     assert_frame_equal(sort(got), sort(expected))
+
+
+# Each PostGIS column next to the server's own ST_AsEWKB of it, which is bytea (#723).
+POSTGIS_QUERY = (
+    "SELECT id, "
+    "geom, ST_AsEWKB(geom) AS geom_ewkb, "
+    "geom_srid, ST_AsEWKB(geom_srid) AS geom_srid_ewkb, "
+    "geog, ST_AsEWKB(geog::geometry) AS geog_ewkb "
+    "FROM postgis_types"
+)
+
+
+@pytest.mark.parametrize(
+    "protocol,return_type",
+    [
+        (protocol, return_type)
+        for return_type in ["pandas", "arrow", "polars", "arrow_stream"]
+        for protocol in ["binary", "csv", "cursor", "simple"]
+        if (return_type, protocol) != ("arrow_stream", "simple")
+    ],
+)
+@pytest.mark.parametrize("partitioned", [False, True])
+def test_postgres_postgis(
+    postgis_url: str, protocol: str, return_type: str, partitioned: bool
+) -> None:
+    kwargs = {"partition_on": "id", "partition_num": 2} if partitioned else {}
+    result = read_sql(
+        postgis_url, POSTGIS_QUERY, protocol=protocol, return_type=return_type, **kwargs
+    )
+    if return_type == "arrow_stream":
+        result = result.read_all()
+    if return_type in ("arrow", "arrow_stream"):
+        import pyarrow as pa
+
+        for name in ["geom", "geom_srid", "geog"]:
+            assert result.schema.field(name).type == pa.large_binary(), name
+    if return_type != "pandas":
+        result = result.to_pandas()
+    df = result.sort_values("id").reset_index(drop=True)
+
+    assert list(df["id"]) == [1, 2, 3, 4]
+    for name in ["geom", "geom_srid", "geog"]:
+        assert list(df[name]) == list(df[f"{name}_ewkb"]), name
+        assert all(isinstance(v, bytes) for v in df[name][:3]), name
+        assert df[name][3] is None, name
+    # POINT(1 2) without an SRID is plain little-endian WKB.
+    assert df["geom"][0].hex() == "0101000000000000000000f03f0000000000000040"
+
+    try:
+        import shapely
+    except ImportError:  # not a test dependency; the bytes are checked above
+        return
+    assert shapely.from_wkb(df["geom"][0]).wkt == "POINT (1 2)"
+    assert shapely.from_wkb(df["geom"][1]).wkt == (
+        "POLYGON ((0 0, 4 0, 4 4, 0 4, 0 0), (1 1, 2 1, 2 2, 1 2, 1 1))"
+    )
+    point = shapely.from_wkb(df["geom_srid"][0])
+    assert point.wkt == "POINT (8.54 47.37)"
+    assert shapely.get_srid(point) == 4326
+    assert shapely.get_srid(shapely.from_wkb(df["geog"][0])) == 4326
