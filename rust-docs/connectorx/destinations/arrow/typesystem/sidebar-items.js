@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["ArrowTypeSystem"],"struct":["DateTimeWrapperMicro","NaiveDateTimeWrapperMicro","NaiveTimeWrapperMicro"]};
+window.SIDEBAR_ITEMS = {"enum":["ArrowTypeSystem"],"struct":["DateTimeWrapperMicro","IntervalMicro","NaiveDateTimeWrapperMicro","NaiveTimeWrapperMicro"]};
