@@ -18,43 +18,20 @@ cx.read_sql(conn, query)                                        # read data from
 
 ### MSSQL Driver
 
-ConnectorX uses `mssql-tds` by default. Pre-built Python wheels also include
-the previous Tiberius backend for compatibility:
-
-```py
-import connectorx as cx
-
-cx.mssql_driver = "tiberius"  # opt in before starting a query
-cx.mssql_driver = "mssql-tds" # restore the default
-```
-
-Changing `mssql_driver` only affects queries started after the assignment.
-Rust builds can select one backend with the `src_mssql_tds` or
-`src_mssql_tiberius` Cargo feature; enabling both exposes the runtime switch.
-
-Existing Python applications keep using `cx.read_sql(conn, query)` unchanged;
-the driver choice does not add a required argument or require compiling wheels.
-New wheels use `mssql-tds` by default. Set `cx.mssql_driver = "tiberius"` before
-starting reads to retain the previous driver, including its TLS behavior.
-The setting is process-wide: do not switch it while other threads start reads.
-
-Rust builds using `src_mssql` (now an alias for `src_mssql_tds`) or the `all`
-feature bundle link only `mssql-tds`. To keep the previous Tiberius source,
-partition, and parser types, enable `src_mssql_tiberius` instead of
-`src_mssql`. Tiberius is deprecated and will be removed in a future release.
-Enabling both drivers explicitly selects the runtime-switchable wrapper;
-its low-level types are not interchangeable with backend-specific types.
+ConnectorX uses `mssql-tds` for SQL Server connections.
 
 ### Connection Parameters
 * By adding `trusted_connection=true` to connection uri parameter, windows authentication will be enabled. `yes` and `1` (in any case) are accepted too, the spellings ODBC and SQLAlchemy `mssql+pyodbc` URLs use. 
     * Example: `mssql://host:port/db?trusted_connection=true`
-* Windows domain logins (`DOMAIN\user`, written `DOMAIN%5Cuser` in the URL) use NTLM, which ConnectorX does not support with a username and password: such a URL is rejected before connecting. Use a SQL Server login, or `trusted_connection=true` without credentials in the URL to log in as the current Windows or Kerberos user. The one exception is the Tiberius driver on Windows (`cx.mssql_driver = "tiberius"`), which logs in to a domain account with NTLM.
+* Windows domain logins (`DOMAIN\user`, written `DOMAIN%5Cuser` in the URL) use NTLM, which ConnectorX does not support with a username and password: such a URL is rejected before connecting. Use a SQL Server login, or `trusted_connection=true` without credentials in the URL to log in as the current Windows or Kerberos user.
 * By adding `encrypt=true` to connection uri parameter, SQLServer will use SSL encryption. 
     * Example: `mssql://host:port/db?encrypt=true&trusted_connection=true`
 * By adding `trust_server_certificate=true` to connection uri parameter, the SQLServer certificate will not be validated and it is accepted as-is. 
     * Example: `mssql://host:port/db?trust_server_certificate=true&encrypt=true`
-* By adding `trust_server_certificate_ca=/path/to/ca-cert.crt` to connection uri parameter, the SQLServer certificate will be validated against the given CA certificate in addition to the system-truststore.
-    * Example: `mssql://host:port/db?encrypt=true&trust_server_certificate_ca=/path/to/ca-cert.crt`
+* `trust_server_certificate_ca` is not supported by the `mssql-tds` backend.
+  ConnectorX rejects the connection instead of silently weakening certificate
+  validation. Install the CA in the system trust store, or use
+  `trust_server_certificate=true` only when skipping validation is acceptable.
 * By adding `connect_timeout=<seconds>` to connection uri parameter, connecting gives up after that many seconds instead of waiting up to 30 seconds for the connection pool. See [Connection timeout](../api.md#connection-timeout).
     * Example: `mssql://host:port/db?connect_timeout=5`
 * `encoding_errors=strict|replace` chooses what happens to a `VARCHAR`, `CHAR` or `TEXT` value holding bytes that are not valid in its column's code page. See [Bytes invalid in a column's code page](#bytes-invalid-in-a-columns-code-page).
@@ -73,12 +50,7 @@ the names of Python's `bytes.decode(errors=...)`:
 | `encoding_errors` | Effect |
 |:------------------|:-------|
 | `strict` (default) | The read fails with an error naming the column and its code page. No value is changed without notice. |
-| `replace` | Each invalid byte sequence becomes U+FFFD (`�`), like `bytes.decode(..., "replace")`. Valid text is unchanged. `mssql-tds` driver only. |
-
-The Tiberius driver decodes these values itself while parsing a row, so
-ConnectorX never sees the bytes: it supports `strict` only and rejects
-`replace`. It can't tell which column of a row failed either, so its error
-lists the result's non-Unicode columns with their collations and code pages.
+| `replace` | Each invalid byte sequence becomes U+FFFD (`�`), like `bytes.decode(..., "replace")`. Valid text is unchanged. |
 
 Other ways around the error:
 
@@ -90,8 +62,7 @@ Other ways around the error:
 
 ### Microsoft Entra ID access token
 
-With the default `mssql-tds` driver, Azure SQL Database, Azure SQL Managed
-Instance and other Entra ID-enabled servers can be queried with a Microsoft
+Azure SQL Database, Azure SQL Managed Instance and other Entra ID-enabled servers can be queried with a Microsoft
 Entra ID (formerly Azure AD) access token. The token is passed through
 `MsSqlOptions` and the `source_options` argument, never in the connection
 string:
@@ -115,8 +86,6 @@ df = cx.read_sql(conn, "SELECT * FROM table", source_options=options)
 * Tokens expire (typically after 60–90 minutes). ConnectorX only uses the token
   to open connections for the current call, so acquire a fresh token (or reuse
   a cached, unexpired one from `azure-identity`) for each call.
-* The Tiberius driver (`cx.mssql_driver = "tiberius"`) does not support access
-  tokens and raises an error when one is given.
 * Rust users pass `SourceOptions::MsSql(MsSqlOptions::new().with_access_token(token))`
   to `get_arrow_with_options`, `new_record_batch_iter_with_options` or
   `partition_with_options`, or call `MsSQLSource::new_with_options` directly.
@@ -124,13 +93,10 @@ df = cx.read_sql(conn, "SELECT * FROM table", source_options=options)
 
 ### `mssql-tds` backend details
 
-`src_mssql` and `src_mssql_tds` both link only TDS. Enable
-`src_mssql_tiberius` as well for runtime selection.
-
 The TDS backend shares a bounded connection pool across metadata, row counts,
 and partition readers, sized by `MsSQLSource::new`'s `nconn`. Partitions acquire
 leases only while executing, so there may be more partitions than connections.
-Like Tiberius, `trusted_connection=true` selects integrated authentication on
+`trusted_connection=true` selects integrated authentication on
 Windows, or on Unix when the `integrated-auth-gssapi` feature is enabled.
 
 TLS settings are not fully equivalent between the drivers:

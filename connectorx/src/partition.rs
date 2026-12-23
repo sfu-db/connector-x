@@ -6,7 +6,7 @@
         feature = "src_postgres",
         feature = "src_sqlite",
         feature = "src_mysql",
-        feature = "src_mssql_common",
+        feature = "src_mssql",
         feature = "src_oracle",
         feature = "src_bigquery",
         feature = "src_trino",
@@ -27,12 +27,11 @@ use crate::source_router::{SourceConn, SourceType};
 use crate::sources::bigquery::BigQueryDialect;
 #[cfg(feature = "src_clickhouse")]
 use crate::sources::clickhouse::{ClickHouseSource, ClickHouseSourceError};
-#[cfg(feature = "src_mssql_common")]
+#[cfg(feature = "src_mssql")]
 use crate::sources::mssql::{
-    format_guid_key, guid_split_bounds, parse_guid_key, MsSQLPartitionRange,
+    format_guid_key, guid_split_bounds, parse_guid_key, tds_get_partition_range,
+    MsSQLPartitionRange,
 };
-#[cfg(feature = "src_mssql_tiberius")]
-use crate::sources::mssql::{guid_sort_key, mssql_config, FloatN, IntN, MsSQLTypeSystem};
 #[cfg(feature = "src_mysql")]
 use crate::sources::mysql::{build_opts, MySQLTypeSystem};
 #[cfg(feature = "src_oracle")]
@@ -47,7 +46,6 @@ use crate::sources::trino::TrinoDialect;
 #[cfg(any(
     feature = "src_postgres",
     feature = "src_mysql",
-    feature = "src_mssql_tiberius",
     feature = "src_oracle",
     feature = "src_bigquery",
     feature = "src_trino",
@@ -77,7 +75,7 @@ use serde::Deserialize;
 use serde_json::Value as JsonValue;
 #[cfg(feature = "src_clickhouse")]
 use sqlparser::dialect::ClickHouseDialect;
-#[cfg(feature = "src_mssql_common")]
+#[cfg(feature = "src_mssql")]
 use sqlparser::dialect::MsSqlDialect;
 #[cfg(feature = "src_mysql")]
 use sqlparser::dialect::MySqlDialect;
@@ -85,22 +83,11 @@ use sqlparser::dialect::MySqlDialect;
 use sqlparser::dialect::PostgreSqlDialect;
 #[cfg(feature = "src_sqlite")]
 use sqlparser::dialect::SQLiteDialect;
-#[cfg(feature = "src_mssql_tiberius")]
-use tiberius::Client;
-#[cfg(feature = "src_mssql_tiberius")]
-use tokio::net::TcpStream;
-#[cfg(any(
-    feature = "src_bigquery",
-    feature = "src_mssql_tiberius",
-    feature = "src_trino"
-))]
+#[cfg(any(feature = "src_bigquery", feature = "src_trino"))]
 use tokio::runtime::Runtime;
-#[cfg(feature = "src_mssql_tiberius")]
-use tokio_util::compat::TokioAsyncWriteCompatExt;
 #[cfg(any(
     feature = "src_postgres",
     feature = "src_mysql",
-    feature = "src_mssql_tiberius",
     feature = "src_oracle",
     feature = "src_bigquery",
     feature = "src_trino",
@@ -193,7 +180,7 @@ pub fn partition_with_options(
                 "partition_range can't be both an integer and a GUID range"
             ));
         }
-        #[cfg(feature = "src_mssql_common")]
+        #[cfg(feature = "src_mssql")]
         if matches!(source_conn.ty, SourceType::MsSQL) {
             let (min, max) = (parse_guid_key(min)?, parse_guid_key(max)?);
             if max < min {
@@ -216,7 +203,7 @@ pub fn partition_with_options(
     let (min, max, balanced) = match source_conn.ty {
         #[cfg(feature = "src_postgres")]
         SourceType::Postgres => pg_range_and_bounds(&source_conn.conn, part)?,
-        #[cfg(feature = "src_mssql_common")]
+        #[cfg(feature = "src_mssql")]
         SourceType::MsSQL if part.min.is_none() && part.max.is_none() => {
             let range = timed_range_query(|| {
                 mssql_col_range(
@@ -279,7 +266,7 @@ pub fn partition_with_options(
 /// [`crate::sources::mssql::guid_sort_key`]) into `part.num` ranges of equal width in SQL
 /// Server's GUID order. As for integer columns, the first and last partitions are open-ended
 /// when ConnectorX found the range itself (`found`), and NULLs are not read.
-#[cfg(feature = "src_mssql_common")]
+#[cfg(feature = "src_mssql")]
 fn mssql_guid_partition(
     part: &PartitionQuery,
     min: u128,
@@ -451,7 +438,7 @@ fn col_range(
         SourceType::MySQL => {
             mysql_get_partition_range(&source_conn.conn, query, col, pre_execution_queries)
         }
-        #[cfg(feature = "src_mssql_common")]
+        #[cfg(feature = "src_mssql")]
         SourceType::MsSQL => {
             match mssql_col_range(source_conn, query, col, pre_execution_queries, options)? {
                 MsSQLPartitionRange::Int(min, max) => Ok((min, max)),
@@ -479,9 +466,9 @@ fn col_range(
     }
 }
 
-/// The MIN/MAX of `col` in the result of `query` on SQL Server, with the active driver.
+/// The MIN/MAX of `col` in the result of `query` on SQL Server.
 /// SQL Server `options` (such as an Entra ID access token) apply to its connection.
-#[cfg(feature = "src_mssql_common")]
+#[cfg(feature = "src_mssql")]
 fn mssql_col_range(
     source_conn: &SourceConn,
     query: &str,
@@ -489,34 +476,13 @@ fn mssql_col_range(
     pre_execution_queries: Option<&[String]>,
     options: &SourceOptions,
 ) -> OutResult<MsSQLPartitionRange> {
-    let mssql_options = options.mssql_or_default();
-    #[cfg(feature = "src_mssql_tds")]
-    let tds = || -> OutResult<MsSQLPartitionRange> {
-        Ok(crate::sources::mssql::tds_get_partition_range(
-            &source_conn.conn,
-            &mssql_options,
-            query,
-            col,
-            pre_execution_queries,
-        )?)
-    };
-    // Tiberius can't use an access token: fail instead of falling back to URL credentials.
-    #[cfg(feature = "src_mssql_tiberius")]
-    let tiberius = || -> OutResult<MsSQLPartitionRange> {
-        mssql_options.validate()?;
-        crate::sources::mssql::tiberius_reject_unsupported_options(&mssql_options)?;
-        mssql_get_partition_range(&source_conn.conn, query, col, pre_execution_queries)
-    };
-
-    #[cfg(all(feature = "src_mssql_tiberius", feature = "src_mssql_tds"))]
-    return match crate::sources::mssql::active_driver() {
-        crate::sources::mssql::MsSQLDriverKind::Tiberius => tiberius(),
-        crate::sources::mssql::MsSQLDriverKind::MssqlTds => tds(),
-    };
-    #[cfg(all(feature = "src_mssql_tiberius", not(feature = "src_mssql_tds")))]
-    return tiberius();
-    #[cfg(all(feature = "src_mssql_tds", not(feature = "src_mssql_tiberius")))]
-    return tds();
+    Ok(tds_get_partition_range(
+        &source_conn.conn,
+        &options.mssql_or_default(),
+        query,
+        col,
+        pre_execution_queries,
+    )?)
 }
 
 /// Return `query` restricted to rows where `col` is in `[lower, upper)`.
@@ -553,7 +519,7 @@ pub fn get_part_query_bounds(
         SourceType::MySQL => {
             single_col_partition_query_bounds(query, col, lower, upper, &MySqlDialect {})?
         }
-        #[cfg(feature = "src_mssql_common")]
+        #[cfg(feature = "src_mssql")]
         SourceType::MsSQL => {
             single_col_partition_query_bounds(query, col, lower, upper, &MsSqlDialect {})?
         }
@@ -1011,92 +977,6 @@ fn mysql_get_partition_range(
     (min_v, max_v)
 }
 
-#[cfg(feature = "src_mssql_tiberius")]
-#[throws(ConnectorXOutError)]
-fn mssql_get_partition_range(
-    conn: &Url,
-    query: &str,
-    col: &str,
-    pre_execution_queries: Option<&[String]>,
-) -> MsSQLPartitionRange {
-    let rt = Runtime::new().expect("Failed to create runtime");
-    let config = mssql_config(conn)?;
-    let tcp = rt.block_on(TcpStream::connect(config.get_addr()))?;
-    tcp.set_nodelay(true)?;
-
-    let mut client = rt.block_on(Client::connect(config, tcp.compat_write()))?;
-    for pre_query in pre_execution_queries.unwrap_or_default() {
-        rt.block_on(async {
-            client
-                .simple_query(pre_query.as_str())
-                .await?
-                .into_results()
-                .await
-        })?;
-    }
-
-    let range_query = get_partition_range_query(query, col, &MsSqlDialect {})?;
-    let query_result = rt.block_on(client.query(range_query.as_str(), &[]))?;
-    let row = rt.block_on(query_result.into_row())?.unwrap();
-
-    let col_type = MsSQLTypeSystem::from(&row.columns()[0].column_type());
-    let (min_v, max_v) = match col_type {
-        MsSQLTypeSystem::Tinyint(_) => {
-            let min_v: u8 = row.get(0).unwrap_or(0);
-            let max_v: u8 = row.get(1).unwrap_or(0);
-            (min_v as i64, max_v as i64)
-        }
-        MsSQLTypeSystem::Smallint(_) => {
-            let min_v: i16 = row.get(0).unwrap_or(0);
-            let max_v: i16 = row.get(1).unwrap_or(0);
-            (min_v as i64, max_v as i64)
-        }
-        MsSQLTypeSystem::Int(_) => {
-            let min_v: i32 = row.get(0).unwrap_or(0);
-            let max_v: i32 = row.get(1).unwrap_or(0);
-            (min_v as i64, max_v as i64)
-        }
-        MsSQLTypeSystem::Bigint(_) => {
-            let min_v: i64 = row.get(0).unwrap_or(0);
-            let max_v: i64 = row.get(1).unwrap_or(0);
-            (min_v, max_v)
-        }
-        MsSQLTypeSystem::Intn(_) => {
-            let min_v: IntN = row.get(0).unwrap_or(IntN(0));
-            let max_v: IntN = row.get(1).unwrap_or(IntN(0));
-            (min_v.0, max_v.0)
-        }
-        MsSQLTypeSystem::Float24(_) => {
-            let min_v: f32 = row.get(0).unwrap_or(0.0);
-            let max_v: f32 = row.get(1).unwrap_or(0.0);
-            (min_v as i64, max_v as i64)
-        }
-        MsSQLTypeSystem::Float53(_) => {
-            let min_v: f64 = row.get(0).unwrap_or(0.0);
-            let max_v: f64 = row.get(1).unwrap_or(0.0);
-            (min_v as i64, max_v as i64)
-        }
-        MsSQLTypeSystem::Floatn(_) => {
-            let min_v: FloatN = row.get(0).unwrap_or(FloatN(0.0));
-            let max_v: FloatN = row.get(1).unwrap_or(FloatN(0.0));
-            (min_v.0 as i64, max_v.0 as i64)
-        }
-        MsSQLTypeSystem::Uniqueidentifier(_) => {
-            // MIN/MAX over no rows (or only NULLs) is NULL: an empty range at the nil GUID.
-            let key = |i: usize| -> OutResult<u128> {
-                let guid: Option<uuid_old::Uuid> = row.try_get(i).map_err(|e| anyhow!("{e}"))?;
-                Ok(guid.map_or(0, |g| guid_sort_key(g.as_bytes())))
-            };
-            return MsSQLPartitionRange::Guid(key(0)?, key(1)?);
-        }
-        _ => throw!(anyhow!(
-            "Partition can only be done on int, float or uniqueidentifier columns"
-        )),
-    };
-
-    MsSQLPartitionRange::Int(min_v, max_v)
-}
-
 #[cfg(feature = "src_oracle")]
 #[throws(ConnectorXOutError)]
 fn oracle_get_partition_range(
@@ -1234,7 +1114,7 @@ mod tests {
         )
     }
 
-    #[cfg(any(feature = "src_sqlite", feature = "src_mssql_common"))]
+    #[cfg(any(feature = "src_sqlite", feature = "src_mssql"))]
     fn queries_as_strings(queries: &[CXQuery]) -> Vec<String> {
         queries.iter().map(|q| q.to_string()).collect()
     }
@@ -1474,7 +1354,7 @@ mod tests {
 
     /// A GUID partition_range on SQL Server splits in SQL Server's GUID order without
     /// connecting: the bounds are GUID literals, and the last partition includes `max`.
-    #[cfg(feature = "src_mssql_common")]
+    #[cfg(feature = "src_mssql")]
     #[test]
     fn guid_range_on_mssql_generates_guid_bounds() {
         let conn = SourceConn::try_from("mssql://sa:pw@127.0.0.1:1/db").unwrap();

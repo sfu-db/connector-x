@@ -8,13 +8,13 @@
 
 use crate::errors::ConnectorXError;
 use crate::source_router::SourceType;
-#[cfg(feature = "src_mssql_common")]
+#[cfg(feature = "src_mssql")]
 pub use crate::sources::mssql::MsSqlOptions;
 #[allow(unused_imports)]
 use anyhow::anyhow;
 #[allow(unused_imports)]
 use fehler::{throw, throws};
-#[cfg(feature = "src_mssql_common")]
+#[cfg(feature = "src_mssql")]
 use std::borrow::Cow;
 
 /// Backend-specific options for one read. `Default` means "URL only", which is
@@ -26,7 +26,7 @@ pub enum SourceOptions {
     #[default]
     Default,
     /// SQL Server options; only valid for `mssql://` connections.
-    #[cfg(feature = "src_mssql_common")]
+    #[cfg(feature = "src_mssql")]
     MsSql(MsSqlOptions),
 }
 
@@ -37,9 +37,9 @@ impl SourceOptions {
     pub fn check_source_type(&self, ty: &SourceType) {
         match (self, ty) {
             (SourceOptions::Default, _) => {}
-            #[cfg(feature = "src_mssql_common")]
+            #[cfg(feature = "src_mssql")]
             (SourceOptions::MsSql(_), SourceType::MsSQL) => {}
-            #[cfg(feature = "src_mssql_common")]
+            #[cfg(feature = "src_mssql")]
             (SourceOptions::MsSql(_), other) => throw!(anyhow!(
                 "MsSqlOptions can only be used with SQL Server (mssql://) connections, got {:?}",
                 other
@@ -48,7 +48,7 @@ impl SourceOptions {
     }
 
     /// The SQL Server options to use, defaulting to none set.
-    #[cfg(feature = "src_mssql_common")]
+    #[cfg(feature = "src_mssql")]
     pub fn mssql_or_default(&self) -> Cow<'_, MsSqlOptions> {
         match self {
             SourceOptions::MsSql(options) => Cow::Borrowed(options),
@@ -57,7 +57,7 @@ impl SourceOptions {
     }
 }
 
-#[cfg(feature = "src_mssql_common")]
+#[cfg(feature = "src_mssql")]
 impl From<MsSqlOptions> for SourceOptions {
     fn from(options: MsSqlOptions) -> Self {
         SourceOptions::MsSql(options)
@@ -75,7 +75,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "src_mssql_common")]
+    #[cfg(feature = "src_mssql")]
     #[test]
     fn mssql_options_are_rejected_for_other_sources() {
         let options = SourceOptions::from(MsSqlOptions::new());
@@ -86,7 +86,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "src_mssql_common")]
+    #[cfg(feature = "src_mssql")]
     #[test]
     fn debug_output_redacts_access_token() {
         let token = crate::sources::mssql::random_test_token();

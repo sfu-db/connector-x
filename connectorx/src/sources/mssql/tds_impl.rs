@@ -1,12 +1,8 @@
 //! `mssql-tds`-backed implementation of the MsSQL source.
 //!
-//! Added in Phase 2 of the tiberius -> mssql-tds migration (see
-//! sfu-db/connector-x#942). Compiled only when the `src_mssql_tds` feature
-//! is active. This implementation targets the same
-//! [`super::typesystem::MsSQLTypeSystem`] and the same set of native Rust
-//! produce types as [`super::tiberius_impl`], so
-//! [`crate::transports::mssql_arrow::MsSQLArrowTransport`] works unchanged
-//! against either backend.
+//! This implementation targets [`super::typesystem::MsSQLTypeSystem`] and
+//! the native Rust produce types expected by
+//! [`crate::transports::mssql_arrow::MsSQLArrowTransport`].
 //!
 //! Automatic partition-range discovery supports integer and floating-point
 //! columns, matching Tiberius's NULL and float-to-integer conversions.
@@ -30,7 +26,6 @@
 //!   full-session TLS (0x03), with certificate-chain validation enabled unless
 //!   `trust_server_certificate=true` is explicitly requested.
 
-use super::driver;
 use super::errors::MsSQLSourceError;
 use super::guid::{guid_sort_key, MsSQLPartitionRange};
 use super::options::MsSqlOptions;
@@ -115,10 +110,9 @@ fn validate_access_token_auth(url: &Url, params: &HashMap<String, String>) {
 }
 
 /// Builds the `mssql-tds` datasource string and [`ClientContext`] from a
-/// ConnectorX MSSQL connection URL. Mirrors
-/// [`super::tiberius_impl::mssql_config`]'s parsing, but expressed against
-/// `mssql-tds`'s config surface. An access token in `options` (never read
-/// from the URL) replaces the URL's credentials.
+/// ConnectorX MSSQL connection URL, keeping the parameter semantics of the
+/// former Tiberius backend. An access token in `options` (never read from the
+/// URL) replaces the URL's credentials.
 #[throws(MsSQLSourceError)]
 fn build_client_context(url: &Url, options: &MsSqlOptions) -> (String, ClientContext) {
     options.validate()?;
@@ -177,7 +171,7 @@ fn build_client_context(url: &Url, options: &MsSqlOptions) -> (String, ClientCon
         // equivalent yet, only exact-match certificate pinning. Reject
         // rather than silently downgrade TLS trust.
         throw!(anyhow!(
-            "trust_server_certificate_ca={} is not supported with the src_mssql_tds backend: \
+            "trust_server_certificate_ca={} is not supported with the src_mssql backend: \
              mssql-tds only supports exact-match certificate pinning, not CA validation",
             v
         ));
@@ -823,7 +817,6 @@ impl MsSQLSource {
         nconn: usize,
         options: &MsSqlOptions,
     ) -> Self {
-        debug!("mssql source using driver: {:?}", driver::active_driver());
         let conn_url = Url::parse(conn)?;
         // Reject a bad `encoding_errors` before connecting; partitions read it again.
         EncodingErrors::from_url(&conn_url)?;
@@ -1242,7 +1235,7 @@ fn column_value_to_cell(value: ColumnValues) -> TdsCell {
         // non-nullable smallmoney column ever needs it.
         ColumnValues::SmallMoney(sm) => TdsCell::F64((sm.int_val as f64) / 10_000.0),
         other => throw!(anyhow!(
-            "MsSQL: unsupported value for src_mssql_tds backend: {:?}",
+            "MsSQL: unsupported value for src_mssql backend: {:?}",
             other
         )),
     }

@@ -17,7 +17,7 @@ use tokio::runtime::Runtime;
 
 mod test_db;
 
-#[cfg(feature = "src_mssql_tds")]
+#[cfg(feature = "src_mssql")]
 #[test]
 fn test_mssql_tds_session_identity() {
     let default_library_name =
@@ -61,7 +61,7 @@ fn test_mssql_tds_session_identity() {
     }
 }
 
-#[cfg(feature = "src_mssql_tds")]
+#[cfg(feature = "src_mssql")]
 mod tds_pool_tests {
     use super::*;
     use connectorx::constants::DB_BUFFER_SIZE;
@@ -541,9 +541,6 @@ mod invalid_code_page_bytes {
     #[test]
     fn valid_big5_text_is_unchanged() {
         for errors in [None, Some("strict"), Some("replace")] {
-            if errors == Some("replace") && cfg!(not(feature = "src_mssql_tds")) {
-                continue;
-            }
             let rows = read(&conn(errors), "test_int = 1").unwrap();
             assert_eq!(
                 rows,
@@ -571,7 +568,6 @@ mod invalid_code_page_bytes {
         }
     }
 
-    #[cfg(feature = "src_mssql_tds")]
     #[test]
     fn replace_substitutes_u_fffd() {
         let rows = read(&conn(Some("replace")), "test_int > 1").unwrap();
@@ -586,14 +582,6 @@ mod invalid_code_page_bytes {
                 strs(&[Some("\u{FFFD}"), None, Some("\u{FFFD}")]),
             ]
         );
-    }
-
-    #[cfg(not(feature = "src_mssql_tds"))]
-    #[test]
-    fn tiberius_rejects_replace() {
-        let err = read(&conn(Some("replace")), "test_int = 1").unwrap_err();
-        assert!(err.contains("encoding_errors=replace"), "{err}");
-        assert!(err.contains("mssql-tds"), "{err}");
     }
 
     #[test]

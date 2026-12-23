@@ -6,7 +6,7 @@ all-features = true
 
 [advisories]
 # Flag unmaintained crates only when this workspace depends on them directly. Transitive ones
-# (bincode via polars, atty/ansi_term via bb8-tiberius, ...) can only be fixed upstream.
+# (bincode via polars, ...) can only be fixed upstream.
 unmaintained = "workspace"
 # Every entry is a reviewed exception: say why it is acceptable and what would remove it.
 ignore = [

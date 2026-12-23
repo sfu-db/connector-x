@@ -2,7 +2,7 @@
     feature = "src_postgres",
     feature = "src_mysql",
     feature = "src_sqlite",
-    feature = "src_mssql_common",
+    feature = "src_mssql",
     feature = "src_oracle",
     feature = "src_bigquery",
     feature = "src_clickhouse",
@@ -239,7 +239,7 @@ pub fn get_arrow_with_options(
             );
             dispatcher.run()?;
         }
-        #[cfg(feature = "src_mssql_common")]
+        #[cfg(feature = "src_mssql")]
         SourceType::MsSQL => {
             let rt = Arc::new(tokio::runtime::Runtime::new().expect("Failed to create runtime"));
             let source = MsSQLSource::new_with_options(
@@ -342,7 +342,7 @@ pub fn new_record_batch_iter(
         feature = "src_postgres",
         feature = "src_mysql",
         feature = "src_sqlite",
-        feature = "src_mssql_common",
+        feature = "src_mssql",
         feature = "src_oracle",
         feature = "src_bigquery",
         feature = "src_clickhouse",
@@ -361,7 +361,7 @@ pub fn new_record_batch_iter_with_options(
             feature = "src_postgres",
             feature = "src_mysql",
             feature = "src_oracle",
-            feature = "src_mssql_common"
+            feature = "src_mssql"
         )),
         allow(unused_variables)
     )]
@@ -392,7 +392,7 @@ pub fn new_record_batch_iter_with_options(
         SourceType::SQLite => {
             sqlite_record_batch_iter(source_conn, origin_query, queries, batch_size)?
         }
-        #[cfg(feature = "src_mssql_common")]
+        #[cfg(feature = "src_mssql")]
         SourceType::MsSQL => mssql_record_batch_iter(
             source_conn,
             origin_query,
@@ -612,7 +612,7 @@ fn sqlite_record_batch_iter(
 }
 
 /// [`new_record_batch_iter`] for SQL Server.
-#[cfg(feature = "src_mssql_common")]
+#[cfg(feature = "src_mssql")]
 #[throws(ConnectorXOutError)]
 fn mssql_record_batch_iter(
     source_conn: &SourceConn,

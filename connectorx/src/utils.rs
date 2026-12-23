@@ -11,8 +11,7 @@ use url::{form_urlencoded, Url};
         feature = "src_mysql",
         feature = "src_sqlite",
         feature = "src_oracle",
-        feature = "src_mssql_tiberius",
-        feature = "src_mssql_tds"
+        feature = "src_mssql"
     )),
     allow(dead_code)
 )]
@@ -33,8 +32,7 @@ pub(crate) fn parse_connect_timeout(value: &str) -> anyhow::Result<Option<Durati
         feature = "src_postgres",
         feature = "src_mysql",
         feature = "src_oracle",
-        feature = "src_mssql_tiberius",
-        feature = "src_mssql_tds"
+        feature = "src_mssql"
     )),
     allow(dead_code)
 )]
@@ -99,19 +97,11 @@ impl<T> DerefMut for DummyBox<T> {
     }
 }
 
-// Only the SQLite, Oracle and Tiberius MSSQL sources need `OwningHandle`.
-#[cfg(any(
-    feature = "src_sqlite",
-    feature = "src_oracle",
-    feature = "src_mssql_tiberius"
-))]
+// Only the SQLite and Oracle sources need `OwningHandle`.
+#[cfg(any(feature = "src_sqlite", feature = "src_oracle"))]
 pub(crate) use owning_handle::OwningHandle;
 
-#[cfg(any(
-    feature = "src_sqlite",
-    feature = "src_oracle",
-    feature = "src_mssql_tiberius"
-))]
+#[cfg(any(feature = "src_sqlite", feature = "src_oracle"))]
 mod owning_handle {
     use std::mem::ManuallyDrop;
     use std::ops::{Deref, DerefMut};

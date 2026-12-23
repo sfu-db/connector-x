@@ -54,7 +54,7 @@ fn mysql() {
 }
 
 #[test]
-#[cfg(any(feature = "src_mssql_tiberius", feature = "src_mssql_tds"))]
+#[cfg(feature = "src_mssql")]
 fn mssql() {
     let err = error_from_silent_server("mssql://u:p@127.0.0.1:{port}/db?connect_timeout=1");
     assert!(err.contains("connect_timeout"), "{err}");

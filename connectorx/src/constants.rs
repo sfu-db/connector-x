@@ -37,7 +37,7 @@ pub(crate) const ARROW_INITIAL_CAPACITY: usize = KILO;
     feature = "src_postgres",
     feature = "src_mysql",
     feature = "src_oracle",
-    feature = "src_mssql_common"
+    feature = "src_mssql"
 ))]
 pub const DB_BUFFER_SIZE: usize = 32;
 

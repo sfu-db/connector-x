@@ -10,17 +10,6 @@ from .. import read_sql
 from . import STR_DTYPE
 
 
-def test_mssql_driver_switch() -> None:
-    import connectorx as cx
-
-    assert cx.mssql_driver == "mssql-tds"
-    cx.mssql_driver = "tiberius"
-    assert cx.mssql_driver == "tiberius"
-    with pytest.raises(ValueError, match="invalid mssql driver"):
-        cx.mssql_driver = "invalid"
-    cx.mssql_driver = "mssql-tds"
-
-
 @pytest.mark.xfail
 def test_mssql_on_non_select(mssql_url: str) -> None:
     query = "CREATE TABLE non_select(id INTEGER NOT NULL)"
@@ -551,7 +540,7 @@ def test_mssql_decimal_pandas_unchanged(mssql_url: str) -> None:
     assert df['test_decimal'][1] == 2.0
     assert pd.isna(df['test_decimal'][2])
 
-# Entra ID access-token authentication via MsSqlOptions (mssql-tds only). These
+# Entra ID access-token authentication via MsSqlOptions. These
 # checks fail before any network I/O, so they don't need a database.
 TOKENLESS_URL = "mssql://localhost:1/db"
 URL_WITH_CREDENTIALS = "mssql://user:pass@localhost:1/db"
@@ -566,15 +555,6 @@ def _token_options():
     import connectorx as cx
 
     return cx.MsSqlOptions(access_token=_random_token())
-
-
-@pytest.fixture
-def mssql_driver_selector():
-    import connectorx as cx
-
-    previous = cx.mssql_driver
-    yield cx
-    cx.mssql_driver = previous
 
 
 def test_mssql_options_repr_redacts_access_token() -> None:
@@ -605,8 +585,7 @@ def test_mssql_options_access_token_is_keyword_only() -> None:
 @pytest.mark.parametrize(
     "return_type", ["pandas", "arrow", "arrow_stream", "polars", "arrow_c_stream"]
 )
-def test_mssql_access_token_reaches_driver(mssql_driver_selector, return_type: str) -> None:
-    mssql_driver_selector.mssql_driver = "mssql-tds"
+def test_mssql_access_token_reaches_driver(return_type: str) -> None:
     with pytest.raises(RuntimeError, match="cannot be combined with a username or password"):
         read_sql(
             URL_WITH_CREDENTIALS,
@@ -616,8 +595,7 @@ def test_mssql_access_token_reaches_driver(mssql_driver_selector, return_type: s
         )
 
 
-def test_mssql_access_token_reaches_partition_range_query(mssql_driver_selector) -> None:
-    mssql_driver_selector.mssql_driver = "mssql-tds"
+def test_mssql_access_token_reaches_partition_range_query() -> None:
     with pytest.raises(RuntimeError, match="cannot be combined with a username or password"):
         read_sql(
             URL_WITH_CREDENTIALS,
@@ -628,10 +606,9 @@ def test_mssql_access_token_reaches_partition_range_query(mssql_driver_selector)
         )
 
 
-def test_mssql_access_token_reaches_get_meta_and_partition_sql(mssql_driver_selector) -> None:
+def test_mssql_access_token_reaches_get_meta_and_partition_sql() -> None:
     import connectorx as cx
 
-    mssql_driver_selector.mssql_driver = "mssql-tds"
     with pytest.raises(RuntimeError, match="cannot be combined with a username or password"):
         cx.get_meta(URL_WITH_CREDENTIALS, "SELECT 1", source_options=_token_options())
     with pytest.raises(RuntimeError, match="cannot be combined with a username or password"):
@@ -640,29 +617,11 @@ def test_mssql_access_token_reaches_get_meta_and_partition_sql(mssql_driver_sele
         )
 
 
-def test_mssql_access_token_rejects_trusted_connection(mssql_driver_selector) -> None:
-    mssql_driver_selector.mssql_driver = "mssql-tds"
+def test_mssql_access_token_rejects_trusted_connection() -> None:
     with pytest.raises(RuntimeError, match="trusted_connection"):
         read_sql(
             TOKENLESS_URL + "?trusted_connection=true",
             "SELECT 1",
-            source_options=_token_options(),
-        )
-
-
-@pytest.mark.parametrize("partition_on", [None, "id"])
-def test_mssql_access_token_rejected_by_tiberius(
-    mssql_driver_selector, partition_on: str | None
-) -> None:
-    mssql_driver_selector.mssql_driver = "tiberius"
-    with pytest.raises(
-        RuntimeError, match="Entra ID access token support is not implemented for Tiberius"
-    ):
-        read_sql(
-            TOKENLESS_URL,
-            "SELECT 1 AS id",
-            partition_on=partition_on,
-            partition_num=2 if partition_on else None,
             source_options=_token_options(),
         )
 
@@ -685,20 +644,12 @@ def test_source_options_must_be_a_typed_options_object(bad) -> None:
 def test_source_options_rejected_for_federated_query() -> None:
     with pytest.raises(ValueError, match="Federated query does not support source_options"):
         read_sql({"db1": TOKENLESS_URL}, "SELECT 1", source_options=_token_options())
-@pytest.mark.parametrize("driver", ["mssql-tds", "tiberius"])
-def test_mssql_wrong_password_reports_login_error(mssql_url: str, driver: str) -> None:
+def test_mssql_wrong_password_reports_login_error(mssql_url: str) -> None:
     # A failed login used to surface only as "Timed out ..." after bb8's 30 s retry loop
-    # (#432 for mssql-tds, #685 for tiberius).
+    # (#432).
     import time
     from urllib.parse import urlsplit, urlunsplit
 
-    import connectorx as cx
-
-    previous = cx.mssql_driver
-    try:
-        cx.mssql_driver = driver
-    except Exception:
-        pytest.skip(f"this build doesn't include the {driver} driver")
     parts = urlsplit(mssql_url)
     netloc = f"{parts.username}:wrong-password@{parts.hostname}"
     if parts.port:
@@ -706,20 +657,13 @@ def test_mssql_wrong_password_reports_login_error(mssql_url: str, driver: str) -
     bad_url = urlunsplit(parts._replace(netloc=netloc))
 
     start = time.monotonic()
-    try:
-        with pytest.raises(RuntimeError, match="(?i)login failed"):
-            read_sql(bad_url, "SELECT 1 AS x")
-    finally:
-        cx.mssql_driver = previous
+    with pytest.raises(RuntimeError, match="(?i)login failed"):
+        read_sql(bad_url, "SELECT 1 AS x")
     assert time.monotonic() - start < 20
 
 
 def test_mssql_wide_decimal_with_trailing_zeros(mssql_url: str) -> None:
     # decimal(38,20) values arrive with 20 decimal digits, past rust_decimal's 96-bit mantissa (#425).
-    import connectorx as cx
-
-    if cx.mssql_driver != "mssql-tds":
-        pytest.skip("only the mssql-tds driver normalises wide decimals")
     query = "SELECT CAST(2800003753376.2 AS decimal(38,20)) AS test_decimal"
     df = read_sql(mssql_url, query)
     expected = pd.DataFrame(
@@ -733,23 +677,17 @@ MSSQL_ISOLATION_QUERY = (
 )
 
 
-@pytest.mark.parametrize("driver", ["mssql-tds", "tiberius"])
 @pytest.mark.parametrize("return_type", ["pandas", "arrow", "arrow_stream"])
-def test_mssql_pre_execution_query(mssql_url: str, driver: str, return_type: str) -> None:
+def test_mssql_pre_execution_query(mssql_url: str, return_type: str) -> None:
     # pre_execution_query used to be ignored for MsSQL (#645).
     # transaction_isolation_level 1 is READ UNCOMMITTED; the default, READ COMMITTED, is 2.
-    previous = cx.mssql_driver
-    cx.mssql_driver = driver
-    try:
-        result = read_sql(
-            mssql_url,
-            MSSQL_ISOLATION_QUERY,
-            pre_execution_query="SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED",
-            return_type=return_type,
-        )
-        default = read_sql(mssql_url, MSSQL_ISOLATION_QUERY, return_type="pandas")
-    finally:
-        cx.mssql_driver = previous
+    result = read_sql(
+        mssql_url,
+        MSSQL_ISOLATION_QUERY,
+        pre_execution_query="SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED",
+        return_type=return_type,
+    )
+    default = read_sql(mssql_url, MSSQL_ISOLATION_QUERY, return_type="pandas")
     if return_type == "arrow":
         result = result.to_pandas()
     elif return_type == "arrow_stream":
@@ -758,28 +696,22 @@ def test_mssql_pre_execution_query(mssql_url: str, driver: str, return_type: str
     assert default["level"].tolist() == [2]
 
 
-@pytest.mark.parametrize("driver", ["mssql-tds", "tiberius"])
-def test_mssql_partitioned_pre_execution_queries(mssql_url: str, driver: str) -> None:
+def test_mssql_partitioned_pre_execution_queries(mssql_url: str) -> None:
     # Every partition's connection, and the partition-range query, run the pre-execution queries.
     query = (
         "SELECT test_int, (SELECT transaction_isolation_level FROM sys.dm_exec_sessions"
         " WHERE session_id = @@SPID) AS level FROM test_table"
     )
-    previous = cx.mssql_driver
-    cx.mssql_driver = driver
-    try:
-        df = read_sql(
-            mssql_url,
-            query,
-            partition_on="test_int",
-            partition_num=3,
-            pre_execution_query=[
-                "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED",
-                "SET NOCOUNT ON",
-            ],
-        )
-    finally:
-        cx.mssql_driver = previous
+    df = read_sql(
+        mssql_url,
+        query,
+        partition_on="test_int",
+        partition_num=3,
+        pre_execution_query=[
+            "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED",
+            "SET NOCOUNT ON",
+        ],
+    )
     assert len(df) > 0
     assert set(df["level"]) == {1}
 
@@ -793,48 +725,34 @@ def _with_encoding_errors(url: str, value: str) -> str:
     return url + ("&" if "?" in url else "?") + f"encoding_errors={value}"
 
 
-def _read_big5(url: str, driver: str, return_type: str, **kwargs) -> pd.DataFrame:
-    previous = cx.mssql_driver
-    cx.mssql_driver = driver
-    try:
-        result = read_sql(url, BIG5_QUERY, return_type=return_type, **kwargs)
-    finally:
-        cx.mssql_driver = previous
+def _read_big5(url: str, return_type: str, **kwargs) -> pd.DataFrame:
+    result = read_sql(url, BIG5_QUERY, return_type=return_type, **kwargs)
     if return_type == "arrow":
         result = result.to_pandas()
     return result.sort_values("test_int", ignore_index=True)
 
 
-@pytest.mark.parametrize("driver", ["mssql-tds", "tiberius"])
 @pytest.mark.parametrize("encoding_errors", [None, "strict", "replace"])
-def test_mssql_valid_big5_text(mssql_url: str, driver: str, encoding_errors) -> None:
-    if driver == "tiberius" and encoding_errors == "replace":
-        pytest.skip("the Tiberius driver rejects encoding_errors=replace")
+def test_mssql_valid_big5_text(mssql_url: str, encoding_errors) -> None:
     url = mssql_url
     if encoding_errors is not None:
         url = _with_encoding_errors(url, encoding_errors)
-    previous = cx.mssql_driver
-    cx.mssql_driver = driver
-    try:
-        df = read_sql(url, BIG5_QUERY + " WHERE test_int = 1")
-    finally:
-        cx.mssql_driver = previous
+    df = read_sql(url, BIG5_QUERY + " WHERE test_int = 1")
     assert df["test_varchar"].tolist() == ["中文"]
     assert df["test_char"].tolist() == ["中文  "]
     assert df["test_text"].tolist() == ["中文"]
 
 
-@pytest.mark.parametrize("driver", ["mssql-tds", "tiberius"])
 @pytest.mark.parametrize("return_type", ["pandas", "arrow"])
 @pytest.mark.parametrize("encoding_errors", [None, "strict"])
 def test_mssql_invalid_code_page_bytes_fail_by_default(
-    mssql_url: str, driver: str, return_type: str, encoding_errors
+    mssql_url: str, return_type: str, encoding_errors
 ) -> None:
     url = mssql_url
     if encoding_errors is not None:
         url = _with_encoding_errors(url, encoding_errors)
     with pytest.raises(RuntimeError) as excinfo:
-        _read_big5(url, driver, return_type)
+        _read_big5(url, return_type)
     message = str(excinfo.value)
     for part in ["test_varchar", "code page 950", "encoding_errors=replace", "AS NVARCHAR"]:
         assert part in message, message
@@ -848,18 +766,11 @@ def test_mssql_invalid_code_page_bytes_replace(
     kwargs = {}
     if partition_num is not None:
         kwargs = {"partition_on": "test_int", "partition_num": partition_num}
-    df = _read_big5(
-        _with_encoding_errors(mssql_url, "replace"), "mssql-tds", return_type, **kwargs
-    )
+    df = _read_big5(_with_encoding_errors(mssql_url, "replace"), return_type, **kwargs)
     assert df["test_varchar"].tolist() == ["中文", "\ufffd0", "\ufffd"]
     assert df["test_char"].tolist()[:2] == ["中文  ", "蝜\ufffd\ufffd"]
     assert pd.isna(df["test_char"][2])
     assert df["test_text"].tolist() == ["中文", "\ufffd0", "\ufffd"]
-
-
-def test_mssql_tiberius_rejects_encoding_errors_replace(mssql_url: str) -> None:
-    with pytest.raises(RuntimeError, match="not supported by the Tiberius driver"):
-        _read_big5(_with_encoding_errors(mssql_url, "replace"), "tiberius", "pandas")
 
 
 def test_mssql_encoding_errors_rejects_unknown_values(mssql_url: str) -> None:
