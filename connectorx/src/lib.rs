@@ -230,6 +230,8 @@ pub mod prelude {
     pub use crate::sources::postgres::PostgresSource;
     #[cfg(feature = "src_sqlite")]
     pub use crate::sources::sqlite::SQLiteSource;
+    #[cfg(feature = "src_tdengine")]
+    pub use crate::sources::tdengine::TDengineSource;
     #[cfg(feature = "src_trino")]
     pub use crate::sources::trino::TrinoSource;
     pub use crate::sources::{PartitionParser, Produce, Source, SourcePartition};

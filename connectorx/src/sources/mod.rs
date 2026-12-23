@@ -22,6 +22,8 @@ pub(crate) mod pool;
 pub mod postgres;
 #[cfg(feature = "src_sqlite")]
 pub mod sqlite;
+#[cfg(feature = "src_tdengine")]
+pub mod tdengine;
 /// Trino source.
 #[cfg(feature = "src_trino")]
 pub mod trino;

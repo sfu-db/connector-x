@@ -6,6 +6,7 @@
     feature = "src_oracle",
     feature = "src_bigquery",
     feature = "src_clickhouse",
+    feature = "src_tdengine",
 ))]
 use crate::arrow_batch_iter::ArrowBatchIter;
 #[cfg(feature = "src_mysql")]
@@ -305,6 +306,17 @@ pub fn get_arrow_with_options(
             );
             dispatcher.run()?;
         }
+        #[cfg(feature = "src_tdengine")]
+        SourceType::TDengine => {
+            let source = TDengineSource::new(&source_conn.conn[..])?;
+            let dispatcher = Dispatcher::<_, _, TDengineArrowTransport>::new(
+                source,
+                &mut destination,
+                queries,
+                origin_query,
+            );
+            dispatcher.run()?;
+        }
         _ => throw!(ConnectorXOutError::SourceNotSupport(format!(
             "{:?}",
             source_conn.ty
@@ -346,6 +358,7 @@ pub fn new_record_batch_iter(
         feature = "src_oracle",
         feature = "src_bigquery",
         feature = "src_clickhouse",
+        feature = "src_tdengine",
     )),
     allow(unused_variables, unreachable_code)
 )]
@@ -416,6 +429,10 @@ pub fn new_record_batch_iter_with_options(
         #[cfg(feature = "src_clickhouse")]
         SourceType::ClickHouse => {
             clickhouse_record_batch_iter(source_conn, origin_query, queries, batch_size)?
+        }
+        #[cfg(feature = "src_tdengine")]
+        SourceType::TDengine => {
+            tdengine_record_batch_iter(source_conn, origin_query, queries, batch_size)?
         }
         _ => throw!(ConnectorXOutError::SourceNotSupport(format!(
             "{:?}",
@@ -699,6 +716,27 @@ fn clickhouse_record_batch_iter(
     let rt = Arc::new(tokio::runtime::Runtime::new().expect("Failed to create runtime"));
     let source = ClickHouseSource::new(rt, &source_conn.conn[..])?;
     let batch_iter = ArrowBatchIter::<_, ClickHouseArrowStreamTransport>::new(
+        source,
+        destination,
+        origin_query,
+        queries,
+    )?;
+    let iter: Box<dyn RecordBatchIterator> = Box::new(batch_iter);
+    iter
+}
+
+/// [`new_record_batch_iter`] for TDengine.
+#[cfg(feature = "src_tdengine")]
+#[throws(ConnectorXOutError)]
+fn tdengine_record_batch_iter(
+    source_conn: &SourceConn,
+    origin_query: Option<String>,
+    queries: &[CXQuery<String>],
+    batch_size: usize,
+) -> Box<dyn RecordBatchIterator> {
+    let destination = ArrowStreamDestination::new_with_batch_size(batch_size);
+    let source = TDengineSource::new(&source_conn.conn[..])?;
+    let batch_iter = ArrowBatchIter::<_, TDengineArrowStreamTransport>::new(
         source,
         destination,
         origin_query,

@@ -4,7 +4,7 @@ use super::{
     transports::{
         BigQueryPandasTransport, ClickHousePandasTransport, MsSQLPandasTransport,
         MysqlPandasTransport, OraclePandasTransport, PostgresPandasTransport,
-        SqlitePandasTransport, TrinoPandasTransport,
+        SqlitePandasTransport, TDenginePandasTransport, TrinoPandasTransport,
     },
 };
 use crate::errors::ConnectorXPythonError;
@@ -23,6 +23,7 @@ use connectorx::{
             PostgresSource, SimpleProtocol,
         },
         sqlite::SQLiteSource,
+        tdengine::TDengineSource,
         trino::TrinoSource,
     },
     sql::CXQuery,
@@ -240,6 +241,16 @@ pub fn get_meta<'py>(
             let rt = Arc::new(tokio::runtime::Runtime::new().expect("Failed to create runtime"));
             let source = ClickHouseSource::new(rt, &source_conn.conn[..])?;
             let dispatcher = PandasDispatcher::<_, ClickHousePandasTransport>::new(
+                source,
+                destination,
+                queries,
+                None,
+            );
+            dispatcher.get_meta(py)?
+        }
+        SourceType::TDengine => {
+            let source = TDengineSource::new(&source_conn.conn[..])?;
+            let dispatcher = PandasDispatcher::<_, TDenginePandasTransport>::new(
                 source,
                 destination,
                 queries,

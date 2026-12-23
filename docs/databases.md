@@ -11,3 +11,4 @@ ConnectorX supports retrieving data from Postgres, MsSQL, MySQL, Oracle, SQLite,
 * [Trino](./databases/trino.md)
 * [ClickHouse](./databases/clickhouse.md)
 * [Vertica](./databases/vertica.md)
+* [TDengine](./databases/tdengine.md)
