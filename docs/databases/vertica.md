@@ -49,4 +49,4 @@ Vertica reports PostgreSQL type OIDs, so the [Postgres mapping](./postgres.md) a
 | TIMESTAMPTZ     | datetime64[ns]            | in UTC                                    |
 | BINARY, VARBINARY, LONG VARBINARY | object  |                                           |
 | UUID            | object                    | Vertica reads the nil UUID as NULL        |
-| INTERVAL        | not supported             | cast it, e.g. `col::VARCHAR`              |
+| INTERVAL        | object                    | text; `Interval(MonthDayNano)` in Arrow   |

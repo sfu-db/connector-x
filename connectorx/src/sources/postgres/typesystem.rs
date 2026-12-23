@@ -1,4 +1,4 @@
-use crate::sources::postgres::IpInet;
+use crate::sources::postgres::{IpInet, PgInterval};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use postgres::types::Type;
 use rust_decimal::Decimal;
@@ -61,6 +61,8 @@ pub enum PostgresTypeSystem {
     ByteA(bool),
     /// Postgres `time`.
     Time(bool),
+    /// Postgres `interval`.
+    Interval(bool),
     /// Postgres `timestamp` (without time zone).
     Timestamp(bool),
     /// Postgres `timestamptz`, read as UTC.
@@ -145,6 +147,7 @@ impl_typesystem! {
         { Text | BpChar | VarChar | Enum | Name | Range | TsVector => &'r str }
         { ByteA => Vec<u8> }
         { Time => NaiveTime }
+        { Interval => PgInterval }
         { Timestamp => NaiveDateTime }
         { TimestampTz => DateTime<Utc> }
         { Date => NaiveDate }
@@ -162,7 +165,7 @@ impl_typesystem! {
 
 impl PostgresTypeSystem {
     /// The ConnectorX type for a Postgres column type, or `None` when ConnectorX
-    /// has no mapping for it (e.g. `interval`, `xml`, Redshift's `SUPER`, #492).
+    /// has no mapping for it (e.g. `money`, `xml`, Redshift's `SUPER`, #492).
     pub fn from_pg_type(ty: &Type) -> Option<PostgresTypeSystem> {
         use PostgresTypeSystem::*;
         Some(match ty.name() {
@@ -192,6 +195,7 @@ impl PostgresTypeSystem {
             "varchar" => VarChar(true),
             "bytea" => ByteA(true),
             "time" => Time(true),
+            "interval" => Interval(true),
             "timestamp" => Timestamp(true),
             "timestamptz" => TimestampTz(true),
             "date" => Date(true),
@@ -270,7 +274,7 @@ mod tests {
             postgres::types::Kind::Simple,
             "pg_catalog".into(),
         );
-        for ty in [Type::INTERVAL, Type::XML, sup] {
+        for ty in [Type::INTERVAL_ARRAY, Type::XML, sup] {
             assert!(PostgresTypeSystem::from_pg_type(&ty).is_none(), "{ty}");
             let err = PostgresTypeSystem::for_column("c", &ty)
                 .unwrap_err()
@@ -351,6 +355,7 @@ mod tests {
             (P::TsVector, "&str"),
             (P::ByteA, "Vec<u8>"),
             (P::Time, "::NaiveTime"),
+            (P::Interval, "::PgInterval"),
             (P::Timestamp, "::NaiveDateTime"),
             (P::TimestampTz, "DateTime<chrono::offset::utc::Utc>"),
             (P::Date, "::NaiveDate"),
@@ -409,6 +414,7 @@ mod tests {
             (Type::VARCHAR, P::VarChar(true)),
             (Type::BYTEA, P::ByteA(true)),
             (Type::TIME, P::Time(true)),
+            (Type::INTERVAL, P::Interval(true)),
             (Type::TIMESTAMP, P::Timestamp(true)),
             (Type::TIMESTAMPTZ, P::TimestampTz(true)),
             (Type::DATE, P::Date(true)),
