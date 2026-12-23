@@ -120,12 +120,13 @@ pub(crate) fn reject_domain_login(user: &str) -> Result<(), MsSQLSourceError> {
 }
 
 /// URL parameter choosing what happens to bytes a non-Unicode (`VARCHAR`, `CHAR`, `TEXT`)
-/// column's code page can't decode (#620).
+/// column's code page can't decode (#620), and to a Unicode (`NVARCHAR`, `NCHAR`, `NTEXT`)
+/// value that is not valid UTF-16.
 pub const ENCODING_ERRORS: &str = "encoding_errors";
 
-/// What to do with bytes that are not valid in a non-Unicode column's code page, set by the
-/// `encoding_errors` URL parameter. The names follow the `errors` argument of Python's
-/// `bytes.decode`.
+/// What to do with bytes that are not valid in a non-Unicode column's code page, or with a
+/// Unicode value that is not valid UTF-16, set by the `encoding_errors` URL parameter. The
+/// names follow the `errors` argument of Python's `bytes.decode`.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub enum EncodingErrors {
     /// Fail the read (the default): no value is changed without notice.
@@ -133,6 +134,8 @@ pub enum EncodingErrors {
     Strict,
     /// Replace each invalid byte sequence with U+FFFD, like Python's `errors="replace"`.
     Replace,
+    /// Drop each invalid byte sequence, like Python's `errors="ignore"`.
+    Ignore,
 }
 
 impl EncodingErrors {
@@ -141,11 +144,13 @@ impl EncodingErrors {
         match self {
             EncodingErrors::Strict => "strict",
             EncodingErrors::Replace => "replace",
+            EncodingErrors::Ignore => "ignore",
         }
     }
 
     /// The `encoding_errors` given in a URL query, `strict` if none. The last one wins and
-    /// values are case-insensitive; anything other than `strict` or `replace` is an error.
+    /// values are case-insensitive; anything other than `strict`, `replace` or `ignore` is an
+    /// error.
     pub fn from_url(url: &url::Url) -> Result<Self, MsSQLSourceError> {
         let Some(value) = url
             .query_pairs()
@@ -158,8 +163,10 @@ impl EncodingErrors {
         match value.to_ascii_lowercase().as_str() {
             "strict" => Ok(EncodingErrors::Strict),
             "replace" => Ok(EncodingErrors::Replace),
+            "ignore" => Ok(EncodingErrors::Ignore),
             _ => Err(anyhow::anyhow!(
-                "invalid {ENCODING_ERRORS} value {value:?}: expected \"strict\" or \"replace\""
+                "invalid {ENCODING_ERRORS} value {value:?}: expected \"strict\", \"replace\" or \
+                 \"ignore\""
             )
             .into()),
         }
@@ -169,10 +176,21 @@ impl EncodingErrors {
 /// How to avoid the error for a value that is not valid in its column's code page.
 pub(crate) fn invalid_code_page_hint(column: &str) -> String {
     format!(
-        "Add `{ENCODING_ERRORS}=replace` to the connection URL to read invalid bytes as U+FFFD \
-         (mssql-tds driver only), let SQL Server convert the value with \
+        "Add `{ENCODING_ERRORS}=replace` to the connection URL to read invalid bytes as U+FFFD, \
+         or `{ENCODING_ERRORS}=ignore` to drop them (mssql-tds driver only), let SQL Server \
+         convert the value with \
          `CAST({column} AS NVARCHAR(<length>))`, or fix the stored data. \
          `CAST({column} AS VARBINARY(<length>))` shows the stored bytes."
+    )
+}
+
+/// How to avoid the error for a Unicode value that is not valid UTF-16.
+#[cfg(feature = "src_mssql_tds")]
+pub(crate) fn invalid_utf16_hint(column: &str) -> String {
+    format!(
+        "Add `{ENCODING_ERRORS}=replace` to the connection URL to read invalid code units as \
+         U+FFFD, or `{ENCODING_ERRORS}=ignore` to drop them (mssql-tds driver only), or fix the \
+         stored data. `CAST({column} AS VARBINARY(<length>))` shows the stored bytes."
     )
 }
 
@@ -211,11 +229,13 @@ mod tests {
     }
 
     #[test]
-    fn encoding_errors_accepts_strict_and_replace_in_any_case() {
+    fn encoding_errors_accepts_strict_replace_and_ignore_in_any_case() {
         for (query, expected) in [
             ("?encoding_errors=strict", EncodingErrors::Strict),
             ("?encoding_errors=STRICT", EncodingErrors::Strict),
             ("?encoding_errors=replace", EncodingErrors::Replace),
+            ("?encoding_errors=ignore", EncodingErrors::Ignore),
+            ("?encoding_errors=Ignore", EncodingErrors::Ignore),
             (
                 "?encrypt=true&encoding_errors=Replace",
                 EncodingErrors::Replace,
@@ -236,10 +256,13 @@ mod tests {
 
     #[test]
     fn encoding_errors_rejects_other_values() {
-        for value in ["", "ignore", "lossy", "true"] {
+        for value in ["", "lossy", "surrogateescape", "true"] {
             let err = encoding_errors(&format!("?encoding_errors={value}")).unwrap_err();
             assert!(err.contains("invalid encoding_errors value"), "{err}");
-            assert!(err.contains("\"strict\" or \"replace\""), "{err}");
+            assert!(
+                err.contains("\"strict\", \"replace\" or \"ignore\""),
+                "{err}"
+            );
         }
     }
 

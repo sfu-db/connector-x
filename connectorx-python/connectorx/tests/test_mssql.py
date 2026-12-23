@@ -857,14 +857,106 @@ def test_mssql_invalid_code_page_bytes_replace(
     assert df["test_text"].tolist() == ["中文", "\ufffd0", "\ufffd"]
 
 
-def test_mssql_tiberius_rejects_encoding_errors_replace(mssql_url: str) -> None:
+@pytest.mark.parametrize("return_type", ["pandas", "arrow"])
+@pytest.mark.parametrize("partition_num", [None, 2])
+def test_mssql_invalid_code_page_bytes_ignore(
+    mssql_url: str, return_type: str, partition_num
+) -> None:
+    kwargs = {}
+    if partition_num is not None:
+        kwargs = {"partition_on": "test_int", "partition_num": partition_num}
+    df = _read_big5(
+        _with_encoding_errors(mssql_url, "ignore"), "mssql-tds", return_type, **kwargs
+    )
+    assert df["test_varchar"].tolist() == ["中文", "0", ""]
+    assert df["test_char"].tolist()[:2] == ["中文  ", "蝜"]
+    assert pd.isna(df["test_char"][2])
+    assert df["test_text"].tolist() == ["中文", "0", ""]
+
+
+@pytest.mark.parametrize("encoding_errors", ["replace", "ignore"])
+def test_mssql_tiberius_rejects_lenient_encoding_errors(
+    mssql_url: str, encoding_errors: str
+) -> None:
     with pytest.raises(RuntimeError, match="not supported by the Tiberius driver"):
-        _read_big5(_with_encoding_errors(mssql_url, "replace"), "tiberius", "pandas")
+        _read_big5(_with_encoding_errors(mssql_url, encoding_errors), "tiberius", "pandas")
 
 
 def test_mssql_encoding_errors_rejects_unknown_values(mssql_url: str) -> None:
     with pytest.raises(RuntimeError, match="invalid encoding_errors value"):
-        read_sql(_with_encoding_errors(mssql_url, "ignore"), "SELECT 1 AS x")
+        read_sql(_with_encoding_errors(mssql_url, "lossy"), "SELECT 1 AS x")
+
+
+# test_invalid_utf16's rows 2 and 3 hold unpaired surrogates, which are not valid UTF-16.
+# See scripts/mssql.sql.
+UTF16_QUERY = "SELECT test_int, test_nvarchar, test_nchar, test_ntext FROM test_invalid_utf16"
+
+
+def _read_utf16(url: str, driver: str, return_type: str, query: str = UTF16_QUERY) -> pd.DataFrame:
+    previous = cx.mssql_driver
+    cx.mssql_driver = driver
+    try:
+        result = read_sql(url, query, return_type=return_type)
+    finally:
+        cx.mssql_driver = previous
+    if return_type == "arrow":
+        result = result.to_pandas()
+    return result.sort_values("test_int", ignore_index=True)
+
+
+@pytest.mark.parametrize("driver", ["mssql-tds", "tiberius"])
+@pytest.mark.parametrize("encoding_errors", [None, "strict", "replace", "ignore"])
+def test_mssql_valid_utf16_text(mssql_url: str, driver: str, encoding_errors) -> None:
+    if driver == "tiberius" and encoding_errors in ("replace", "ignore"):
+        pytest.skip("the Tiberius driver rejects encoding_errors other than strict")
+    url = mssql_url
+    if encoding_errors is not None:
+        url = _with_encoding_errors(url, encoding_errors)
+    df = _read_utf16(url, driver, "pandas", UTF16_QUERY + " WHERE test_int = 1")
+    for column in ["test_nvarchar", "test_nchar", "test_ntext"]:
+        assert df[column].tolist() == ["é😀"], column
+
+
+@pytest.mark.parametrize("driver", ["mssql-tds", "tiberius"])
+@pytest.mark.parametrize("return_type", ["pandas", "arrow", "arrow_stream"])
+@pytest.mark.parametrize("encoding_errors", [None, "strict"])
+def test_mssql_invalid_utf16_fails_by_default(
+    mssql_url: str, driver: str, return_type: str, encoding_errors
+) -> None:
+    url = mssql_url
+    if encoding_errors is not None:
+        url = _with_encoding_errors(url, encoding_errors)
+    with pytest.raises(Exception) as excinfo:
+        if return_type == "arrow_stream":
+            previous = cx.mssql_driver
+            cx.mssql_driver = driver
+            try:
+                for _ in read_sql(url, UTF16_QUERY, return_type="arrow_stream", batch_size=1):
+                    pass
+            finally:
+                cx.mssql_driver = previous
+        else:
+            _read_utf16(url, driver, return_type)
+    if driver == "mssql-tds":
+        message = str(excinfo.value)
+        for part in ["not valid UTF-16", "encoding_errors=replace", "encoding_errors=ignore"]:
+            assert part in message, message
+
+
+@pytest.mark.parametrize("return_type", ["pandas", "arrow"])
+def test_mssql_invalid_utf16_replace(mssql_url: str, return_type: str) -> None:
+    df = _read_utf16(_with_encoding_errors(mssql_url, "replace"), "mssql-tds", return_type)
+    assert df["test_nvarchar"].tolist() == ["é😀", "a\ufffdb", "x\ufffd"]
+    assert df["test_nchar"].tolist() == ["é😀", "a\ufffdb", "x\ufffd "]
+    assert df["test_ntext"].tolist() == ["é😀", "a\ufffdb", "x\ufffd"]
+
+
+@pytest.mark.parametrize("return_type", ["pandas", "arrow"])
+def test_mssql_invalid_utf16_ignore(mssql_url: str, return_type: str) -> None:
+    df = _read_utf16(_with_encoding_errors(mssql_url, "ignore"), "mssql-tds", return_type)
+    assert df["test_nvarchar"].tolist() == ["é😀", "ab", "x"]
+    assert df["test_nchar"].tolist() == ["é😀", "ab", "x "]
+    assert df["test_ntext"].tolist() == ["é😀", "ab", "x"]
 
 
 # The GUID tables hold 1000 NEWID() and 300 NEWSEQUENTIALID() values, and the row with id 0
