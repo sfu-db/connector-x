@@ -1514,20 +1514,20 @@ fn unsupported_type_is_an_error() {
         return;
     };
     let source_conn = SourceConn::try_from(dburl.as_str()).unwrap();
-    let query = "SELECT interval '1 day' AS gap";
+    let query = "SELECT '<a>1</a>'::xml AS doc";
     let err = match get_arrow(&source_conn, None, &[CXQuery::naked(query)], None) {
-        Ok(_) => panic!("expected an error for an interval column"),
+        Ok(_) => panic!("expected an error for an xml column"),
         Err(e) => e.to_string(),
     };
     assert!(
-        err.contains("column `gap` has Postgres type `interval`"),
+        err.contains("column `doc` has Postgres type `xml`"),
         "{err}"
     );
-    assert!(err.contains("`gap::text`"), "{err}");
+    assert!(err.contains("`doc::text`"), "{err}");
 
     assert_eq!(
-        query_single_string(&dburl, "SELECT (interval '1 day')::text AS gap"),
-        "1 day"
+        query_single_string(&dburl, "SELECT ('<a>1</a>'::xml)::text AS doc"),
+        "<a>1</a>"
     );
 }
 
@@ -1808,6 +1808,57 @@ fn test_postgis_types_postgres() {
             assert_eq!(rows[2][1].as_ref().unwrap()[1], 2, "{ctx}");
             // NULLs stay NULL.
             assert!(rows[3][1..].iter().all(Option::is_none), "{ctx}");
+        }
+    }
+}
+
+/// `interval` columns are read exactly, in Arrow's month/day/nanosecond intervals (#26), with
+/// every protocol and, for the text ones, every `IntervalStyle`.
+#[test]
+fn test_postgres_interval() {
+    use arrow::array::AsArray;
+    use arrow::datatypes::{DataType, IntervalMonthDayNano, IntervalUnit};
+    let Some(dburl) = postgres_url_or_skip() else {
+        return;
+    };
+    let query = "SELECT v::interval AS i, id FROM (VALUES
+        (1, '1 year 2 mons 3 days 04:05:06.789'), (2, '-1 year -2 mons +3 days -04:05:06'),
+        (3, '-3 days -04:05:06.5'), (4, '0'), (5, NULL), (6, '1 mon'), (7, '-100:00:00'),
+        (8, '1 year 2 mons -3 days'), (9, '-0.000001 secs')) AS t (id, v) ORDER BY id";
+    let hms = |h: i64, m: i64, ms: i64| ((h * 60 + m) * 60_000 + ms) * 1_000_000;
+    let expected = [
+        Some(IntervalMonthDayNano::new(14, 3, hms(4, 5, 6_789))),
+        Some(IntervalMonthDayNano::new(-14, 3, -hms(4, 5, 6_000))),
+        Some(IntervalMonthDayNano::new(0, -3, -hms(4, 5, 6_500))),
+        Some(IntervalMonthDayNano::new(0, 0, 0)),
+        None,
+        Some(IntervalMonthDayNano::new(1, 0, 0)),
+        Some(IntervalMonthDayNano::new(0, 0, -hms(100, 0, 0))),
+        Some(IntervalMonthDayNano::new(14, -3, 0)),
+        Some(IntervalMonthDayNano::new(0, 0, -1_000)),
+    ];
+    for protocol in ["binary", "csv", "cursor", "simple"] {
+        for style in ["postgres", "postgres_verbose", "iso_8601", "sql_standard"] {
+            let conn = connectorx::source_router::parse_source(&dburl, Some(protocol)).unwrap();
+            let set_style = [format!("SET intervalstyle = {style}")];
+            let batches = get_arrow(&conn, None, &[CXQuery::naked(query)], Some(&set_style))
+                .unwrap()
+                .arrow()
+                .unwrap();
+            assert_eq!(
+                batches[0].schema().field(0).data_type(),
+                &DataType::Interval(IntervalUnit::MonthDayNano)
+            );
+            let got: Vec<_> = batches
+                .iter()
+                .flat_map(|b| {
+                    b.column(0)
+                        .as_primitive::<arrow::datatypes::IntervalMonthDayNanoType>()
+                        .iter()
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            assert_eq!(got, expected, "{protocol}, {style}");
         }
     }
 }

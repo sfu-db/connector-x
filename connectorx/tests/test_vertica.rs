@@ -122,21 +122,33 @@ fn vertica_reads_partitioned() {
     assert_eq!(ids, vec![1, 2, 3]);
 }
 
-/// INTERVAL has no Arrow mapping; the error names the column and suggests a cast.
+/// Day-to-second and year-to-month intervals are read as Arrow intervals, with Vertica's sign,
+/// which it writes once for the whole value (#26).
 #[test]
-fn vertica_interval_needs_a_cast() {
+fn vertica_reads_intervals() {
+    use arrow::array::AsArray;
+    use arrow::datatypes::{IntervalMonthDayNano, IntervalMonthDayNanoType};
     let Some(url) = vertica_url_or_skip() else {
         return;
     };
-    let conn = parse_source(&url, None).unwrap();
-    let query = [CXQuery::naked(
-        "SELECT INTERVAL '1 02:03:04' DAY TO SECOND AS i",
-    )];
-    let err = get_arrow(&conn, None, &query, None).err().unwrap();
-    assert!(err.to_string().contains("column `i`"), "{err}");
-    let query = [CXQuery::naked(
-        "SELECT (INTERVAL '1 02:03:04' DAY TO SECOND)::VARCHAR AS i",
-    )];
-    let rb = read(&url, &query, None);
-    assert_eq!(col::<StringArray>(&rb, "i").value(0), "1 day 02:03:04");
+    let time = (2 * 3600 + 3 * 60 + 4) * 1_000_000_000;
+    for (literal, expected) in [
+        ("'1 02:03:04' DAY TO SECOND", (0, 1, time)),
+        ("'-1 02:03:04' DAY TO SECOND", (0, -1, -time)),
+        ("'-02:03:04' HOUR TO SECOND", (0, 0, -time)),
+        ("'90' MINUTE", (0, 0, 5_400_000_000_000)),
+        ("'1-2' YEAR TO MONTH", (14, 0, 0)),
+        ("'-1-2' YEAR TO MONTH", (-14, 0, 0)),
+    ] {
+        let query = [CXQuery::naked(format!("SELECT INTERVAL {literal} AS i"))];
+        let rb = read(&url, &query, None);
+        let (months, days, nanos) = expected;
+        assert_eq!(
+            rb.column(0)
+                .as_primitive::<IntervalMonthDayNanoType>()
+                .value(0),
+            IntervalMonthDayNano::new(months, days, nanos),
+            "{literal}"
+        );
+    }
 }

@@ -3,6 +3,7 @@
 mod connection;
 mod copy_binary;
 mod errors;
+mod interval;
 mod pgpass;
 pub mod plan;
 mod raw;
@@ -11,6 +12,7 @@ mod typesystem;
 pub use self::errors::PostgresSourceError;
 pub use cidr_02::IpInet;
 pub use connection::rewrite_tls_args;
+pub use interval::PgInterval;
 pub use pgvector::{Bit, HalfVector, SparseVector, Vector};
 pub use typesystem::{PostgresTypePairs, PostgresTypeSystem, Wkb};
 
@@ -1046,6 +1048,7 @@ impl_produce!(
     Bit,
     SparseVector,
     Wkb,
+    PgInterval,
     Vec<Option<bool>>,
     Vec<Option<i16>>,
     Vec<Option<i32>>,
@@ -1290,7 +1293,7 @@ macro_rules! impl_csv_produce {
     };
 }
 
-impl_csv_produce!(i8, i16, i32, i64, u32, f32, f64, Uuid, IpInet, Wkb,);
+impl_csv_produce!(i8, i16, i32, i64, u32, f32, f64, Uuid, IpInet, Wkb, PgInterval,);
 
 macro_rules! impl_csv_vec_produce {
     ($($t: ty,)+) => {
@@ -1781,6 +1784,7 @@ impl_produce!(
     Bit,
     SparseVector,
     Wkb,
+    PgInterval,
     HashMap<String, Option<String>>,
     Vec<Option<bool>>,
     Vec<Option<String>>,
@@ -2026,7 +2030,7 @@ macro_rules! impl_simple_produce {
     };
 }
 
-impl_simple_produce!(i8, i16, i32, i64, u32, f32, f64, Uuid, IpInet, Wkb,);
+impl_simple_produce!(i8, i16, i32, i64, u32, f32, f64, Uuid, IpInet, Wkb, PgInterval,);
 
 impl<'r> Produce<'r, bool> for PostgresSimpleSourceParser {
     type Error = PostgresSourceError;

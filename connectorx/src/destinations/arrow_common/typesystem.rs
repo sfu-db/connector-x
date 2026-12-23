@@ -13,6 +13,17 @@ pub struct NaiveTimeWrapperMicro(pub NaiveTime);
 #[derive(Debug, Clone, Copy)]
 pub struct NaiveDateTimeWrapperMicro(pub NaiveDateTime);
 
+/// Calendar interval: months, days and microseconds, each with its own sign.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IntervalMicro {
+    /// Months, years included.
+    pub months: i32,
+    /// Days.
+    pub days: i32,
+    /// Microseconds.
+    pub microseconds: i64,
+}
+
 /// Column types of the Arrow destination. The `bool` is `true` when the column is nullable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ArrowTypeSystem {
@@ -54,6 +65,8 @@ pub enum ArrowTypeSystem {
     Time64(bool),
     /// Arrow `Time64(Microsecond)`.
     Time64Micro(bool),
+    /// Arrow `Interval(MonthDayNano)`.
+    Interval(bool),
     /// UTC timestamp, written as Arrow `Timestamp(Nanosecond, None)`.
     DateTimeTz(bool),
     /// UTC timestamp, written as Arrow `Timestamp(Microsecond, "+00:00")`.
@@ -106,6 +119,7 @@ impl_typesystem! {
         { Date64Micro     => NaiveDateTimeWrapperMicro }
         { Time64          => NaiveTime                 }
         { Time64Micro     => NaiveTimeWrapperMicro     }
+        { Interval        => IntervalMicro             }
         { DateTimeTz      => DateTime<Utc>             }
         { DateTimeTzMicro => DateTimeWrapperMicro      }
         { BoolArray       => Vec<Option<bool>>         }

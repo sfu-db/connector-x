@@ -2,12 +2,13 @@
 
 use crate::destinations::arrowstream::{
     typesystem::{
-        ArrowTypeSystem, DateTimeWrapperMicro, NaiveDateTimeWrapperMicro, NaiveTimeWrapperMicro,
+        ArrowTypeSystem, DateTimeWrapperMicro, IntervalMicro, NaiveDateTimeWrapperMicro,
+        NaiveTimeWrapperMicro,
     },
     ArrowDestination, ArrowDestinationError,
 };
 use crate::sources::postgres::{
-    BinaryProtocol, CSVProtocol, CursorProtocol, PostgresSource, PostgresSourceError,
+    BinaryProtocol, CSVProtocol, CursorProtocol, PgInterval, PostgresSource, PostgresSourceError,
     PostgresTypeSystem, SimpleProtocol, Wkb,
 };
 use crate::typesystem::TypeConversion;
@@ -65,6 +66,7 @@ macro_rules! impl_postgres_transport {
                 { Timestamp[NaiveDateTime]           => Date64Micro[NaiveDateTimeWrapperMicro] | conversion option }
                 { Date[NaiveDate]                    => Date32[NaiveDate]                  | conversion auto   }
                 { Time[NaiveTime]                    => Time64Micro[NaiveTimeWrapperMicro] | conversion option }
+                { Interval[PgInterval]               => Interval[IntervalMicro]            | conversion option }
                 { TimestampTz[DateTime<Utc>]         => DateTimeTzMicro[DateTimeWrapperMicro] | conversion option }
                 { UUID[Uuid]                         => LargeUtf8[String]                  | conversion option }
                 { Char[&'r str]                      => LargeUtf8[&'r str]                  | conversion none   }
@@ -156,6 +158,16 @@ impl<P, C> TypeConversion<NaiveDateTime, NaiveDateTimeWrapperMicro>
 {
     fn convert(val: NaiveDateTime) -> NaiveDateTimeWrapperMicro {
         NaiveDateTimeWrapperMicro(val)
+    }
+}
+
+impl<P, C> TypeConversion<PgInterval, IntervalMicro> for PostgresArrowTransport<P, C> {
+    fn convert(val: PgInterval) -> IntervalMicro {
+        IntervalMicro {
+            months: val.months,
+            days: val.days,
+            microseconds: val.microseconds,
+        }
     }
 }
 

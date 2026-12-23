@@ -1,6 +1,8 @@
 use super::{
     errors::{ArrowDestinationError, Result},
-    typesystem::{DateTimeWrapperMicro, NaiveDateTimeWrapperMicro, NaiveTimeWrapperMicro},
+    typesystem::{
+        DateTimeWrapperMicro, IntervalMicro, NaiveDateTimeWrapperMicro, NaiveTimeWrapperMicro,
+    },
 };
 use crate::{
     constants::{DEFAULT_ARROW_DECIMAL, DEFAULT_ARROW_DECIMAL_SCALE, SECONDS_IN_DAY},
@@ -8,12 +10,13 @@ use crate::{
 };
 use arrow::array::{
     ArrayBuilder, BooleanBuilder, Date32Builder, Decimal128Builder, Float32Builder, Float64Builder,
-    Int16Builder, Int32Builder, Int64Builder, Int8Builder, LargeBinaryBuilder, LargeListBuilder,
-    StringBuilder, Time64MicrosecondBuilder, Time64NanosecondBuilder, TimestampMicrosecondBuilder,
-    TimestampNanosecondBuilder, UInt16Builder, UInt32Builder, UInt64Builder, UInt8Builder,
+    Int16Builder, Int32Builder, Int64Builder, Int8Builder, IntervalMonthDayNanoBuilder,
+    LargeBinaryBuilder, LargeListBuilder, StringBuilder, Time64MicrosecondBuilder,
+    Time64NanosecondBuilder, TimestampMicrosecondBuilder, TimestampNanosecondBuilder,
+    UInt16Builder, UInt32Builder, UInt64Builder, UInt8Builder,
 };
 use arrow::datatypes::Field;
-use arrow::datatypes::{DataType as ArrowDataType, TimeUnit};
+use arrow::datatypes::{DataType as ArrowDataType, IntervalMonthDayNano, IntervalUnit, TimeUnit};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
 use fehler::throws;
 use rust_decimal::Decimal;
@@ -498,6 +501,64 @@ impl ArrowAssoc for NaiveTimeWrapperMicro {
 
     fn field(header: &str) -> Field {
         Field::new(header, ArrowDataType::Time64(TimeUnit::Microsecond), false)
+    }
+}
+
+/// Arrow counts nanoseconds in an `i64`, which hold about 292 years of hours, minutes and seconds;
+/// Postgres's `infinity` (17+) doesn't fit either.
+fn interval_to_nano(value: IntervalMicro) -> Result<IntervalMonthDayNano> {
+    let nanoseconds = value.microseconds.checked_mul(1000).ok_or_else(|| {
+        anyhow::anyhow!(
+            "the interval {value:?} is out of range for Arrow, which counts its time part in \
+             nanoseconds; cast the column to text in the query"
+        )
+    })?;
+    Ok(IntervalMonthDayNano::new(
+        value.months,
+        value.days,
+        nanoseconds,
+    ))
+}
+
+impl ArrowAssoc for Option<IntervalMicro> {
+    type Builder = IntervalMonthDayNanoBuilder;
+
+    fn builder(nrows: usize) -> Self::Builder {
+        IntervalMonthDayNanoBuilder::with_capacity(nrows)
+    }
+
+    fn append(builder: &mut Self::Builder, value: Option<IntervalMicro>) -> Result<()> {
+        builder.append_option(value.map(interval_to_nano).transpose()?);
+        Ok(())
+    }
+
+    fn field(header: &str) -> Field {
+        Field::new(
+            header,
+            ArrowDataType::Interval(IntervalUnit::MonthDayNano),
+            true,
+        )
+    }
+}
+
+impl ArrowAssoc for IntervalMicro {
+    type Builder = IntervalMonthDayNanoBuilder;
+
+    fn builder(nrows: usize) -> Self::Builder {
+        IntervalMonthDayNanoBuilder::with_capacity(nrows)
+    }
+
+    fn append(builder: &mut Self::Builder, value: IntervalMicro) -> Result<()> {
+        builder.append_value(interval_to_nano(value)?);
+        Ok(())
+    }
+
+    fn field(header: &str) -> Field {
+        Field::new(
+            header,
+            ArrowDataType::Interval(IntervalUnit::MonthDayNano),
+            false,
+        )
     }
 }
 

@@ -304,6 +304,28 @@ fn naive_time_micro_wrapper_truncates_to_microseconds() {
     assert_eq!(arr.value(1), 1_000_002);
 }
 
+#[test]
+fn interval_is_months_days_and_nanoseconds() {
+    let iv = |microseconds| IntervalMicro {
+        months: 14,
+        days: -3,
+        microseconds,
+    };
+    let expected = IntervalMonthDayNano::new(14, -3, 5_000);
+    let arr = check::<IntervalMicro>(vec![iv(5)], 0);
+    let arr = arr.as_primitive::<arrow::datatypes::IntervalMonthDayNanoType>();
+    assert_eq!(arr.value(0), expected);
+
+    let arr = check::<Option<IntervalMicro>>(vec![None, Some(iv(5))], 1);
+    let arr = arr.as_primitive::<arrow::datatypes::IntervalMonthDayNanoType>();
+    assert_eq!(arr.value(1), expected);
+
+    // Microseconds that don't fit Arrow's nanoseconds are an error, not a wrong value.
+    let mut builder = IntervalMicro::builder(1);
+    let err = IntervalMicro::append(&mut builder, iv(i64::MAX)).unwrap_err();
+    assert!(err.to_string().contains("out of range"), "{err}");
+}
+
 fn list(arr: &ArrayRef) -> &LargeListArray {
     arr.as_any().downcast_ref::<LargeListArray>().unwrap()
 }
