@@ -649,3 +649,93 @@ numeric_ps_stream_test!(numeric_ps_stream_binary, BinaryProtocol);
 numeric_ps_stream_test!(numeric_ps_stream_csv, CSVProtocol);
 numeric_ps_stream_test!(numeric_ps_stream_cursor, CursorProtocol);
 numeric_ps_stream_test!(numeric_ps_stream_simple, SimpleProtocol);
+
+/// Postgres strips trailing zero digit groups from a value, so 10000 reaches the client as
+/// the single group 1 of weight 1 and the binary decoder has to pad the missing groups. None
+/// of the `numeric_ps_cases` values has such an encoding.
+#[test]
+fn binary_protocol_decodes_values_without_their_zero_groups() {
+    let _ = env_logger::builder().is_test(true).try_init();
+
+    let Some(dburl) = postgres_url_or_skip() else {
+        return;
+    };
+    connect_with_retry(&dburl)
+        .batch_execute(
+            "DROP TABLE IF EXISTS numeric_ps_zero_groups;
+             CREATE TABLE numeric_ps_zero_groups (
+                 id int,
+                 a numeric(10, 0),
+                 b numeric(10, 2),
+                 c numeric(10, 4),
+                 d numeric(38, 18),
+                 e numeric(20, 2)
+             );
+             INSERT INTO numeric_ps_zero_groups VALUES
+                 (1, 10000, 10000.00, 12.0000, 1.000000000000000000, 100000000.00),
+                 (2, 100000000, 0.05, 100.0000, 10000, 0.00),
+                 (3, -10000, 150.00, 0.0001, -100000000, 250000.50),
+                 (4, 0, 0.00, 0.0000, 0.000000000000000001, NULL);",
+        )
+        .unwrap();
+
+    let load = load_arrow!(BinaryProtocol, &dburl);
+    let batches = load(
+        &[CXQuery::naked(
+            "SELECT id, a, b, c, d, e FROM numeric_ps_zero_groups ORDER BY id",
+        )],
+        None,
+    )
+    .arrow()
+    .unwrap();
+
+    let schema = batches[0].schema();
+    for (name, expected) in [
+        ("a", DataType::Decimal128(10, 0)),
+        ("b", DataType::Decimal128(10, 2)),
+        ("c", DataType::Decimal128(10, 4)),
+        ("d", DataType::Decimal128(38, 18)),
+        ("e", DataType::Decimal128(20, 2)),
+    ] {
+        assert_eq!(
+            schema.field_with_name(name).unwrap().data_type(),
+            &expected,
+            "{name}"
+        );
+    }
+    assert_eq!(
+        int_values::<Int32Type>(batches[0].column(0)),
+        vec![1, 2, 3, 4]
+    );
+    // 10000, 100000000, -10000, 0
+    assert_eq!(
+        decimal_values(&batches, 1),
+        vec![Some(10_000), Some(100_000_000), Some(-10_000), Some(0)]
+    );
+    // 10000.00, 0.05, 150.00, 0.00
+    assert_eq!(
+        decimal_values(&batches, 2),
+        vec![Some(1_000_000), Some(5), Some(15_000), Some(0)]
+    );
+    // 12.0000, 100.0000, 0.0001, 0.0000
+    assert_eq!(
+        decimal_values(&batches, 3),
+        vec![Some(120_000), Some(1_000_000), Some(1), Some(0)]
+    );
+    // 1, 10000, -100000000, 1e-18, each at scale 18
+    let e18 = 10_i128.pow(18);
+    assert_eq!(
+        decimal_values(&batches, 4),
+        vec![
+            Some(e18),
+            Some(10_000 * e18),
+            Some(-100_000_000 * e18),
+            Some(1)
+        ]
+    );
+    // 100000000.00, 0.00, 250000.50, NULL
+    assert_eq!(
+        decimal_values(&batches, 5),
+        vec![Some(10_000_000_000), Some(0), Some(25_000_050), None]
+    );
+}
