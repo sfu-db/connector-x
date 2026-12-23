@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["get_col_range","get_col_range_with_pre_queries","get_part_query","get_part_query_bounds","partition"],"struct":["PartitionQuery"]};
+window.SIDEBAR_ITEMS = {"fn":["get_col_range","get_col_range_with_options","get_col_range_with_pre_queries","get_part_query","get_part_query_bounds","partition","partition_with_options"],"struct":["PartitionQuery"]};

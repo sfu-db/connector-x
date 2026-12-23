@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["get_arrow","new_record_batch_iter"]};
+window.SIDEBAR_ITEMS = {"fn":["get_arrow","get_arrow_with_options","new_record_batch_iter","new_record_batch_iter_with_options"]};

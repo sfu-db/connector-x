@@ -430,6 +430,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mssql-driver">MSSQL Driver</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#connection-parameters">Connection Parameters</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#bytes-invalid-in-a-column-s-code-page">Bytes invalid in a column’s code page</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#microsoft-entra-id-access-token">Microsoft Entra ID access token</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mssql-tds-backend-details"><code class="docutils literal notranslate"><span class="pre">mssql-tds</span></code> backend details</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#partitioning">Partitioning</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#sqlserver-pandas-type-mapping">SQLServer-Pandas Type Mapping</a></li>
@@ -561,6 +562,40 @@ It substitutes <code class="docutils literal notranslate"><span class="pre">?</s
 differ from <code class="docutils literal notranslate"><span class="pre">replace</span></code>.</p></li>
 <li><p>Inspect the stored bytes with <code class="docutils literal notranslate"><span class="pre">CAST(col</span> <span class="pre">AS</span> <span class="pre">VARBINARY(100))</span></code>, and fix the data
 or store it in <code class="docutils literal notranslate"><span class="pre">NVARCHAR</span></code> columns.</p></li>
+</ul>
+</section>
+<section id="microsoft-entra-id-access-token">
+<h2>Microsoft Entra ID access token<a class="headerlink" href="#microsoft-entra-id-access-token" title="Link to this heading">#</a></h2>
+<p>With the default <code class="docutils literal notranslate"><span class="pre">mssql-tds</span></code> driver, Azure SQL Database, Azure SQL Managed
+Instance and other Entra ID-enabled servers can be queried with a Microsoft
+Entra ID (formerly Azure AD) access token. The token is passed through
+<code class="docutils literal notranslate"><span class="pre">MsSqlOptions</span></code> and the <code class="docutils literal notranslate"><span class="pre">source_options</span></code> argument, never in the connection
+string:</p>
+<div class="highlight-py notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">connectorx</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">cx</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">azure.identity</span><span class="w"> </span><span class="kn">import</span> <span class="n">DefaultAzureCredential</span>
+
+<span class="n">token</span> <span class="o">=</span> <span class="n">DefaultAzureCredential</span><span class="p">()</span><span class="o">.</span><span class="n">get_token</span><span class="p">(</span><span class="s2">"https://database.windows.net/.default"</span><span class="p">)</span><span class="o">.</span><span class="n">token</span>
+<span class="n">options</span> <span class="o">=</span> <span class="n">cx</span><span class="o">.</span><span class="n">MsSqlOptions</span><span class="p">(</span><span class="n">access_token</span><span class="o">=</span><span class="n">token</span><span class="p">)</span>
+<span class="n">conn</span> <span class="o">=</span> <span class="s2">"mssql://myserver.database.windows.net:1433/mydb?encrypt=true"</span>  <span class="c1"># no username/password</span>
+<span class="n">df</span> <span class="o">=</span> <span class="n">cx</span><span class="o">.</span><span class="n">read_sql</span><span class="p">(</span><span class="n">conn</span><span class="p">,</span> <span class="s2">"SELECT * FROM table"</span><span class="p">,</span> <span class="n">source_options</span><span class="o">=</span><span class="n">options</span><span class="p">)</span>
+</pre></div>
+</div>
+<ul class="simple">
+<li><p>Pass the raw token string; ConnectorX handles the wire encoding.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">source_options</span></code> is also accepted by <code class="docutils literal notranslate"><span class="pre">get_meta</span></code>, <code class="docutils literal notranslate"><span class="pre">partition_sql</span></code> and <code class="docutils literal notranslate"><span class="pre">read_sql_pandas</span></code>.
+<code class="docutils literal notranslate"><span class="pre">MsSqlOptions</span></code> can only be used with <code class="docutils literal notranslate"><span class="pre">mssql://</span></code> connections, and its <code class="docutils literal notranslate"><span class="pre">repr</span></code>
+never shows the token.</p></li>
+<li><p>The connection string must not contain a username or password, nor
+<code class="docutils literal notranslate"><span class="pre">trusted_connection=true</span></code>; combining them with a token is an error.</p></li>
+<li><p>Tokens expire (typically after 60–90 minutes). ConnectorX only uses the token
+to open connections for the current call, so acquire a fresh token (or reuse
+a cached, unexpired one from <code class="docutils literal notranslate"><span class="pre">azure-identity</span></code>) for each call.</p></li>
+<li><p>The Tiberius driver (<code class="docutils literal notranslate"><span class="pre">cx.mssql_driver</span> <span class="pre">=</span> <span class="pre">&quot;tiberius&quot;</span></code>) does not support access
+tokens and raises an error when one is given.</p></li>
+<li><p>Rust users pass <code class="docutils literal notranslate"><span class="pre">SourceOptions::MsSql(MsSqlOptions::new().with_access_token(token))</span></code>
+to <code class="docutils literal notranslate"><span class="pre">get_arrow_with_options</span></code>, <code class="docutils literal notranslate"><span class="pre">new_record_batch_iter_with_options</span></code> or
+<code class="docutils literal notranslate"><span class="pre">partition_with_options</span></code>, or call <code class="docutils literal notranslate"><span class="pre">MsSQLSource::new_with_options</span></code> directly.
+The existing functions without options are unchanged.</p></li>
 </ul>
 </section>
 <section id="mssql-tds-backend-details">
@@ -818,6 +853,7 @@ column is NULL are not read.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mssql-driver">MSSQL Driver</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#connection-parameters">Connection Parameters</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#bytes-invalid-in-a-column-s-code-page">Bytes invalid in a column’s code page</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#microsoft-entra-id-access-token">Microsoft Entra ID access token</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mssql-tds-backend-details"><code class="docutils literal notranslate"><span class="pre">mssql-tds</span></code> backend details</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#partitioning">Partitioning</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#sqlserver-pandas-type-mapping">SQLServer-Pandas Type Mapping</a></li>
