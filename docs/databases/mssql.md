@@ -199,6 +199,8 @@ column is NULL are not read.
 | TIME            | object                      |                                    |
 | UNIQUEIDENTIFIER| object                      |                                    |
 
+Other types are not read: a query that returns an `xml`, `sql_variant`, `json` or `vector` column, or a CLR type (`geography`, `geometry`, `hierarchyid` or user-defined), fails with an error that names the column. Convert the column in the query, e.g. `CAST(col AS nvarchar(max))`, or `col.ToString()` for a CLR type. With `mssql_driver = "tiberius"`, `sql_variant` and CLR-type columns still panic inside the driver, before ConnectorX sees the column.
+
 ### Performance (r5.4xlarge docker in another EC2 instance)
 
 **Modin does not support read_sql on Mssql**

@@ -891,7 +891,16 @@ where
 
         let (names, types) = metadata
             .iter()
-            .map(|col| (col.column_name.clone(), MsSQLTypeSystem::from(col)))
+            .map(|col| {
+                let ty = MsSQLTypeSystem::for_column(
+                    &col.column_name,
+                    &format!("{:?}", col.data_type),
+                    MsSQLTypeSystem::from_tds_metadata(col),
+                )?;
+                Ok((col.column_name.clone(), ty))
+            })
+            .collect::<Result<Vec<_>, crate::errors::ConnectorXError>>()?
+            .into_iter()
             .unzip();
         client.finish()?;
 

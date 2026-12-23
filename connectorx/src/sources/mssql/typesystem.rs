@@ -94,12 +94,51 @@ impl_typesystem! {
     }
 }
 
+impl MsSQLTypeSystem {
+    /// `ty` for a column ConnectorX can read; otherwise an error that names the column
+    /// and how to read it anyway, instead of a panic. `sql_type` is the driver's name
+    /// for the column's type.
+    pub(crate) fn for_column(
+        column: &str,
+        sql_type: &str,
+        ty: Option<MsSQLTypeSystem>,
+    ) -> Result<MsSQLTypeSystem, crate::errors::ConnectorXError> {
+        ty.ok_or_else(|| {
+            let quoted = format!("[{}]", column.replace(']', "]]"));
+            let (name, how) = match sql_type.to_ascii_lowercase().as_str() {
+                "xml" => ("xml", format!("`CAST({quoted} AS nvarchar(max))`")),
+                "udt" => (
+                    "a CLR type (geography, geometry, hierarchyid or user-defined)",
+                    format!(
+                        "`{quoted}.ToString()` for its text, or \
+                         `CAST({quoted} AS varbinary(max))` for its bytes"
+                    ),
+                ),
+                "ssvariant" => ("sql_variant", format!("`CAST({quoted} AS nvarchar(4000))`")),
+                "json" => ("json", format!("`CAST({quoted} AS nvarchar(max))`")),
+                "vector" => ("vector", format!("`CAST({quoted} AS nvarchar(max))`")),
+                _ => (sql_type, format!("`CAST({quoted} AS nvarchar(max))`")),
+            };
+            let name = if name.starts_with("a CLR") {
+                name.to_string()
+            } else {
+                format!("SQL Server type `{name}`")
+            };
+            crate::errors::ConnectorXError::Other(anyhow::anyhow!(
+                "column `{column}` has {name}, which ConnectorX cannot read; \
+                 convert it in the query, e.g. {how}"
+            ))
+        })
+    }
+}
+
 #[cfg(feature = "src_mssql_tiberius")]
-impl<'a> From<&'a ColumnType> for MsSQLTypeSystem {
-    fn from(ty: &'a ColumnType) -> MsSQLTypeSystem {
+impl MsSQLTypeSystem {
+    /// The type of a Tiberius column, or `None` for one ConnectorX cannot read.
+    pub fn from_tiberius_type(ty: &ColumnType) -> Option<MsSQLTypeSystem> {
         use MsSQLTypeSystem::*;
 
-        match ty {
+        Some(match ty {
             ColumnType::Int1 => Tinyint(false),
             ColumnType::Int2 => Smallint(false),
             ColumnType::Int4 => Int(false),
@@ -131,8 +170,17 @@ impl<'a> From<&'a ColumnType> for MsSQLTypeSystem {
             ColumnType::DatetimeOffsetn => Datetimeoffset(true),
             ColumnType::Money => Money(true),
             ColumnType::Money4 => SmallMoney(true),
-            _ => unimplemented!("{}", format!("{:?}", ty)),
-        }
+            _ => return None,
+        })
+    }
+}
+
+/// Panics on a type ConnectorX cannot read; [`MsSQLTypeSystem::from_tiberius_type`]
+/// returns `None` instead.
+#[cfg(feature = "src_mssql_tiberius")]
+impl<'a> From<&'a ColumnType> for MsSQLTypeSystem {
+    fn from(ty: &'a ColumnType) -> MsSQLTypeSystem {
+        MsSQLTypeSystem::from_tiberius_type(ty).unwrap_or_else(|| unimplemented!("{:?}", ty))
     }
 }
 
@@ -143,13 +191,16 @@ impl<'a> From<&'a ColumnType> for MsSQLTypeSystem {
 /// This mirrors how `MsSQLTypeSystem::Intn`/`Floatn` already behave on the
 /// Tiberius path today, so no new type-system variants are needed.
 #[cfg(feature = "src_mssql_tds")]
-impl<'a> From<&'a mssql_tds::query::metadata::ColumnMetadata> for MsSQLTypeSystem {
-    fn from(meta: &'a mssql_tds::query::metadata::ColumnMetadata) -> MsSQLTypeSystem {
+impl MsSQLTypeSystem {
+    /// The type of an `mssql-tds` column, or `None` for one ConnectorX cannot read.
+    pub fn from_tds_metadata(
+        meta: &mssql_tds::query::metadata::ColumnMetadata,
+    ) -> Option<MsSQLTypeSystem> {
         use mssql_tds::datatypes::sqldatatypes::TdsDataType;
         use MsSQLTypeSystem::*;
 
         let nullable = meta.is_nullable();
-        match meta.data_type {
+        Some(match meta.data_type {
             TdsDataType::Int1 => Tinyint(nullable),
             TdsDataType::Int2 => Smallint(nullable),
             TdsDataType::Int4 => Int(nullable),
@@ -188,8 +239,18 @@ impl<'a> From<&'a mssql_tds::query::metadata::ColumnMetadata> for MsSQLTypeSyste
             TdsDataType::Money => Money(nullable),
             TdsDataType::MoneyN => Money(true),
             TdsDataType::Money4 => SmallMoney(nullable),
-            ref ty => unimplemented!("{}", format!("{:?}", ty)),
-        }
+            _ => return None,
+        })
+    }
+}
+
+/// Panics on a type ConnectorX cannot read; [`MsSQLTypeSystem::from_tds_metadata`]
+/// returns `None` instead.
+#[cfg(feature = "src_mssql_tds")]
+impl<'a> From<&'a mssql_tds::query::metadata::ColumnMetadata> for MsSQLTypeSystem {
+    fn from(meta: &'a mssql_tds::query::metadata::ColumnMetadata) -> MsSQLTypeSystem {
+        MsSQLTypeSystem::from_tds_metadata(meta)
+            .unwrap_or_else(|| unimplemented!("{:?}", meta.data_type))
     }
 }
 
@@ -314,6 +375,49 @@ mod tests {
     use chrono::{DateTime, Utc};
     use tiberius::time::{Date, DateTime2, DateTimeOffset, Time};
     use tiberius::{ColumnData, ColumnType, FromSql};
+
+    #[test]
+    fn unsupported_types_are_errors_that_name_the_column() {
+        for (ty, name, how) in [
+            (
+                ColumnType::Xml,
+                "SQL Server type `xml`",
+                "CAST([doc] AS nvarchar(max))",
+            ),
+            (
+                ColumnType::Udt,
+                "a CLR type (geography",
+                "[doc].ToString()` for its text, or `CAST([doc] AS varbinary(max))",
+            ),
+            (
+                ColumnType::SSVariant,
+                "SQL Server type `sql_variant`",
+                "CAST([doc] AS nvarchar(4000))",
+            ),
+        ] {
+            assert!(MsSQLTypeSystem::from_tiberius_type(&ty).is_none(), "{ty:?}");
+            let err = MsSQLTypeSystem::for_column(
+                "doc",
+                &format!("{ty:?}"),
+                MsSQLTypeSystem::from_tiberius_type(&ty),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                err.starts_with(&format!("column `doc` has {name}")),
+                "{err}"
+            );
+            assert!(err.contains(how), "{err}");
+        }
+    }
+
+    #[test]
+    fn unsupported_type_hint_escapes_the_column_name() {
+        let err = MsSQLTypeSystem::for_column("a]b", "Xml", None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("CAST([a]]b] AS nvarchar(max))"), "{err}");
+    }
 
     #[test]
     fn maps_column_types() {
