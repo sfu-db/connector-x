@@ -181,3 +181,37 @@ fn test_oracle_timestamptz9_arrow() {
         )
     );
 }
+
+/// `TIMESTAMP(9)` outside the range of nanosecond timestamps (1677..2262) is an error, not a panic,
+/// in both Arrow destinations; `DATE` reaches it at microsecond precision (#886).
+#[test]
+#[ignore]
+#[cfg(feature = "dst_arrow")]
+fn test_oracle_dates_outside_nanosecond_range() {
+    use connectorx::get_arrow::{get_arrow, new_record_batch_iter};
+
+    let source_conn = SourceConn::try_from(test_db::oracle_url().as_str()).unwrap();
+    let ts9 = [CXQuery::naked(
+        "SELECT CAST(TIMESTAMP '2999-12-31 23:59:59' AS TIMESTAMP(9)) AS ts FROM dual",
+    )];
+    let err = match get_arrow(&source_conn, None, &ts9, None) {
+        Ok(_) => panic!("expected an error"),
+        Err(e) => e.to_string(),
+    };
+    assert!(err.contains("1677-09-21 to 2262-04-11"), "{err}");
+
+    let mut iter = new_record_batch_iter(&source_conn, None, &ts9, 2, None).unwrap();
+    iter.prepare();
+    let mut errors = 0;
+    while let Some(batch) = iter.next_batch() {
+        errors += batch.is_err() as usize;
+    }
+    assert_eq!(errors, 1);
+
+    let date = [CXQuery::naked("SELECT DATE '9999-12-31' AS d FROM dual")];
+    let batches = get_arrow(&source_conn, None, &date, None)
+        .unwrap()
+        .arrow()
+        .unwrap();
+    assert_eq!(batches[0].num_rows(), 1);
+}

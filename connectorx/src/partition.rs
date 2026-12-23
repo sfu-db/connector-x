@@ -18,21 +18,29 @@
 use std::convert::TryFrom;
 #[cfg(feature = "src_clickhouse")]
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::errors::{ConnectorXOutError, OutResult};
+use crate::source_options::SourceOptions;
 use crate::source_router::{SourceConn, SourceType};
 #[cfg(feature = "src_bigquery")]
 use crate::sources::bigquery::BigQueryDialect;
 #[cfg(feature = "src_clickhouse")]
 use crate::sources::clickhouse::{ClickHouseSource, ClickHouseSourceError};
 #[cfg(feature = "src_mssql")]
-use crate::sources::mssql::tds_get_partition_range;
+use crate::sources::mssql::{
+    format_guid_key, guid_split_bounds, parse_guid_key, tds_get_partition_range,
+    MsSQLPartitionRange,
+};
 #[cfg(feature = "src_mysql")]
 use crate::sources::mysql::{build_opts, MySQLTypeSystem};
 #[cfg(feature = "src_oracle")]
 use crate::sources::oracle::{OracleDialect, OracleSource};
 #[cfg(feature = "src_postgres")]
-use crate::sources::postgres::{rewrite_tls_args, PostgresTypeSystem};
+use crate::sources::postgres::{
+    plan::{ColumnOrigin, ColumnStats, PlainTableScan},
+    rewrite_tls_args, PostgresTypeSystem,
+};
 #[cfg(feature = "src_trino")]
 use crate::sources::trino::TrinoDialect;
 #[cfg(any(
@@ -46,13 +54,15 @@ use crate::sources::trino::TrinoDialect;
 use crate::sql::get_partition_range_query;
 #[cfg(feature = "src_sqlite")]
 use crate::sql::get_partition_range_query_sep;
-use crate::sql::{single_col_partition_query, CXQuery};
+use crate::sql::{single_col_partition_query_bounds, CXQuery};
 use anyhow::anyhow;
 use fehler::{throw, throws};
 #[cfg(feature = "src_bigquery")]
 use gcp_bigquery_client;
+#[cfg(feature = "src_postgres")]
+use log::debug;
 #[cfg(feature = "src_mysql")]
-use r2d2_mysql::mysql::{prelude::Queryable, Pool, Row};
+use r2d2_mysql::mysql::{prelude::Queryable, Conn, Row};
 #[cfg(feature = "src_sqlite")]
 use rusqlite::{types::Type, Connection};
 #[cfg(feature = "src_postgres")]
@@ -86,12 +96,14 @@ use tokio::runtime::Runtime;
 ))]
 use url::Url;
 
-/// Request to split a query into `num` range partitions on an integer `column`.
+/// Request to split a query into `num` range partitions on an integer `column` (or, on SQL
+/// Server, a `uniqueidentifier` column).
 pub struct PartitionQuery {
     query: String,
     column: String,
     min: Option<i64>,
     max: Option<i64>,
+    guid_range: Option<(String, String)>,
     num: usize,
     pre_execution_queries: Option<Vec<String>>,
 }
@@ -104,9 +116,17 @@ impl PartitionQuery {
             column: column.into(),
             min,
             max,
+            guid_range: None,
             num,
             pre_execution_queries: None,
         }
+    }
+
+    /// Partition a SQL Server `uniqueidentifier` column over `[min, max]`, given as GUID
+    /// strings, instead of over an integer range.
+    pub fn with_guid_range(mut self, min: &str, max: &str) -> Self {
+        self.guid_range = Some((min.into(), max.into()));
+        self
     }
 
     /// Queries to run before the partition range lookup. Only MySQL and Postgres use them.
@@ -117,33 +137,186 @@ impl PartitionQuery {
 }
 
 /// Split the query described by `part` into partition queries.
+///
+/// On Postgres, `column = "ctid"` splits a single-table query by heap page ranges instead of by
+/// a column's values (#1235), and value ranges are placed using the column's `pg_stats`
+/// histogram when there is one, so the partitions hold about the same number of rows (#1239).
 pub fn partition(part: &PartitionQuery, source_conn: &SourceConn) -> OutResult<Vec<CXQuery>> {
-    let mut queries = vec![];
+    partition_with_options(part, source_conn, &SourceOptions::default())
+}
 
+/// Like [`partition`], applying backend-specific `options` to the connection
+/// used to discover the partition range.
+// Same error type as `partition`; shrinking `ConnectorXOutError` is out of scope.
+#[allow(clippy::result_large_err)]
+pub fn partition_with_options(
+    part: &PartitionQuery,
+    source_conn: &SourceConn,
+    options: &SourceOptions,
+) -> OutResult<Vec<CXQuery>> {
+    options.check_source_type(&source_conn.ty)?;
     if part.num == 0 {
         throw!(anyhow!("partition count (num) must be greater than zero"));
     }
 
-    let num = i64::try_from(part.num).map_err(|_| {
-        anyhow!(
-            "partition count (num) is too large to represent safely: {}",
-            part.num
-        )
-    })?;
-
-    let (min, max) = match (part.min, part.max) {
-        (None, None) => get_col_range_with_pre_queries(
-            source_conn,
+    #[cfg(feature = "src_postgres")]
+    if matches!(source_conn.ty, SourceType::Postgres) && part.column.eq_ignore_ascii_case("ctid") {
+        if part.min.is_some() || part.max.is_some() {
+            throw!(anyhow!(
+                "partition_range can't be used with partition_on=\"ctid\": the ranges are pages, found from the table's size"
+            ));
+        }
+        return pg_ctid_partition(
+            &source_conn.conn,
             &part.query,
-            &part.column,
+            part.num,
             part.pre_execution_queries.as_deref(),
-        )?,
-        (Some(min), Some(max)) => (min, max),
-        _ => throw!(anyhow!(
-            "partition_query range can not be partially specified",
-        )),
+        );
+    }
+
+    if let Some((min, max)) = &part.guid_range {
+        if part.min.is_some() || part.max.is_some() {
+            throw!(anyhow!(
+                "partition_range can't be both an integer and a GUID range"
+            ));
+        }
+        #[cfg(feature = "src_mssql")]
+        if matches!(source_conn.ty, SourceType::MsSQL) {
+            let (min, max) = (parse_guid_key(min)?, parse_guid_key(max)?);
+            if max < min {
+                throw!(anyhow!(
+                    "partition range is invalid: max ({}) sorts before min ({}) in SQL Server's \
+                     uniqueidentifier order",
+                    format_guid_key(max),
+                    format_guid_key(min)
+                ));
+            }
+            return mssql_guid_partition(part, min, max, false);
+        }
+        throw!(anyhow!(
+            "a GUID partition_range ({min:?}, {max:?}) is only supported on SQL Server \
+             uniqueidentifier columns; {:?} needs an integer range",
+            source_conn.ty
+        ));
+    }
+
+    let (min, max, balanced) = match source_conn.ty {
+        #[cfg(feature = "src_postgres")]
+        SourceType::Postgres => pg_range_and_bounds(&source_conn.conn, part)?,
+        #[cfg(feature = "src_mssql")]
+        SourceType::MsSQL if part.min.is_none() && part.max.is_none() => {
+            let range = timed_range_query(|| {
+                mssql_col_range(
+                    source_conn,
+                    &part.query,
+                    &part.column,
+                    part.pre_execution_queries.as_deref(),
+                    options,
+                )
+            })?;
+            match range {
+                MsSQLPartitionRange::Int(min, max) => (min, max, None),
+                MsSQLPartitionRange::Guid(min, max) => {
+                    return mssql_guid_partition(part, min, max, true)
+                }
+            }
+        }
+        _ => {
+            let (min, max) = match (part.min, part.max) {
+                (None, None) => timed_range_query(|| {
+                    col_range(
+                        source_conn,
+                        &part.query,
+                        &part.column,
+                        part.pre_execution_queries.as_deref(),
+                        options,
+                    )
+                })?,
+                (Some(min), Some(max)) => (min, max),
+                _ => throw!(anyhow!(
+                    "partition_query range can not be partially specified",
+                )),
+            };
+            (min, max, None)
+        }
     };
 
+    let bounds = match balanced {
+        Some(bounds) => bounds,
+        None => equal_width_bounds(min, max, part.num)?,
+    };
+    // When ConnectorX found the range itself (or estimated it, #1237), the first and last
+    // partitions are open-ended: the result is the same for values inside the range, and values
+    // outside it, from rows written since or missed by an estimate, are still read. NULLs stay
+    // excluded, as before. A range the caller gave is applied as given.
+    let open = part.min.is_none() && part.num > 1;
+    let last = bounds.len() - 2;
+    bounds
+        .windows(2)
+        .enumerate()
+        .map(|(i, w)| {
+            let lower = (!(open && i == 0)).then_some(w[0]);
+            let upper = (!(open && i == last)).then_some(w[1]);
+            get_part_query_bounds(source_conn, &part.query, &part.column, lower, upper)
+        })
+        .collect()
+}
+
+/// Split a SQL Server `uniqueidentifier` column's range `[min, max]` (sort keys, see
+/// [`crate::sources::mssql::guid_sort_key`]) into `part.num` ranges of equal width in SQL
+/// Server's GUID order. As for integer columns, the first and last partitions are open-ended
+/// when ConnectorX found the range itself (`found`), and NULLs are not read.
+#[cfg(feature = "src_mssql")]
+fn mssql_guid_partition(
+    part: &PartitionQuery,
+    min: u128,
+    max: u128,
+    found: bool,
+) -> OutResult<Vec<CXQuery>> {
+    let bounds: Vec<String> = guid_split_bounds(min, max, part.num)
+        .into_iter()
+        .map(format_guid_key)
+        .collect();
+    let open = found && part.num > 1;
+    let last = part.num - 1;
+    (0..part.num)
+        .map(|i| {
+            let lower = (!(open && i == 0)).then_some(bounds[i].as_str());
+            let upper = (!(open && i == last)).then_some(bounds[i + 1].as_str());
+            let query = crate::sql::single_col_partition_query_guid(
+                &part.query,
+                &part.column,
+                lower,
+                upper,
+                i == last,
+                &MsSqlDialect {},
+            )?;
+            Ok(CXQuery::Wrapped(query))
+        })
+        .collect()
+}
+
+/// Run a partition range query, saying how long it took. It runs the whole query once more
+/// before any data is read, which for a join or an aggregation can take as long as the read
+/// itself (#1237).
+fn timed_range_query<T>(run: impl FnOnce() -> OutResult<T>) -> OutResult<T> {
+    let start = Instant::now();
+    let result = run();
+    let elapsed = start.elapsed();
+    if elapsed >= Duration::from_secs(1) {
+        log::info!(
+            "the partition range query (MIN/MAX of the partition column over the whole query) \
+             took {elapsed:.1?}; pass partition_range=(min, max) to skip it"
+        );
+    } else {
+        log::debug!("the partition range query took {elapsed:.1?}");
+    }
+    result
+}
+
+/// Check that `[min, max]` is a valid partition range.
+#[throws(ConnectorXOutError)]
+fn check_range(min: i64, max: i64) {
     if max < min {
         throw!(anyhow!(
             "partition range is invalid: max ({}) must be greater than or equal to min ({})",
@@ -151,6 +324,20 @@ pub fn partition(part: &PartitionQuery, source_conn: &SourceConn) -> OutResult<V
             min
         ));
     }
+}
+
+/// Split `[min, max]` into `num` ranges of equal width: `num + 1` bounds from `min` to
+/// `max + 1`, the last range taking the remainder.
+#[throws(ConnectorXOutError)]
+fn equal_width_bounds(min: i64, max: i64, num: usize) -> Vec<i64> {
+    let num = i64::try_from(num).map_err(|_| {
+        anyhow!(
+            "partition count (num) is too large to represent safely: {}",
+            num
+        )
+    })?;
+
+    check_range(min, max)?;
 
     let range_len = max
         .checked_sub(min)
@@ -172,51 +359,74 @@ pub fn partition(part: &PartitionQuery, source_conn: &SourceConn) -> OutResult<V
         )
     })?;
 
-    for i in 0i64..num {
-        let lower = i
-            .checked_mul(partition_size)
-            .and_then(|offset| min.checked_add(offset))
-            .ok_or_else(|| {
-                anyhow!(
-                    "partition lower bound overflow: min={}, step={}, partition_size={}",
-                    min,
-                    i,
-                    partition_size
-                )
-            })?;
-        let upper = if i == num - 1 {
+    let mut bounds = vec![min];
+    for i in 1i64..=num {
+        let bound = if i == num {
             final_upper
         } else {
-            (i + 1)
-                .checked_mul(partition_size)
+            i.checked_mul(partition_size)
                 .and_then(|offset| min.checked_add(offset))
                 .ok_or_else(|| {
                     anyhow!(
                         "partition upper bound overflow: min={}, step={}, partition_size={}",
                         min,
-                        i + 1,
+                        i,
                         partition_size
                     )
                 })?
         };
-        let partition_query = get_part_query(source_conn, &part.query, &part.column, lower, upper)?;
-        queries.push(partition_query);
+        bounds.push(bound);
     }
-    Ok(queries)
+    bounds
 }
 
 /// Return the minimum and maximum of column `col` in the result of `query`.
 pub fn get_col_range(source_conn: &SourceConn, query: &str, col: &str) -> OutResult<(i64, i64)> {
-    get_col_range_with_pre_queries(source_conn, query, col, None)
+    col_range(source_conn, query, col, None, &SourceOptions::default())
 }
 
-/// Like `get_col_range`, but runs `pre_execution_queries` first (MySQL and Postgres only).
+/// Like `get_col_range`, but runs `pre_execution_queries` first (MySQL, Postgres, Oracle and MsSQL only).
 pub fn get_col_range_with_pre_queries(
     source_conn: &SourceConn,
     query: &str,
     col: &str,
-    #[allow(unused_variables)] pre_execution_queries: Option<&[String]>,
+    pre_execution_queries: Option<&[String]>,
 ) -> OutResult<(i64, i64)> {
+    col_range(
+        source_conn,
+        query,
+        col,
+        pre_execution_queries,
+        &SourceOptions::default(),
+    )
+}
+
+/// Like [`get_col_range`], applying backend-specific `options` to the
+/// connection that runs the range query.
+// Same error type as `get_col_range`; shrinking `ConnectorXOutError` is out of scope.
+#[allow(clippy::result_large_err)]
+pub fn get_col_range_with_options(
+    source_conn: &SourceConn,
+    query: &str,
+    col: &str,
+    options: &SourceOptions,
+) -> OutResult<(i64, i64)> {
+    col_range(source_conn, query, col, None, options)
+}
+
+/// Range lookup shared by the public `get_col_range*` functions and
+/// [`partition_with_options`]: `pre_execution_queries` apply to MySQL and
+/// Postgres, `options` to the backend they target.
+#[allow(clippy::result_large_err)]
+#[allow(unused_variables)]
+fn col_range(
+    source_conn: &SourceConn,
+    query: &str,
+    col: &str,
+    pre_execution_queries: Option<&[String]>,
+    options: &SourceOptions,
+) -> OutResult<(i64, i64)> {
+    options.check_source_type(&source_conn.ty)?;
     match source_conn.ty {
         #[cfg(feature = "src_postgres")]
         SourceType::Postgres => {
@@ -229,9 +439,20 @@ pub fn get_col_range_with_pre_queries(
             mysql_get_partition_range(&source_conn.conn, query, col, pre_execution_queries)
         }
         #[cfg(feature = "src_mssql")]
-        SourceType::MsSQL => Ok(tds_get_partition_range(&source_conn.conn, query, col)?),
+        SourceType::MsSQL => {
+            match mssql_col_range(source_conn, query, col, pre_execution_queries, options)? {
+                MsSQLPartitionRange::Int(min, max) => Ok((min, max)),
+                MsSQLPartitionRange::Guid(..) => Err(anyhow!(
+                    "{col} is a uniqueidentifier column: its range is not an integer range, \
+                     though partition() can split it"
+                )
+                .into()),
+            }
+        }
         #[cfg(feature = "src_oracle")]
-        SourceType::Oracle => oracle_get_partition_range(&source_conn.conn, query, col),
+        SourceType::Oracle => {
+            oracle_get_partition_range(&source_conn.conn, query, col, pre_execution_queries)
+        }
         #[cfg(feature = "src_bigquery")]
         SourceType::BigQuery => bigquery_get_partition_range(&source_conn.conn, query, col),
         #[cfg(feature = "src_trino")]
@@ -245,6 +466,25 @@ pub fn get_col_range_with_pre_queries(
     }
 }
 
+/// The MIN/MAX of `col` in the result of `query` on SQL Server.
+/// SQL Server `options` (such as an Entra ID access token) apply to its connection.
+#[cfg(feature = "src_mssql")]
+fn mssql_col_range(
+    source_conn: &SourceConn,
+    query: &str,
+    col: &str,
+    pre_execution_queries: Option<&[String]>,
+    options: &SourceOptions,
+) -> OutResult<MsSQLPartitionRange> {
+    Ok(tds_get_partition_range(
+        &source_conn.conn,
+        &options.mssql_or_default(),
+        query,
+        col,
+        pre_execution_queries,
+    )?)
+}
+
 /// Return `query` restricted to rows where `col` is in `[lower, upper)`.
 #[throws(ConnectorXOutError)]
 pub fn get_part_query(
@@ -254,38 +494,50 @@ pub fn get_part_query(
     lower: i64,
     upper: i64,
 ) -> CXQuery<String> {
+    get_part_query_bounds(source_conn, query, col, Some(lower), Some(upper))?
+}
+
+/// Like [`get_part_query`], with either side of the range left open when its bound is `None`.
+#[throws(ConnectorXOutError)]
+pub fn get_part_query_bounds(
+    source_conn: &SourceConn,
+    query: &str,
+    col: &str,
+    lower: Option<i64>,
+    upper: Option<i64>,
+) -> CXQuery<String> {
     let query = match source_conn.ty {
         #[cfg(feature = "src_postgres")]
         SourceType::Postgres => {
-            single_col_partition_query(query, col, lower, upper, &PostgreSqlDialect {})?
+            single_col_partition_query_bounds(query, col, lower, upper, &PostgreSqlDialect {})?
         }
         #[cfg(feature = "src_sqlite")]
         SourceType::SQLite => {
-            single_col_partition_query(query, col, lower, upper, &SQLiteDialect {})?
+            single_col_partition_query_bounds(query, col, lower, upper, &SQLiteDialect {})?
         }
         #[cfg(feature = "src_mysql")]
         SourceType::MySQL => {
-            single_col_partition_query(query, col, lower, upper, &MySqlDialect {})?
+            single_col_partition_query_bounds(query, col, lower, upper, &MySqlDialect {})?
         }
         #[cfg(feature = "src_mssql")]
         SourceType::MsSQL => {
-            single_col_partition_query(query, col, lower, upper, &MsSqlDialect {})?
+            single_col_partition_query_bounds(query, col, lower, upper, &MsSqlDialect {})?
         }
         #[cfg(feature = "src_oracle")]
         SourceType::Oracle => {
-            single_col_partition_query(query, col, lower, upper, &OracleDialect {})?
+            single_col_partition_query_bounds(query, col, lower, upper, &OracleDialect {})?
         }
         #[cfg(feature = "src_bigquery")]
         SourceType::BigQuery => {
-            single_col_partition_query(query, col, lower, upper, &BigQueryDialect {})?
+            single_col_partition_query_bounds(query, col, lower, upper, &BigQueryDialect {})?
         }
         #[cfg(feature = "src_trino")]
         SourceType::Trino => {
-            single_col_partition_query(query, col, lower, upper, &TrinoDialect {})?
+            single_col_partition_query_bounds(query, col, lower, upper, &TrinoDialect {})?
         }
         #[cfg(feature = "src_clickhouse")]
         SourceType::ClickHouse => {
-            single_col_partition_query(query, col, lower, upper, &ClickHouseDialect {})?
+            single_col_partition_query_bounds(query, col, lower, upper, &ClickHouseDialect {})?
         }
         _ => throw!(ConnectorXOutError::SourceNotSupport(format!(
             "{:?}",
@@ -293,6 +545,21 @@ pub fn get_part_query(
         ))),
     };
     CXQuery::Wrapped(query)
+}
+
+/// Connect to Postgres and run the pre-execution queries.
+#[cfg(feature = "src_postgres")]
+#[throws(ConnectorXOutError)]
+fn pg_connect(conn: &Url, pre_execution_queries: Option<&[String]>) -> postgres::Client {
+    let (config, tls) = rewrite_tls_args(conn)?;
+    let mut client = match tls {
+        None => config.connect(postgres::NoTls)?,
+        Some(tls_conn) => config.connect(tls_conn)?,
+    };
+    for pre_query in pre_execution_queries.unwrap_or_default() {
+        client.query(pre_query.as_str(), &[])?;
+    }
+    client
 }
 
 #[cfg(feature = "src_postgres")]
@@ -303,18 +570,173 @@ fn pg_get_partition_range(
     col: &str,
     pre_execution_queries: Option<&[String]>,
 ) -> (i64, i64) {
-    let (config, tls) = rewrite_tls_args(conn)?;
-    let mut client = match tls {
-        None => config.connect(postgres::NoTls)?,
-        Some(tls_conn) => config.connect(tls_conn)?,
+    let mut client = pg_connect(conn, pre_execution_queries)?;
+    pg_query_range(&mut client, query, col)?
+}
+
+/// The partition range of `part`, and, when the column's statistics describe it, bounds that
+/// give each partition about the same number of rows (#1239). When the query doesn't filter
+/// the column's table, the range itself is estimated from the statistics, so no MIN/MAX query
+/// re-runs the whole query (#1237). One connection serves all lookups, and none is opened when
+/// the range is given and there are no statistics to consult.
+#[cfg(feature = "src_postgres")]
+#[throws(ConnectorXOutError)]
+fn pg_range_and_bounds(conn: &Url, part: &PartitionQuery) -> (i64, i64, Option<Vec<i64>>) {
+    let given = match (part.min, part.max) {
+        (None, None) => None,
+        (Some(min), Some(max)) => {
+            check_range(min, max)?;
+            Some((min, max))
+        }
+        _ => throw!(anyhow!(
+            "partition_query range can not be partially specified",
+        )),
     };
-    for pre_query in pre_execution_queries.unwrap_or_default() {
-        client.query(pre_query.as_str(), &[])?;
+    let origin = (part.num > 1)
+        .then(|| ColumnOrigin::resolve(&part.query, &part.column))
+        .flatten();
+    if let (Some((min, max)), None) = (given, &origin) {
+        return (min, max, None);
     }
+
+    let mut client = pg_connect(conn, part.pre_execution_queries.as_deref())?;
+    let stats = origin
+        .as_ref()
+        .and_then(|origin| pg_origin_stats(&mut client, origin));
+    let estimate = origin
+        .as_ref()
+        .filter(|origin| origin.unfiltered)
+        .and(stats.as_ref())
+        .and_then(ColumnStats::estimated_range);
+    let (min, max) = match (given, estimate) {
+        (Some(range), _) => range,
+        (None, Some(range)) => {
+            debug!("partition range {range:?} estimated from pg_stats");
+            range
+        }
+        (None, None) => {
+            timed_range_query(|| pg_query_range(&mut client, &part.query, &part.column))?
+        }
+    };
+    check_range(min, max)?;
+    let bounds = stats.and_then(|stats| stats.balanced_bounds(min, max, part.num));
+    (min, max, bounds)
+}
+
+/// The statistics of the column `origin` points to, when exactly one of its candidate tables
+/// has the column and statistics for it.
+#[cfg(feature = "src_postgres")]
+fn pg_origin_stats(client: &mut postgres::Client, origin: &ColumnOrigin) -> Option<ColumnStats> {
+    let mut found = vec![];
+    for table in &origin.tables {
+        match pg_column_stats(client, table, &origin.column) {
+            Ok(Some(stats)) => found.push(stats),
+            Ok(None) => {}
+            Err(e) => debug!("cannot read pg_stats for {table}.{}: {e}", origin.column),
+        }
+    }
+    (found.len() == 1).then(|| found.remove(0))
+}
+
+/// What `pg_stats` knows about `column` of `table`; `None` when it has no usable statistics
+/// (never analyzed, or not numeric).
+#[cfg(feature = "src_postgres")]
+fn pg_column_stats(
+    client: &mut postgres::Client,
+    table: &str,
+    column: &str,
+) -> Result<Option<ColumnStats>, postgres::Error> {
+    // `inherited` rows describe a table together with its children or partitions, which is
+    // what a query on the parent reads.
+    let row = client.query_opt(
+        "SELECT s.null_frac, s.most_common_vals::text, s.most_common_freqs, \
+                s.histogram_bounds::text \
+         FROM pg_stats s \
+         JOIN pg_namespace n ON n.nspname = s.schemaname \
+         JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = s.tablename \
+         WHERE c.oid = to_regclass($1) AND s.attname = $2 \
+         ORDER BY s.inherited DESC LIMIT 1",
+        &[&table, &column],
+    )?;
+    Ok(row.and_then(|row| {
+        let freqs: Option<Vec<f32>> = row.get(2);
+        ColumnStats::from_pg_stats(
+            row.get(0),
+            row.get::<_, Option<String>>(1).as_deref(),
+            freqs.as_deref(),
+            row.get::<_, Option<String>>(3).as_deref(),
+        )
+    }))
+}
+
+/// Split a single-table `query` into `num` queries over ranges of the table's heap pages
+/// (#1235). Needs Postgres 14 or later, where such a range is read as a TID Range Scan.
+#[cfg(feature = "src_postgres")]
+#[throws(ConnectorXOutError)]
+fn pg_ctid_partition(
+    conn: &Url,
+    query: &str,
+    num: usize,
+    pre_execution_queries: Option<&[String]>,
+) -> Vec<CXQuery> {
+    let scan = PlainTableScan::parse(query).ok_or_else(|| {
+        anyhow!(
+            "partition_on=\"ctid\" needs a query that reads one table row by row: no joins, \
+             subqueries in FROM, DISTINCT, GROUP BY, aggregates, window functions, LIMIT or \
+             OFFSET. Partition on a column instead. Query: {query}"
+        )
+    })?;
+    let mut client = pg_connect(conn, pre_execution_queries)?;
+    let version: i32 = client
+        .query_one("SELECT current_setting('server_version_num')::int", &[])?
+        .get(0);
+    if version < 140000 {
+        throw!(anyhow!(
+            "partition_on=\"ctid\" needs PostgreSQL 14 or later (server_version_num is {version}); \
+             older servers would scan the whole table once per partition"
+        ));
+    }
+    let row = client.query_opt(
+        "SELECT c.relkind::text, \
+                pg_relation_size(c.oid) / current_setting('block_size')::bigint \
+         FROM pg_class c WHERE c.oid = to_regclass($1)",
+        &[&scan.table],
+    )?;
+    let Some(row) = row else {
+        throw!(anyhow!(
+            "partition_on=\"ctid\": table {} not found",
+            scan.table
+        ));
+    };
+    let relkind: String = row.get(0);
+    let pages: i64 = row.get(1);
+    match relkind.as_str() {
+        "r" | "m" => {}
+        "p" => throw!(anyhow!(
+            "partition_on=\"ctid\": {} is a partitioned table, which has no pages of its own. \
+             Read its partitions, or partition on a column",
+            scan.table
+        )),
+        _ => throw!(anyhow!(
+            "partition_on=\"ctid\" needs a table or materialized view, and {} is not one \
+             (a view or foreign table, for example). Partition on a column instead",
+            scan.table
+        )),
+    }
+    scan.page_range_queries(pages.max(0) as u64, num)
+        .into_iter()
+        .map(CXQuery::Naked)
+        .collect()
+}
+
+/// Run the MIN/MAX range query for `col` on `client`.
+#[cfg(feature = "src_postgres")]
+#[throws(ConnectorXOutError)]
+fn pg_query_range(client: &mut postgres::Client, query: &str, col: &str) -> (i64, i64) {
     let range_query = get_partition_range_query(query, col, &PostgreSqlDialect {})?;
     let row = client.query_one(range_query.as_str(), &[])?;
 
-    let col_type = PostgresTypeSystem::from(row.columns()[0].type_());
+    let col_type = PostgresTypeSystem::for_column(col, row.columns()[0].type_())?;
     let (min_v, max_v) = match col_type {
         PostgresTypeSystem::Int2(_) => {
             let min_v: Option<i16> = row.get(0);
@@ -363,7 +785,9 @@ fn sqlite_get_partition_range(conn: &Url, query: &str, col: &str) -> (i64, i64) 
     // remove the first "sqlite://" manually since url.path is not correct for windows and for relative path.
     // The path is percent-encoded (as the Python ConnectionUrl helper does), so decode it the same way
     // SQLiteSource::new does; otherwise e.g. `C%3A%5C...` on Windows opens the wrong file.
-    let path = urlencoding::decode(&conn.as_str()[9..]).map_err(|e| anyhow!(e))?;
+    // `connect_timeout` is not part of the file name.
+    let (path, _) = crate::sources::sqlite::split_connect_timeout(&conn.as_str()[9..])?;
+    let path = urlencoding::decode(&path).map_err(|e| anyhow!(e))?;
     let conn = Connection::open(path.as_ref())?;
     // SQLite only optimize min max queries when there is only one aggregation
     // https://www.sqlite.org/optoverview.html#minmax
@@ -420,8 +844,10 @@ fn mysql_get_partition_range(
     col: &str,
     pre_execution_queries: Option<&[String]>,
 ) -> (i64, i64) {
-    let pool = Pool::new(build_opts(conn.as_str())?)?;
-    let mut conn = pool.get_conn()?;
+    // One connection: `Pool::new` would open the driver's default minimum of 10, one after
+    // another, before handing out the first. Over a network that is most of a partitioned
+    // read's fixed cost (#1240).
+    let mut conn = Conn::new(build_opts(conn.as_str())?)?;
     for pre_query in pre_execution_queries.unwrap_or_default() {
         conn.query_drop(pre_query)?;
     }
@@ -553,8 +979,15 @@ fn mysql_get_partition_range(
 
 #[cfg(feature = "src_oracle")]
 #[throws(ConnectorXOutError)]
-fn oracle_get_partition_range(conn: &Url, query: &str, col: &str) -> (i64, i64) {
-    let source = OracleSource::new(conn.as_str(), 1)?;
+fn oracle_get_partition_range(
+    conn: &Url,
+    query: &str,
+    col: &str,
+    pre_execution_queries: Option<&[String]>,
+) -> (i64, i64) {
+    use crate::sources::Source;
+    let mut source = OracleSource::new(conn.as_str(), 1)?;
+    source.set_pre_execution_queries(pre_execution_queries);
     let conn = source.get_conn()?;
     let range_query = get_partition_range_query(query, col, &OracleDialect {})?;
     let row = conn.query_row(range_query.as_str(), &[])?;
@@ -681,7 +1114,7 @@ mod tests {
         )
     }
 
-    #[cfg(feature = "src_sqlite")]
+    #[cfg(any(feature = "src_sqlite", feature = "src_mssql"))]
     fn queries_as_strings(queries: &[CXQuery]) -> Vec<String> {
         queries.iter().map(|q| q.to_string()).collect()
     }
@@ -917,5 +1350,51 @@ mod tests {
         let part = PartitionQuery::new("SELECT * FROM t", "id", Some(0), Some(9), 2);
         let err = partition(&part, &conn).unwrap_err();
         assert_eq!(err.to_string(), "Source Unknown not supported.");
+    }
+
+    /// A GUID partition_range on SQL Server splits in SQL Server's GUID order without
+    /// connecting: the bounds are GUID literals, and the last partition includes `max`.
+    #[cfg(feature = "src_mssql")]
+    #[test]
+    fn guid_range_on_mssql_generates_guid_bounds() {
+        let conn = SourceConn::try_from("mssql://sa:pw@127.0.0.1:1/db").unwrap();
+        // Keys 0x..00 to 0x..04 of the last group, the most significant in SQL Server.
+        let part = PartitionQuery::new("SELECT * FROM t", "g", None, None, 2).with_guid_range(
+            "00000000-0000-0000-0000-000000000000",
+            "{00000000-0000-0000-0000-040000000000}",
+        );
+        let queries = queries_as_strings(&partition(&part, &conn).unwrap());
+        assert_eq!(
+            queries,
+            vec![
+                "SELECT * FROM (SELECT * FROM t) AS CXTMPTAB_PART WHERE \
+                 '00000000-0000-0000-0000-000000000000' <= CXTMPTAB_PART.g AND \
+                 CXTMPTAB_PART.g < '00000000-0000-0000-0000-020000000000'",
+                "SELECT * FROM (SELECT * FROM t) AS CXTMPTAB_PART WHERE \
+                 '00000000-0000-0000-0000-020000000000' <= CXTMPTAB_PART.g AND \
+                 CXTMPTAB_PART.g <= '00000000-0000-0000-0000-040000000000'",
+            ]
+        );
+
+        let inverted = PartitionQuery::new("SELECT * FROM t", "g", None, None, 2).with_guid_range(
+            "00000000-0000-0000-0000-000000000001",
+            "ff000000-0000-0000-0000-000000000000",
+        );
+        let err = partition(&inverted, &conn).unwrap_err().to_string();
+        assert!(err.contains("sorts before min"), "{err}");
+    }
+
+    /// Other sources keep integer ranges only.
+    #[cfg(feature = "src_sqlite")]
+    #[test]
+    fn guid_range_elsewhere_is_an_error() {
+        let part = PartitionQuery::new("SELECT * FROM t", "g", None, None, 2).with_guid_range(
+            "00000000-0000-0000-0000-000000000000",
+            "00000000-0000-0000-0000-000000000001",
+        );
+        let err = partition(&part, &sqlite_source_conn())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("only supported on SQL Server"), "{err}");
     }
 }

@@ -1,0 +1,30 @@
+# cargo-deny configuration (https://embarkstudios.github.io/cargo-deny/). CI runs
+# `cargo deny check advisories` for the root workspace and for connectorx-python.
+
+[graph]
+all-features = true
+
+[advisories]
+# Flag unmaintained crates only when this workspace depends on them directly. Transitive ones
+# (bincode via polars, ...) can only be fixed upstream.
+unmaintained = "workspace"
+# Every entry is a reviewed exception: say why it is acceptable and what would remove it.
+ignore = [
+    # quick-xml 0.26: quadratic attribute check / unbounded namespace allocation. Only reached
+    # through pprof -> inferno, a dev-dependency used for profiling; never shipped.
+    # quick-xml 0.39: reached through polars -> object_store, which parses XML responses of cloud
+    # object stores; connectorx does not use object_store. No fixed 0.39 release; goes away when
+    # polars moves to a fixed object_store.
+    { id = "RUSTSEC-2026-0194", reason = "quick-xml via pprof (dev-only) and polars -> object_store (unused); no fixed 0.39 release" },
+    { id = "RUSTSEC-2026-0195", reason = "quick-xml via pprof (dev-only) and polars -> object_store (unused); no fixed 0.39 release" },
+    # Bundled C SQLite in libsqlite3-sys 0.35, pinned by rusqlite 0.37. Fixing it needs a rusqlite
+    # major upgrade (and r2d2_sqlite to match); remove this entry with that upgrade.
+    { id = "RUSTSEC-2026-0459", reason = "needs a rusqlite major upgrade; tracked as a follow-up" },
+    # fehler is a direct dependency used for #[throws] throughout; replacing it (e.g. with culpa)
+    # touches most of the code base and is a separate change.
+    { id = "RUSTSEC-2023-0067", reason = "fehler is used crate-wide; replacement is a separate change" },
+    # chrono and chrono-tz are the date/time types of the whole public API and of the Arrow and
+    # pandas conversions; there is no drop-in replacement. Revisit if the ecosystem moves on.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is part of the public API; no drop-in replacement" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz goes with chrono; no drop-in replacement" },
+]

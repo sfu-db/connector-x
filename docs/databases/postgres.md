@@ -5,6 +5,12 @@
 * `csv`: [Postgres CSV COPY protocol](https://www.postgresql.org/docs/current/sql-copy.html), recommend to use when network is slow (`csv` usually results in smaller size than `binary`).
 * `cursor`: Conventional wire protocol (slowest one), recommend to use only when `binary` and `csv` is not supported by the source (e.g. Redshift).
 
+With `binary`, each partition reads the `COPY` output straight from the socket, which takes about
+half the client CPU of going through `tokio_postgres`. This applies to plaintext connections to a
+single host with trust, password, MD5 or SCRAM-SHA-256 authentication. Anything else, including
+a server that offers TLS, reads through `tokio_postgres` as before; `RUST_LOG=connectorx=debug`
+logs which path a read takes.
+
 ## Postgres Connection
 ```{hint}
 Adding `sslmode=require` to connection uri parameter force SSL connection. Example: `postgresql://username:password@host:port/db?sslmode=require`. `sslmode=disable` to disable SSL connection.
@@ -20,6 +26,45 @@ conn = 'postgres://username:password@server:port/database'         # connection 
 query = "SELECT * FROM table"                                   # query string
 cx.read_sql(conn, query)                                        # read data from Postgres
 ```
+
+If the connection URL has no password, ConnectorX looks it up in the [libpq password file](https://www.postgresql.org/docs/current/libpq-pgpass.html), like `psql` does: `PGPASSFILE` if set, otherwise `~/.pgpass` (`%APPDATA%\postgresql\pgpass.conf` on Windows). On Unix the file must not be readable by group or others (`chmod 0600`). A password in the URL always takes precedence.
+
+```py
+cx.read_sql('postgresql://username@server:port/database', query)  # password from ~/.pgpass
+```
+
+Add `connect_timeout=<seconds>` to give up connecting sooner than the default 30 seconds, e.g. `postgresql://username:password@server:port/database?connect_timeout=5`. See [Connection timeout](../api.md#connection-timeout).
+
+### Unix sockets
+
+To connect over a Unix-domain socket (Linux and macOS), leave the host empty and give the
+socket's directory in the `host` parameter, as with libpq. The directory can also stand in for
+the host, percent-encoded. These two read through `/var/run/postgresql/.s.PGSQL.5432`:
+
+```py
+cx.read_sql('postgresql://username:password@/database?host=/var/run/postgresql', query)
+cx.read_sql('postgresql://username:password@%2Fvar%2Frun%2Fpostgresql:5432/database', query)
+```
+
+Add `port=` (or `@:port`) when the server's port isn't 5432; it picks the socket file
+`.s.PGSQL.<port>`. Unlike libpq, the directory must be given: there is no default socket
+directory. TLS options are ignored for a socket, as in libpq, so `sslmode=require` still connects.
+All protocols and partitioned reads work over a socket, and `binary` reads `COPY` output from it
+directly.
+
+## Partitioning
+
+- **Without a partition column:** `partition_on="ctid"` splits a query that reads one table by ranges of the table's pages, so each connection reads its own share of the heap. No numeric column, no index and no MIN/MAX query is needed. It needs PostgreSQL 14 or later and a query of the form `SELECT ... FROM table [WHERE ...]`: no joins, subqueries in `FROM`, `DISTINCT`, `GROUP BY`, aggregates, window functions, `LIMIT` or `OFFSET`. It works on tables and materialized views; for a partitioned table, read its partitions.
+
+  ```py
+  cx.read_sql(postgres_url, "SELECT * FROM lineitem", partition_on="ctid", partition_num=8)
+  ```
+
+- **Balanced ranges:** when the query reads one table and `partition_on` is one of its columns, the ranges are placed using the column's statistics in `pg_stats` (its histogram and most common values), so the partitions hold about the same number of rows even when the values are skewed or have gaps. Without statistics (run `ANALYZE`), or when they don't cover the column's current range, the range is split into equal widths.
+
+- **No range query when the statistics suffice:** without `partition_range`, ConnectorX normally runs `MIN`/`MAX` of the partition column over the whole query first, which for a join executes it once more. When the partition column is a column of one of the query's tables (joins included) and the query has no `WHERE`, `HAVING` or `LIMIT`, the range is estimated from `pg_stats` instead, at no cost. With a `WHERE` clause the range is looked up, since the filter may narrow it. Either way, the first and last partitions are open-ended (`col < b1`, `col >= bn`), so rows outside the range seen or estimated are still read. Rows where the partition column is NULL are not read, as before. A `partition_range` you give is applied as given.
+
+- **One consistent snapshot:** with more than one partition, every partition, and the queries for the schema and the row count, read from the same exported snapshot (`pg_export_snapshot()`). The combined result is the table as of one moment, even while it is being written to. On servers that can't export a snapshot, such as Redshift, the partitions run in separate transactions as before.
 
 ## Postgres-Pandas Type Mapping
 
@@ -55,6 +100,8 @@ cx.read_sql(conn, query)                                        # read data from
 | HalfVec         | object                    | list of f32                        |
 | Bit             | object                    |                                    |
 | SparseVec       | object                    | list of f32                        |
+| geometry (PostGIS)  | object                | bytes, EWKB; LargeBinary in Arrow  |
+| geography (PostGIS) | object                | bytes, EWKB; LargeBinary in Arrow  |
 | BOOL[]          | object                    | list of bool                       |
 | INT2[]          | object                    | list of i64                        |
 | INT4[]          | object                    | list of i64                        |
@@ -68,6 +115,25 @@ an explicit cast in the query. Binary, CSV, cursor, and simple protocols are
 supported. As with other string columns, the CSV protocol cannot distinguish an
 empty vector (`''::tsvector`) from `NULL`; use binary, cursor, or simple to preserve
 that distinction. `TSQUERY` and `TSVECTOR[]` are not supported.
+
+### PostGIS
+
+PostGIS `geometry` and `geography` columns are read as bytes holding the value as
+[EWKB](https://postgis.net/docs/using_postgis_dbmanagement.html#EWKB_EWKT): WKB that also
+carries the SRID, if the value has one. That is what PostGIS sends, so every protocol returns
+the same bytes, with no cast in the query. Shapely and GeoPandas read them directly:
+
+```py
+import geopandas
+
+df = cx.read_sql(conn, "SELECT id, geom FROM places")
+gdf = geopandas.GeoDataFrame(df, geometry=geopandas.GeoSeries.from_wkb(df["geom"]))
+```
+
+`shapely.from_wkb(df["geom"])` does the same without GeoPandas, and keeps the SRID
+(`shapely.get_srid`). To get plain WKB without the SRID, select `ST_AsBinary(geom)` instead,
+which is a `bytea` column. Arrow results are plain `LargeBinary` columns, without GeoArrow
+extension metadata.
 
 ## Performance (db.m6g.4xlarge RDS)
 

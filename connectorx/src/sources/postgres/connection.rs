@@ -86,6 +86,11 @@ pub fn rewrite_tls_args(
     // For more details on this approach, see the conversation here:
     // https://github.com/sfackler/rust-postgres/pull/774#discussion_r641784774
 
+    // tokio-postgres reads `connect_timeout` itself, taking 0 (and negatives) as no timeout.
+    // ConnectorX also uses it for the pool's wait, so check it first: 0 is accepted as in
+    // libpq, negative and non-integer values are errors.
+    crate::utils::connect_timeout(conn)?;
+
     let params: HashMap<String, String> = conn.query_pairs().into_owned().collect();
 
     let sslcert = params.get("sslcert").map(PathBuf::from);
@@ -97,7 +102,15 @@ pub fn rewrite_tls_args(
     };
 
     let stripped_url = strip_bad_opts(conn);
-    let pg_config: Config = stripped_url.as_str().parse()?;
+    let mut pg_config: Config = stripped_url.as_str().parse()?;
+    // Like libpq, fall back to the password file when the URL has no password.
+    super::pgpass::apply(&mut pg_config);
+    // As in libpq, TLS settings are ignored for Unix sockets: the server never offers TLS there,
+    // so `sslmode=require` would fail every connection.
+    if only_unix_sockets(&pg_config) {
+        pg_config.ssl_mode(SslMode::Disable);
+        return Ok((pg_config, None));
+    }
 
     let tls_config = TlsConfig {
         pg_config: pg_config.clone(),
@@ -111,6 +124,23 @@ pub fn rewrite_tls_args(
     };
 
     Ok((pg_config, tls_connector))
+}
+
+/// Whether every host of `config` is a Unix-socket directory.
+fn only_unix_sockets(config: &Config) -> bool {
+    #[cfg(unix)]
+    {
+        let hosts = config.get_hosts();
+        !hosts.is_empty()
+            && hosts
+                .iter()
+                .all(|host| matches!(host, postgres::config::Host::Unix(_)))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = config;
+        false
+    }
 }
 
 #[cfg(test)]
@@ -172,5 +202,85 @@ mod tests {
         let url =
             Url::parse("postgresql://localhost/db?sslmode=require&sslcert=/no/such/c.crt").unwrap();
         assert!(rewrite_tls_args(&url).unwrap().1.is_some());
+    }
+
+    /// A Unix-socket host, in either URL form libpq accepts, reaches the config with the
+    /// user, password, port and database (#820).
+    #[cfg(unix)]
+    #[test]
+    fn parses_unix_socket_hosts() {
+        use crate::source_router::SourceConn;
+        use postgres::config::Host;
+        use std::path::PathBuf;
+        for url in [
+            "postgresql://user:pw@/db?host=/tmp/pg&port=5433",
+            "postgresql://user:pw@%2Ftmp%2Fpg:5433/db",
+        ] {
+            let conn = SourceConn::try_from(url).unwrap().conn;
+            let (config, _) = rewrite_tls_args(&conn).unwrap();
+            assert_eq!(
+                config.get_hosts(),
+                &[Host::Unix(PathBuf::from("/tmp/pg"))],
+                "{url}"
+            );
+            assert_eq!(config.get_ports(), &[5433], "{url}");
+            assert_eq!(config.get_user(), Some("user"), "{url}");
+            assert_eq!(config.get_password(), Some(&b"pw"[..]), "{url}");
+            assert_eq!(config.get_dbname(), Some("db"), "{url}");
+        }
+    }
+
+    /// Like libpq, TLS settings don't apply to a Unix socket: the server refuses TLS there, so
+    /// `sslmode=require` would otherwise fail, and certificate files aren't read.
+    #[cfg(unix)]
+    #[test]
+    fn unix_sockets_never_use_tls() {
+        for query in [
+            "",
+            "&sslmode=prefer",
+            "&sslmode=require",
+            "&sslmode=require&sslrootcert=/no/such/root.crt",
+        ] {
+            let url = Url::parse(&format!("postgresql://%2Ftmp/db?user=u{query}")).unwrap();
+            let (config, connector) = rewrite_tls_args(&url).unwrap();
+            assert_eq!(config.get_ssl_mode(), SslMode::Disable, "{query}");
+            assert!(connector.is_none(), "{query}");
+        }
+        // A TCP host alongside keeps the TLS settings.
+        let url = Url::parse("postgresql://%2Ftmp,localhost/db?sslmode=require").unwrap();
+        let (config, connector) = rewrite_tls_args(&url).unwrap();
+        assert_eq!(config.get_hosts().len(), 2);
+        assert_eq!(config.get_ssl_mode(), SslMode::Require);
+        assert!(connector.is_some());
+    }
+
+    /// tokio-postgres keeps `connect_timeout`; 0 means no timeout, as in libpq; negative and
+    /// non-integer values are errors (tokio-postgres alone would take negatives as no timeout).
+    #[test]
+    fn connect_timeout_is_kept_and_checked() {
+        let url =
+            Url::parse("postgresql://localhost/db?sslmode=disable&connect_timeout=4").unwrap();
+        let (config, _) = rewrite_tls_args(&url).unwrap();
+        assert_eq!(
+            config.get_connect_timeout(),
+            Some(&std::time::Duration::from_secs(4))
+        );
+        let url =
+            Url::parse("postgresql://localhost/db?sslmode=disable&connect_timeout=0").unwrap();
+        assert_eq!(
+            rewrite_tls_args(&url).unwrap().0.get_connect_timeout(),
+            None
+        );
+        for value in ["-1", "x"] {
+            let url = Url::parse(&format!(
+                "postgresql://localhost/db?sslmode=disable&connect_timeout={value}"
+            ))
+            .unwrap();
+            let Err(err) = rewrite_tls_args(&url) else {
+                panic!("connect_timeout={value} should be rejected");
+            };
+            let err = err.to_string();
+            assert!(err.contains("connect_timeout"), "{value}: {err}");
+        }
     }
 }

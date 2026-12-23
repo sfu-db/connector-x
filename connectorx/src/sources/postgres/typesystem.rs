@@ -45,6 +45,8 @@ pub enum PostgresTypeSystem {
     VarcharArray(bool),
     /// Postgres `text[]`.
     TextArray(bool),
+    /// Postgres `date[]`.
+    DateArray(bool),
     /// Postgres `date`.
     Date(bool),
     /// Postgres `"char"` (single byte), read as `i8`.
@@ -89,6 +91,34 @@ pub enum PostgresTypeSystem {
     Bit(bool),
     /// pgvector `sparsevec`.
     SparseVec(bool),
+    /// PostGIS `geometry` or `geography`, read as EWKB bytes.
+    Geometry(bool),
+}
+
+/// A PostGIS `geometry` or `geography` value as (E)WKB bytes: the format of PostGIS's binary
+/// output (`geometry_send`), and, hex-encoded, of its text output. EWKB is WKB that may carry an
+/// SRID; `shapely.from_wkb` and `geopandas.GeoSeries.from_wkb` read both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wkb(pub Vec<u8>);
+
+impl<'a> postgres::types::FromSql<'a> for Wkb {
+    fn from_sql(_: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(Wkb(raw.to_vec()))
+    }
+
+    /// PostGIS is an extension, so its types have no fixed OID; match them by name.
+    fn accepts(ty: &Type) -> bool {
+        matches!(ty.name(), "geometry" | "geography")
+    }
+}
+
+/// Parses PostGIS's text output, hex-encoded EWKB (no `\x` prefix, unlike `bytea`).
+impl std::str::FromStr for Wkb {
+    type Err = hex::FromHexError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        hex::decode(s).map(Wkb)
+    }
 }
 
 impl_typesystem! {
@@ -109,6 +139,7 @@ impl_typesystem! {
         { Float8Array => Vec<Option<f64>> }
         { NumericArray => Vec<Option<Decimal>> }
         { VarcharArray | TextArray => Vec<Option<String>>}
+        { DateArray => Vec<Option<NaiveDate>> }
         { Bool => bool }
         { Char => i8 }
         { Text | BpChar | VarChar | Enum | Name | Range | TsVector => &'r str }
@@ -125,13 +156,16 @@ impl_typesystem! {
         { HalfVec => HalfVector }
         { Bit => Bit }
         { SparseVec => SparseVector }
+        { Geometry => Wkb }
     }
 }
 
-impl<'a> From<&'a Type> for PostgresTypeSystem {
-    fn from(ty: &'a Type) -> PostgresTypeSystem {
+impl PostgresTypeSystem {
+    /// The ConnectorX type for a Postgres column type, or `None` when ConnectorX
+    /// has no mapping for it (e.g. `interval`, `xml`, Redshift's `SUPER`, #492).
+    pub fn from_pg_type(ty: &Type) -> Option<PostgresTypeSystem> {
         use PostgresTypeSystem::*;
-        match ty.name() {
+        Some(match ty.name() {
             "int2" => Int2(true),
             "int4" => Int4(true),
             "int8" => Int8(true),
@@ -148,9 +182,12 @@ impl<'a> From<&'a Type> for PostgresTypeSystem {
             "_numeric" => NumericArray(true),
             "_varchar" => VarcharArray(true),
             "_text" => TextArray(true),
+            "_date" => DateArray(true),
             "bool" => Bool(true),
             "char" => Char(true),
-            "text" | "citext" | "ltree" | "lquery" | "ltxtquery" | "name" => Text(true),
+            // `unknown` is the type of an untyped literal such as `SELECT 'x'` on
+            // Greenplum and older Postgres; its wire format is plain text.
+            "text" | "citext" | "ltree" | "lquery" | "ltxtquery" | "name" | "unknown" => Text(true),
             "bpchar" => BpChar(true),
             "varchar" => VarChar(true),
             "bytea" => ByteA(true),
@@ -171,11 +208,35 @@ impl<'a> From<&'a Type> for PostgresTypeSystem {
             "halfvec" => HalfVec(true),
             "bit" => Bit(true),
             "sparsevec" => SparseVec(true),
+            "geometry" | "geography" => Geometry(true),
             _ => match ty.kind() {
                 postgres::types::Kind::Enum(_) => Enum(true),
-                _ => unimplemented!("{}", ty.name()),
+                _ => return None,
             },
-        }
+        })
+    }
+
+    /// Like [`Self::from_pg_type`], but an unsupported type is an error that names
+    /// the column and how to read it anyway, instead of a panic (#492).
+    pub(crate) fn for_column(
+        column: &str,
+        ty: &Type,
+    ) -> Result<PostgresTypeSystem, crate::errors::ConnectorXError> {
+        Self::from_pg_type(ty).ok_or_else(|| {
+            crate::errors::ConnectorXError::Other(anyhow::anyhow!(
+                "column `{column}` has Postgres type `{}`, which ConnectorX cannot read; \
+                 cast it in the query, e.g. `{column}::text`",
+                ty.name()
+            ))
+        })
+    }
+}
+
+/// Panics on a type ConnectorX cannot read; [`PostgresTypeSystem::from_pg_type`]
+/// returns `None` instead.
+impl<'a> From<&'a Type> for PostgresTypeSystem {
+    fn from(ty: &'a Type) -> PostgresTypeSystem {
+        PostgresTypeSystem::from_pg_type(ty).unwrap_or_else(|| unimplemented!("{}", ty.name()))
     }
 }
 
@@ -199,6 +260,37 @@ impl From<PostgresTypePairs<'_>> for Type {
 mod tests {
     use super::{PostgresTypePairs, PostgresTypeSystem};
     use postgres::types::Type;
+
+    #[test]
+    fn unsupported_types_are_errors_not_panics() {
+        // A type ConnectorX has no mapping for, like Redshift's SUPER (#492).
+        let sup = Type::new(
+            "super".into(),
+            4000,
+            postgres::types::Kind::Simple,
+            "pg_catalog".into(),
+        );
+        for ty in [Type::INTERVAL, Type::XML, sup] {
+            assert!(PostgresTypeSystem::from_pg_type(&ty).is_none(), "{ty}");
+            let err = PostgresTypeSystem::for_column("c", &ty)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(&format!("`{}`", ty.name())), "{err}");
+            assert!(err.contains("`c::text`"), "{err}");
+        }
+        assert!(matches!(
+            PostgresTypeSystem::for_column("c", &Type::INT4),
+            Ok(PostgresTypeSystem::Int4(true))
+        ));
+    }
+
+    #[test]
+    fn unknown_maps_to_text() {
+        assert!(matches!(
+            PostgresTypeSystem::from(&Type::UNKNOWN),
+            PostgresTypeSystem::Text(true)
+        ));
+    }
 
     #[test]
     fn tsvector_uses_text_wire_type() {
@@ -244,6 +336,10 @@ mod tests {
                 P::TextArray,
                 "Vec<core::option::Option<alloc::string::String>>",
             ),
+            (
+                P::DateArray,
+                "Vec<core::option::Option<chrono::naive::date::NaiveDate>>",
+            ),
             (P::Bool, "bool"),
             (P::Char, "i8"),
             (P::Text, "&str"),
@@ -270,6 +366,7 @@ mod tests {
             (P::HalfVec, "::HalfVector"),
             (P::Bit, "::Bit"),
             (P::SparseVec, "::SparseVector"),
+            (P::Geometry, "::Wkb"),
         ];
         for (ts, rust_type) in cases {
             assert_maps(*ts, rust_type);
@@ -299,6 +396,7 @@ mod tests {
             (Type::NUMERIC_ARRAY, P::NumericArray(true)),
             (Type::VARCHAR_ARRAY, P::VarcharArray(true)),
             (Type::TEXT_ARRAY, P::TextArray(true)),
+            (Type::DATE_ARRAY, P::DateArray(true)),
             (Type::BOOL, P::Bool(true)),
             (Type::CHAR, P::Char(true)),
             (Type::TEXT, P::Text(true)),
@@ -329,6 +427,8 @@ mod tests {
             (ext("halfvec"), P::HalfVec(true)),
             (Type::BIT, P::Bit(true)),
             (ext("sparsevec"), P::SparseVec(true)),
+            (ext("geometry"), P::Geometry(true)),
+            (ext("geography"), P::Geometry(true)),
             (
                 Type::new(
                     "mood".into(),
@@ -343,6 +443,28 @@ mod tests {
             let got = PostgresTypeSystem::from(&ty);
             assert_eq!(format!("{got:?}"), format!("{expected:?}"), "{}", ty.name());
         }
+    }
+
+    /// PostGIS values are EWKB: as is in binary results, hex-encoded in text ones (#723).
+    #[test]
+    fn wkb_reads_binary_and_hex_text() {
+        use super::Wkb;
+        use postgres::types::{FromSql, Kind};
+        let ext = |name: &str| Type::new(name.into(), 900_000, Kind::Simple, "public".into());
+        // SRID=4326;POINT(1 2)
+        let hex = "0101000020E6100000000000000000F03F0000000000000040";
+        let bytes = hex::decode(hex).unwrap();
+        for name in ["geometry", "geography"] {
+            assert!(Wkb::accepts(&ext(name)), "{name}");
+            assert_eq!(
+                Wkb::from_sql(&ext(name), &bytes).unwrap(),
+                Wkb(bytes.clone())
+            );
+        }
+        assert!(!Wkb::accepts(&Type::BYTEA));
+        assert_eq!(hex.parse::<Wkb>().unwrap(), Wkb(bytes.clone()));
+        assert_eq!(hex.to_lowercase().parse::<Wkb>().unwrap(), Wkb(bytes));
+        assert!("\\x01".parse::<Wkb>().is_err());
     }
 
     /// Enum, hstore, range and tsvector columns are requested as text on the

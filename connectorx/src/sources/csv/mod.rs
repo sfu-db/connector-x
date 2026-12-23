@@ -14,6 +14,7 @@ use fehler::{throw, throws};
 use regex::{Regex, RegexBuilder};
 use std::collections::HashSet;
 use std::fs::File;
+use std::sync::LazyLock;
 
 /// Source that reads CSV files. Each "query" is a file path.
 pub struct CSVSource {
@@ -35,13 +36,20 @@ impl CSVSource {
     /// Guess the column types from the values in the files.
     #[throws(CSVSourceError)]
     pub fn infer_schema(&mut self) -> Vec<CSVTypeSystem> {
-        // regular expressions for infer CSVTypeSystem from string
-        let decimal_re: Regex = Regex::new(r"^-?(\d+\.\d+)$")?;
-        let integer_re: Regex = Regex::new(r"^-?(\d+)$")?;
-        let boolean_re: Regex = RegexBuilder::new(r"^(true)$|^(false)$")
-            .case_insensitive(true)
-            .build()?;
-        let datetime_re: Regex = Regex::new(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$")?;
+        // regular expressions for infer CSVTypeSystem from string, compiled once per process
+        static DECIMAL_RE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^-?(\d+\.\d+)$").unwrap());
+        static INTEGER_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-?(\d+)$").unwrap());
+        static BOOLEAN_RE: LazyLock<Regex> = LazyLock::new(|| {
+            RegexBuilder::new(r"^(true)$|^(false)$")
+                .case_insensitive(true)
+                .build()
+                .unwrap()
+        });
+        static DATETIME_RE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$").unwrap());
+        let (decimal_re, integer_re, boolean_re, datetime_re) =
+            (&*DECIMAL_RE, &*INTEGER_RE, &*BOOLEAN_RE, &*DATETIME_RE);
 
         // read max_records rows to infer possible CSVTypeSystems for each field
         let mut reader = csv::ReaderBuilder::new()

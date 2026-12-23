@@ -52,6 +52,10 @@ impl_transport!(
         { Datetime[NaiveDateTime]    => Date64Micro[NaiveDateTimeWrapperMicro] | conversion option }
         { Time[NaiveTime]            => Time64Micro[NaiveTimeWrapperMicro]     | conversion option }
         { Timestamp[DateTime<Utc>]   => DateTimeTzMicro[DateTimeWrapperMicro]  | conversion option }
+        { BoolArray[Vec<Option<bool>>]     => BoolArray[Vec<Option<bool>>]     | conversion auto }
+        { Int64Array[Vec<Option<i64>>]     => Int64Array[Vec<Option<i64>>]     | conversion auto }
+        { Float64Array[Vec<Option<f64>>]   => Float64Array[Vec<Option<f64>>]   | conversion auto }
+        { StringArray[Vec<Option<String>>] => Utf8Array[Vec<Option<String>>]   | conversion auto }
     }
 );
 

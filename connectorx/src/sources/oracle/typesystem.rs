@@ -17,7 +17,7 @@ pub enum OracleTypeSystem {
     BinaryFloat(bool),
     /// Oracle `BINARY_DOUBLE`, read as `f64`.
     BinaryDouble(bool),
-    /// Oracle `BLOB`, read as `Vec<u8>`.
+    /// Oracle `BLOB`, `RAW` or `LONG RAW`, read as `Vec<u8>`.
     Blob(bool),
     /// Oracle `CLOB`, read as `String`.
     Clob(bool),
@@ -67,7 +67,7 @@ impl<'a> From<&'a OracleType> for OracleTypeSystem {
             OracleType::Float(_) => Float(true),
             OracleType::BinaryFloat => BinaryFloat(true),
             OracleType::BinaryDouble => BinaryDouble(true),
-            OracleType::BLOB => Blob(true),
+            OracleType::BLOB | OracleType::Raw(_) | OracleType::LongRaw => Blob(true),
             OracleType::CLOB => Clob(true),
             OracleType::Char(_) | OracleType::Long => Char(true),
             OracleType::NChar(_) => NChar(true),
@@ -121,6 +121,14 @@ mod tests {
         ));
         assert!(matches!(
             OracleTypeSystem::from(&OracleType::BLOB),
+            OracleTypeSystem::Blob(true)
+        ));
+        assert!(matches!(
+            OracleTypeSystem::from(&OracleType::Raw(16)),
+            OracleTypeSystem::Blob(true)
+        ));
+        assert!(matches!(
+            OracleTypeSystem::from(&OracleType::LongRaw),
             OracleTypeSystem::Blob(true)
         ));
         assert!(matches!(

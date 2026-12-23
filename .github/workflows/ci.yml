@@ -44,6 +44,9 @@ jobs:
 
       - name: Install tools
         run: |
+          # None of these packages come from packages.microsoft.com, and that repository
+          # sometimes answers 403 on the runner, which fails the whole step.
+          grep -rl packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f || true
           sudo apt-get update
           sudo apt-get install -y curl postgresql-client build-essential pkg-config libssl-dev git sqlite3 libsqlite3-dev mysql-client python3 python3-pip libkrb5-dev libclang-dev
         env:
@@ -101,6 +104,9 @@ jobs:
 
       - name: Install tools
         run: |
+          # None of these packages come from packages.microsoft.com, and that repository
+          # sometimes answers 403 on the runner, which fails the whole step.
+          grep -rl packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f || true
           sudo apt-get update
           sudo apt-get install -y curl postgresql-client build-essential pkg-config libssl-dev git sqlite3 libsqlite3-dev mysql-client python3 python3-pip libkrb5-dev libclang-dev
         env:
@@ -200,6 +206,9 @@ jobs:
 
       - name: Install system dependencies
         run: |
+          # None of these packages come from packages.microsoft.com, and that repository
+          # sometimes answers 403 on the runner, which fails the whole step.
+          grep -rl packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f || true
           sudo apt-get update
           sudo apt-get install -y wget curl postgresql-client build-essential pkg-config libssl-dev openssl git sqlite3 libsqlite3-dev mysql-client libmysqlclient-dev libkrb5-dev libclang-dev libffi-dev libaio1t64
 
@@ -390,6 +399,9 @@ jobs:
 
       - name: Install system dependencies
         run: |
+          # None of these packages come from packages.microsoft.com, and that repository
+          # sometimes answers 403 on the runner, which fails the whole step.
+          grep -rl packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f || true
           sudo apt-get update
           sudo apt-get install -y postgresql-client build-essential pkg-config libssl-dev libmysqlclient-dev libkrb5-dev libclang-dev libffi-dev
 

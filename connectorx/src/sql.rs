@@ -418,6 +418,87 @@ pub fn single_col_partition_query<T: Dialect>(
     upper: i64,
     dialect: &T,
 ) -> String {
+    single_col_partition_query_bounds(sql, col, Some(lower), Some(upper), dialect)?
+}
+
+/// The text of a partition condition: `lower <= alias.col AND alias.col < upper` (`<=` when
+/// `upper_op` says so), leaving out a missing bound. `None` when both are missing.
+fn bounds_condition(
+    alias: &str,
+    col: &str,
+    lower: Option<&Expr>,
+    upper: Option<&Expr>,
+    upper_op: &BinaryOperator,
+) -> Option<String> {
+    let parts: Vec<String> = [
+        lower.map(|l| format!("{l} <= {alias}.{col}")),
+        upper.map(|u| format!("{alias}.{col} {upper_op} {u}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(" AND "))
+}
+
+/// Like [`single_col_partition_query`], but either bound may be `None`, leaving that side of the
+/// range open. The first and last partitions of a range ConnectorX looked up itself are open, so
+/// values outside the range it saw (or estimated) are still read.
+#[throws(ConnectorXError)]
+pub fn single_col_partition_query_bounds<T: Dialect>(
+    sql: &str,
+    col: &str,
+    lower: Option<i64>,
+    upper: Option<i64>,
+    dialect: &T,
+) -> String {
+    partition_query_with_bounds(
+        sql,
+        col,
+        lower.map(number),
+        upper.map(number),
+        BinaryOperator::Lt,
+        dialect,
+    )?
+}
+
+/// Like [`single_col_partition_query_bounds`], for a SQL Server `uniqueidentifier` column: the
+/// bounds are GUID literals, and the upper one is inclusive when `upper_inclusive` is set (the
+/// last partition of a range ends at its maximum, which has no successor to compare with).
+#[throws(ConnectorXError)]
+pub fn single_col_partition_query_guid<T: Dialect>(
+    sql: &str,
+    col: &str,
+    lower: Option<&str>,
+    upper: Option<&str>,
+    upper_inclusive: bool,
+    dialect: &T,
+) -> String {
+    let literal = |g: &str| Expr::value(Value::SingleQuotedString(g.to_string()));
+    let upper_op = if upper_inclusive {
+        BinaryOperator::LtEq
+    } else {
+        BinaryOperator::Lt
+    };
+    partition_query_with_bounds(
+        sql,
+        col,
+        lower.map(literal),
+        upper.map(literal),
+        upper_op,
+        dialect,
+    )?
+}
+
+/// Wrap `sql` as `SELECT * FROM (sql) AS CXTMPTAB_PART WHERE lower <= col AND col upper_op upper`.
+#[throws(ConnectorXError)]
+fn partition_query_with_bounds<T: Dialect>(
+    sql: &str,
+    col: &str,
+    lower: Option<Expr>,
+    upper: Option<Expr>,
+    upper_op: BinaryOperator,
+    dialect: &T,
+) -> String {
     trace!("Incoming query: {}", sql);
     const PART_TMP_TAB_NAME: &str = "CXTMPTAB_PART";
 
@@ -432,7 +513,16 @@ pub fn single_col_partition_query<T: Dialect>(
     // HACK: Some dialect (e.g. Oracle) does not support "AS" for alias
     #[cfg(feature = "src_oracle")]
     if dialect.type_id() == (OracleDialect {}.type_id()) {
-        return format!("SELECT * FROM ({}) CXTMPTAB_PART WHERE CXTMPTAB_PART.{} >= {} AND CXTMPTAB_PART.{} < {}", sql, col, lower, col, upper);
+        return match bounds_condition(
+            PART_TMP_TAB_NAME,
+            col,
+            lower.as_ref(),
+            upper.as_ref(),
+            &upper_op,
+        ) {
+            Some(cond) => format!("SELECT * FROM ({}) CXTMPTAB_PART WHERE {}", sql, cond),
+            None => format!("SELECT * FROM ({}) CXTMPTAB_PART", sql),
+        };
         // table_alias = "";
         // cid = Box::new(Expr::Identifier(Ident {
         //     value: col.to_string(),
@@ -456,22 +546,25 @@ pub fn single_col_partition_query<T: Dialect>(
                 .ok_or_else(|| ConnectorXError::SqlQueryNotSupported(sql.to_string()))?
                 .clone();
 
-            let lb = Expr::BinaryOp {
-                left: Box::new(number(lower)),
+            let lb = lower.map(|lower| Expr::BinaryOp {
+                left: Box::new(lower),
                 op: BinaryOperator::LtEq,
                 right: cid.clone(),
-            };
+            });
 
-            let ub = Expr::BinaryOp {
+            let ub = upper.map(|upper| Expr::BinaryOp {
                 left: cid,
-                op: BinaryOperator::Lt,
-                right: Box::new(number(upper)),
-            };
+                op: upper_op.clone(),
+                right: Box::new(upper),
+            });
 
-            let selection = Expr::BinaryOp {
-                left: Box::new(lb),
-                op: BinaryOperator::And,
-                right: Box::new(ub),
+            let selection = match (lb, ub) {
+                (Some(lb), Some(ub)) => Some(Expr::BinaryOp {
+                    left: Box::new(lb),
+                    op: BinaryOperator::And,
+                    right: Box::new(ub),
+                }),
+                (lb, ub) => lb.or(ub),
             };
 
             if !has_limit(&query) && select.top.is_none() && query.order_by.is_some() {
@@ -484,14 +577,23 @@ pub fn single_col_partition_query<T: Dialect>(
             let ast_part: Statement = wrap_query(
                 &mut query,
                 vec![SelectItem::Wildcard(WildcardAdditionalOptions::default())],
-                Some(selection),
+                selection,
                 table_alias,
             );
             format!("{}", ast_part)
         }
         Err(e) => {
             warn!("parser error: {:?}, manually compose query string", e);
-            format!("SELECT * FROM ({}) AS CXTMPTAB_PART WHERE CXTMPTAB_PART.{} >= {} AND CXTMPTAB_PART.{} < {}", sql, col, lower, col, upper)
+            match bounds_condition(
+                PART_TMP_TAB_NAME,
+                col,
+                lower.as_ref(),
+                upper.as_ref(),
+                &upper_op,
+            ) {
+                Some(cond) => format!("SELECT * FROM ({}) AS CXTMPTAB_PART WHERE {}", sql, cond),
+                None => format!("SELECT * FROM ({}) AS CXTMPTAB_PART", sql),
+            }
         }
     };
 
@@ -616,7 +718,7 @@ pub fn get_partition_range_query_sep<T: Dialect>(
 mod tests {
     use super::{
         count_query, get_partition_range_query, get_partition_range_query_sep, limit0_query,
-        limit1_query, single_col_partition_query, CXQuery,
+        limit1_query, single_col_partition_query, single_col_partition_query_guid, CXQuery,
     };
     use crate::errors::ConnectorXError;
     use sqlparser::dialect::{GenericDialect, MsSqlDialect, MySqlDialect};
@@ -716,6 +818,60 @@ mod tests {
         assert!(min.contains("CXTMPTAB_RANGE"));
         assert!(max.to_ascii_lowercase().contains("max"));
         assert!(max.contains("CXTMPTAB_RANGE"));
+    }
+
+    #[test]
+    fn creates_guid_partition_queries() {
+        let (lo, hi) = (
+            "00000000-0000-0000-0000-000000000001",
+            "00000000-0000-0000-0000-000000000002",
+        );
+        let both = single_col_partition_query_guid(
+            "SELECT id, g FROM t",
+            "g",
+            Some(lo),
+            Some(hi),
+            false,
+            &MsSqlDialect {},
+        )
+        .unwrap();
+        assert_eq!(
+            both,
+            format!(
+                "SELECT * FROM (SELECT id, g FROM t) AS CXTMPTAB_PART \
+                 WHERE '{lo}' <= CXTMPTAB_PART.g AND CXTMPTAB_PART.g < '{hi}'"
+            )
+        );
+        let last = single_col_partition_query_guid(
+            "SELECT g FROM t",
+            "g",
+            None,
+            Some(hi),
+            true,
+            &MsSqlDialect {},
+        )
+        .unwrap();
+        assert!(
+            last.ends_with(&format!("WHERE CXTMPTAB_PART.g <= '{hi}'")),
+            "{last}"
+        );
+        // Unparseable SQL falls back to composing the condition as text.
+        let fallback = single_col_partition_query_guid(
+            "not sql",
+            "g",
+            Some(lo),
+            Some(hi),
+            true,
+            &MsSqlDialect {},
+        )
+        .unwrap();
+        assert_eq!(
+            fallback,
+            format!(
+                "SELECT * FROM (not sql) AS CXTMPTAB_PART \
+                 WHERE '{lo}' <= CXTMPTAB_PART.g AND CXTMPTAB_PART.g <= '{hi}'"
+            )
+        );
     }
 
     #[test]
@@ -827,5 +983,39 @@ mod tests {
             count,
             "SELECT COUNT(*) FROM (SELECT * FROM t) CXTMPTAB_COUNT"
         );
+    }
+
+    /// Postgres JSON operators survive the count, limit and partition rewrites (#121).
+    #[test]
+    fn postgres_json_operators_survive_rewrites() {
+        use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
+
+        let dialect = PostgreSqlDialect {};
+        for (sql, ops) in [
+            ("SELECT id, j -> 'a' AS a FROM t", &["->"][..]),
+            (
+                "SELECT id, j ->> 'a' AS a, j #> '{a,b}' AS b, j #>> '{a,b}' AS c FROM t",
+                &["->>", "#>", "#>>"][..],
+            ),
+            ("SELECT id FROM t WHERE j @> '{\"a\": 1}'", &["@>"][..]),
+        ] {
+            // Parsed, so the rewrites below go through the AST, not the string fallback.
+            Parser::parse_sql(&dialect, sql).unwrap();
+            let query = CXQuery::naked(sql);
+            let count = count_query(&query, &dialect).unwrap().to_string();
+            assert!(count.starts_with("SELECT count(*) FROM ("), "{count}");
+            let rewritten = [
+                count,
+                limit0_query(&query, &dialect).unwrap().to_string(),
+                single_col_partition_query(sql, "id", 0, 10, &dialect).unwrap(),
+                get_partition_range_query(sql, "id", &dialect).unwrap(),
+            ];
+            for q in &rewritten {
+                Parser::parse_sql(&dialect, q).unwrap();
+                for op in ops {
+                    assert!(q.contains(&format!(" {op} ")), "{op} missing in {q}");
+                }
+            }
+        }
     }
 }

@@ -6,6 +6,7 @@ import pytest
 from pandas.testing import assert_frame_equal
 
 from .. import read_sql, ConnectionUrl
+from . import STR_DTYPE
 
 # mysql_url, mysql_url_tls and mysql_rootcert fixtures are now defined in conftest.py
 # They use testcontainers if available, otherwise the MYSQL_URL / MYSQL_URL_TLS /
@@ -20,7 +21,7 @@ def test_mysql_without_partition(mysql_url: str) -> None:
         data={
             "test_int": pd.Series([1, 2, 3], dtype="Int64"),
             "test_float": pd.Series([1.1, 2.2, 3.3], dtype="float64"),
-            "test_enum": pd.Series(["odd", "even", "odd"], dtype="object"),
+            "test_enum": pd.Series(["odd", "even", "odd"], dtype=STR_DTYPE),
             "test_null": pd.Series([None, None, None], dtype="Int64"),
         },
     )
@@ -42,7 +43,7 @@ def test_mysql_with_partition(mysql_url: str) -> None:
             "test_int": pd.Series([1, 2, 3, 4, 5, 6], dtype="Int64"),
             "test_float": pd.Series([1.1, 2.2, 3.3, 4.4, 5.5, 6.6], dtype="float64"),
             "test_enum": pd.Series(
-                ["odd", "even", "odd", "even", "odd", "even"], dtype="object"
+                ["odd", "even", "odd", "even", "odd", "even"], dtype=STR_DTYPE
             ),
             "test_null": pd.Series([None, None, None, None, None, None], dtype="Int64"),
         },
@@ -60,7 +61,7 @@ def test_mysql_without_partition(mysql_url: str) -> None:
             "test_int": pd.Series([1, 2, 3, 4, 5, 6], dtype="Int64"),
             "test_float": pd.Series([1.1, 2.2, 3.3, 4.4, 5.5, 6.6], dtype="float64"),
             "test_enum": pd.Series(
-                ["odd", "even", "odd", "even", "odd", "even"], dtype="object"
+                ["odd", "even", "odd", "even", "odd", "even"], dtype=STR_DTYPE
             ),
             "test_null": pd.Series([None, None, None, None, None, None], dtype="Int64"),
         },
@@ -76,7 +77,7 @@ def test_mysql_limit_without_partition(mysql_url: str) -> None:
         data={
             "test_int": pd.Series([1, 2, 3], dtype="Int64"),
             "test_float": pd.Series([1.1, 2.2, 3.3], dtype="float64"),
-            "test_enum": pd.Series(["odd", "even", "odd"], dtype="object"),
+            "test_enum": pd.Series(["odd", "even", "odd"], dtype=STR_DTYPE),
             "test_null": pd.Series([None, None, None], dtype="Int64"),
         },
     )
@@ -92,7 +93,7 @@ def test_mysql_limit_large_without_partition(mysql_url: str) -> None:
             "test_int": pd.Series([1, 2, 3, 4, 5, 6], dtype="Int64"),
             "test_float": pd.Series([1.1, 2.2, 3.3, 4.4, 5.5, 6.6], dtype="float64"),
             "test_enum": pd.Series(
-                ["odd", "even", "odd", "even", "odd", "even"], dtype="object"
+                ["odd", "even", "odd", "even", "odd", "even"], dtype=STR_DTYPE
             ),
             "test_null": pd.Series([None, None, None, None, None, None], dtype="Int64"),
         },
@@ -115,7 +116,7 @@ def test_mysql_with_partition(mysql_url: str) -> None:
             "test_int": pd.Series([1, 2, 3, 4, 5, 6], dtype="Int64"),
             "test_float": pd.Series([1.1, 2.2, 3.3, 4.4, 5.5, 6.6], dtype="float64"),
             "test_enum": pd.Series(
-                ["odd", "even", "odd", "even", "odd", "even"], dtype="object"
+                ["odd", "even", "odd", "even", "odd", "even"], dtype=STR_DTYPE
             ),
             "test_null": pd.Series([None, None, None, None, None, None], dtype="Int64"),
         },
@@ -138,7 +139,7 @@ def test_mysql_limit_with_partition(mysql_url: str) -> None:
         data={
             "test_int": pd.Series([1, 2, 3], dtype="Int64"),
             "test_float": pd.Series([1.1, 2.2, 3.3], dtype="float64"),
-            "test_enum": pd.Series(["odd", "even", "odd"], dtype="object"),
+            "test_enum": pd.Series(["odd", "even", "odd"], dtype=STR_DTYPE),
             "test_null": pd.Series([None, None, None], dtype="Int64"),
         },
     )
@@ -161,7 +162,7 @@ def test_mysql_limit_large_with_partition(mysql_url: str) -> None:
             "test_int": pd.Series([1, 2, 3, 4, 5, 6], dtype="Int64"),
             "test_float": pd.Series([1.1, 2.2, 3.3, 4.4, 5.5, 6.6], dtype="float64"),
             "test_enum": pd.Series(
-                ["odd", "even", "odd", "even", "odd", "even"], dtype="object"
+                ["odd", "even", "odd", "even", "odd", "even"], dtype=STR_DTYPE
             ),
             "test_null": pd.Series([None, None, None, None, None, None], dtype="Int64"),
         },
@@ -183,7 +184,7 @@ def test_mysql_with_partition_without_partition_range(mysql_url: str) -> None:
         data={
             "test_int": pd.Series([3, 4, 5, 6], dtype="Int64"),
             "test_float": pd.Series([3.3, 4.4, 5.5, 6.6], dtype="float64"),
-            "test_enum": pd.Series(["odd", "even", "odd", "even"], dtype="object"),
+            "test_enum": pd.Series(["odd", "even", "odd", "even"], dtype=STR_DTYPE),
             "test_null": pd.Series([None, None, None, None], dtype="Int64"),
         },
     )
@@ -203,7 +204,7 @@ def test_mysql_manual_partition(mysql_url: str) -> None:
             "test_int": pd.Series([1, 2, 3, 4, 5, 6], dtype="Int64"),
             "test_float": pd.Series([1.1, 2.2, 3.3, 4.4, 5.5, 6.6], dtype="float64"),
             "test_enum": pd.Series(
-                ["odd", "even", "odd", "even", "odd", "even"], dtype="object"
+                ["odd", "even", "odd", "even", "odd", "even"], dtype=STR_DTYPE
             ),
             "test_null": pd.Series([None, None, None, None, None, None], dtype="Int64"),
         },
@@ -249,7 +250,7 @@ def test_mysql_join(mysql_url: str) -> None:
                     "こんにちは",
                     "русский",
                 ],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
         },
     )
@@ -284,15 +285,15 @@ def test_mysql_types_binary(mysql_url: str) -> None:
             "test_date": pd.Series(
                 [None, "1970-01-01", "9999-12-31"], dtype="datetime64[us]"
             ),
-            "test_time": pd.Series(["00:00:00", None, "23:59:59"], dtype="object"),
+            "test_time": pd.Series(["00:00:00", None, "23:59:59"], dtype=STR_DTYPE),
             "test_datetime": pd.Series(
                 ["1970-01-01 00:00:01", "9999-12-31 14:30:00", None],
                 dtype="datetime64[us]",
             ),
             "test_new_decimal": pd.Series([1.1, None, 3.3], dtype="float"),
             "test_decimal": pd.Series([1, 2, None], dtype="float"),
-            "test_varchar": pd.Series([None, "varchar2", "varchar3"], dtype="object"),
-            "test_char": pd.Series(["char1", None, "char3"], dtype="object"),
+            "test_varchar": pd.Series([None, "varchar2", "varchar3"], dtype=STR_DTYPE),
+            "test_char": pd.Series(["char1", None, "char3"], dtype=STR_DTYPE),
             "test_tiny": pd.Series([-128, 127, None], dtype="Int64"),
             "test_short": pd.Series([-32768, 32767, None], dtype="Int64"),
             "test_int24": pd.Series([-8388608, 8388607, None], dtype="Int64"),
@@ -305,7 +306,7 @@ def test_mysql_types_binary(mysql_url: str) -> None:
             "test_int24_unsigned": pd.Series([None, 16777215, 0], dtype="Int64"),
             "test_long_unsigned": pd.Series([None, 4294967295, 0], dtype="Int64"),
             "test_longlong_unsigned": pd.Series(
-                [None, 18446744070000001024.0, 0.0], dtype="float"
+                [None, 18446744073709551615, 0], dtype="UInt64"
             ),
             "test_long_notnull": pd.Series([1, 2147483647, -2147483648], dtype="int64"),
             "test_short_unsigned_notnull": pd.Series([1, 65535, 0], dtype="int64"),
@@ -333,15 +334,15 @@ def test_mysql_types_binary(mysql_url: str) -> None:
             "test_longblob": pd.Series(
                 [None, b"longblob2", b"longblob3"], dtype="object"
             ),
-            "test_enum": pd.Series(["apple", None, "mango"], dtype="object"),
+            "test_enum": pd.Series(["apple", None, "mango"], dtype=STR_DTYPE),
             "test_json": pd.Series(
                 ['{"age":1,"name":"piggy"}', '{"age":2,"name":"kitty"}', None],
                 # mariadb
                 # [b'{"name": "piggy", "age": 1}', b'{"name": "kitty", "age": 2}', None],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
             "test_mediumtext": pd.Series(
-                [None, "", "medium text!!!!"], dtype="object"
+                [None, "", "medium text!!!!"], dtype=STR_DTYPE
             ),
             "test_bit": pd.Series(
                 [b'\x17', b'\x18', None]
@@ -364,15 +365,15 @@ def test_mysql_types_text(mysql_url: str) -> None:
             "test_date": pd.Series(
                 [None, "1970-01-01", "9999-12-31"], dtype="datetime64[us]"
             ),
-            "test_time": pd.Series(["00:00:00", None, "23:59:59"], dtype="object"),
+            "test_time": pd.Series(["00:00:00", None, "23:59:59"], dtype=STR_DTYPE),
             "test_datetime": pd.Series(
                 ["1970-01-01 00:00:01", "9999-12-31 14:30:00", None],
                 dtype="datetime64[us]",
             ),
             "test_new_decimal": pd.Series([1.1, None, 3.3], dtype="float"),
             "test_decimal": pd.Series([1, 2, None], dtype="float"),
-            "test_varchar": pd.Series([None, "varchar2", "varchar3"], dtype="object"),
-            "test_char": pd.Series(["char1", None, "char3"], dtype="object"),
+            "test_varchar": pd.Series([None, "varchar2", "varchar3"], dtype=STR_DTYPE),
+            "test_char": pd.Series(["char1", None, "char3"], dtype=STR_DTYPE),
             "test_tiny": pd.Series([-128, 127, None], dtype="Int64"),
             "test_short": pd.Series([-32768, 32767, None], dtype="Int64"),
             "test_int24": pd.Series([-8388608, 8388607, None], dtype="Int64"),
@@ -385,7 +386,7 @@ def test_mysql_types_text(mysql_url: str) -> None:
             "test_int24_unsigned": pd.Series([None, 16777215, 0], dtype="Int64"),
             "test_long_unsigned": pd.Series([None, 4294967295, 0], dtype="Int64"),
             "test_longlong_unsigned": pd.Series(
-                [None, 18446744070000001024.0, 0.0], dtype="float"
+                [None, 18446744073709551615, 0], dtype="UInt64"
             ),
             "test_long_notnull": pd.Series([1, 2147483647, -2147483648], dtype="int64"),
             "test_short_unsigned_notnull": pd.Series([1, 65535, 0], dtype="int64"),
@@ -413,18 +414,45 @@ def test_mysql_types_text(mysql_url: str) -> None:
             "test_longblob": pd.Series(
                 [None, b"longblob2", b"longblob3"], dtype="object"
             ),
-            "test_enum": pd.Series(["apple", None, "mango"], dtype="object"),
+            "test_enum": pd.Series(["apple", None, "mango"], dtype=STR_DTYPE),
             "test_json": pd.Series(
                 ['{"age":1,"name":"piggy"}', '{"age":2,"name":"kitty"}', None],
                 # mariadb
                 # [b'{"name": "piggy", "age": 1}', b'{"name": "kitty", "age": 2}', None],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
             "test_mediumtext": pd.Series(
-                [None, "", "medium text!!!!"], dtype="object"
+                [None, "", "medium text!!!!"], dtype=STR_DTYPE
             ),
             "test_bit": pd.Series(
                 [b'\x17', b'\x18', None]
+            ),
+        },
+    )
+    assert_frame_equal(df, expected, check_names=True)
+
+
+@pytest.mark.parametrize("protocol", ["binary", "text"])
+@pytest.mark.parametrize("partition", [False, True])
+def test_mysql_bigint_unsigned_not_null(mysql_url: str, protocol: str, partition: bool) -> None:
+    # COALESCE with a non-NULL fallback makes MySQL report the column NOT NULL, so this
+    # takes the plain numpy uint64 path rather than the masked UInt64 one.
+    query = (
+        "SELECT test_int, CAST(18446744073709551615 - COALESCE(test_int, 0) AS UNSIGNED)"
+        " AS test_u64 FROM test_table"
+    )
+    kwargs = (
+        {"partition_on": "test_int", "partition_range": (0, 10), "partition_num": 3}
+        if partition
+        else {}
+    )
+    df = read_sql(mysql_url, query, protocol=protocol, **kwargs)
+    df.sort_values(by="test_int", inplace=True, ignore_index=True)
+    expected = pd.DataFrame(
+        data={
+            "test_int": pd.Series([1, 2, 3, 4, 5, 6], dtype="Int64"),
+            "test_u64": pd.Series(
+                [18446744073709551615 - i for i in range(1, 7)], dtype="uint64"
             ),
         },
     )
@@ -438,7 +466,7 @@ def test_empty_result(mysql_url: str) -> None:
         data={
             "test_int": pd.Series([], dtype="Int64"),
             "test_float": pd.Series([], dtype="float64"),
-            "test_enum": pd.Series([], dtype="object"),
+            "test_enum": pd.Series([], dtype=STR_DTYPE),
             "test_null": pd.Series([], dtype="Int64"),
         }
     )
@@ -452,7 +480,7 @@ def test_empty_result_on_partition(mysql_url: str) -> None:
         data={
             "test_int": pd.Series([], dtype="Int64"),
             "test_float": pd.Series([], dtype="float64"),
-            "test_enum": pd.Series([], dtype="object"),
+            "test_enum": pd.Series([], dtype=STR_DTYPE),
             "test_null": pd.Series([], dtype="Int64"),
         }
     )
@@ -467,7 +495,7 @@ def test_empty_result_on_some_partition(mysql_url: str) -> None:
         data={
             "test_int": pd.Series([6], dtype="Int64"),
             "test_float": pd.Series([6.6], dtype="float64"),
-            "test_enum": pd.Series(["even"], dtype="object"),
+            "test_enum": pd.Series(["even"], dtype=STR_DTYPE),
             "test_null": pd.Series([None], dtype="Int64"),
         },
     )
@@ -483,7 +511,7 @@ def test_mysql_cte(mysql_url: str) -> None:
         data={
             "test_int": pd.Series([2, 3, 4, 5, 6], dtype="Int64"),
             "test_enum": pd.Series(
-                ["even", "odd", "even", "odd", "even"], dtype="object"
+                ["even", "odd", "even", "odd", "even"], dtype=STR_DTYPE
             ),
         },
     )
@@ -500,7 +528,7 @@ def test_mysql_single_pre_execution_queries(mysql_url: str) -> None:
     expected = pd.DataFrame(
         index=range(1),
         data={
-            "max_execution_time": pd.Series([2151], dtype="float64")
+            "max_execution_time": pd.Series([2151], dtype="UInt64")
         },
     )
     assert_frame_equal(df, expected, check_names=True)
@@ -516,8 +544,8 @@ def test_mysql_multiple_pre_execution_queries(mysql_url: str) -> None:
     expected = pd.DataFrame(
         index=range(1),
         data={
-            "max_execution_time": pd.Series([2151], dtype="float64"),
-            "wait_timeout": pd.Series([2252], dtype="float64")
+            "max_execution_time": pd.Series([2151], dtype="UInt64"),
+            "wait_timeout": pd.Series([2252], dtype="UInt64")
         },
     )
     assert_frame_equal(df, expected, check_names=True)
@@ -535,8 +563,8 @@ def test_mysql_partitioned_pre_execution_queries(mysql_url: str) -> None:
     expected = pd.DataFrame(
         index=range(2),
         data={
-            "name": pd.Series(["max_execution_time", "wait_timeout"], dtype="object"),
-            "setting": pd.Series([2151, 2252], dtype="float64"),
+            "name": pd.Series(["max_execution_time", "wait_timeout"], dtype=STR_DTYPE),
+            "setting": pd.Series([2151, 2252], dtype="UInt64"),
         },
     ).sort_values(by=['name']).reset_index(drop=True)
 
@@ -684,7 +712,7 @@ def _expected_test_table() -> pd.DataFrame:
             "test_int": pd.Series([1, 2, 3, 4, 5, 6], dtype="Int64"),
             "test_float": pd.Series([1.1, 2.2, 3.3, 4.4, 5.5, 6.6], dtype="float64"),
             "test_enum": pd.Series(
-                ["odd", "even", "odd", "even", "odd", "even"], dtype="object"
+                ["odd", "even", "odd", "even", "odd", "even"], dtype=STR_DTYPE
             ),
             "test_null": pd.Series([None, None, None, None, None, None], dtype="Int64"),
         },
@@ -844,3 +872,20 @@ def test_mysql_arrow_stream_unconvertible_value_raises(mysql_url: str, protocol:
 
     with pytest.raises(RuntimeError, match=r"Cannot produce a .*column `test_date`"):
         reader.read_next_batch()
+
+
+@pytest.mark.parametrize("protocol", ["binary", "text"])
+def test_mysql_null_literal_column(mysql_url: str, protocol: str) -> None:
+    # A bare NULL has column type MYSQL_TYPE_NULL, which used to panic (#521).
+    query = "SELECT test_int, NULL AS test_null FROM test_table ORDER BY test_int LIMIT 2"
+    df = read_sql(mysql_url, query, protocol=protocol)
+    expected = pd.DataFrame(
+        data={
+            "test_int": pd.Series([1, 2], dtype="Int64"),
+            "test_null": pd.Series([None, None], dtype=STR_DTYPE),
+        }
+    )
+    assert_frame_equal(df, expected, check_names=True)
+
+    table = read_sql(mysql_url, query, protocol=protocol, return_type="arrow")
+    assert table.column("test_null").null_count == 2

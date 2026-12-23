@@ -1413,6 +1413,7 @@ dependencies = [
  "anyhow",
  "arrow",
  "bb8",
+ "bytes",
  "chrono",
  "chrono-tz",
  "cidr",
@@ -1438,6 +1439,7 @@ dependencies = [
  "postgres",
  "postgres-native-tls",
  "postgres-openssl",
+ "postgres-protocol",
  "r2d2",
  "r2d2-oracle",
  "r2d2_mysql",
@@ -1450,6 +1452,7 @@ dependencies = [
  "rust_decimal",
  "rust_decimal_macros",
  "rustc-hash",
+ "scheduled-thread-pool",
  "serde",
  "serde_json",
  "sqlparser 0.64.0",
@@ -4772,9 +4775,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"

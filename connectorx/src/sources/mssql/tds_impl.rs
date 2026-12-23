@@ -25,8 +25,12 @@
 //!   even when `trust_server_certificate=false`. Use `encrypt=true` for required
 //!   full-session TLS (0x03), with certificate-chain validation enabled unless
 //!   `trust_server_certificate=true` is explicitly requested.
+
 use super::errors::MsSQLSourceError;
+use super::guid::{guid_sort_key, MsSQLPartitionRange};
+use super::options::MsSqlOptions;
 use super::typesystem::{FloatN, IntN, MsSQLTypeSystem};
+use super::EncodingErrors;
 use crate::constants::DB_BUFFER_SIZE;
 use crate::{
     data_order::DataOrder,
@@ -47,6 +51,7 @@ use mssql_tds::datatypes::column_values::{
     ColumnValues, SqlDate, SqlDateTime, SqlDateTime2, SqlDateTimeOffset, SqlSmallDateTime, SqlTime,
 };
 use mssql_tds::datatypes::decoder::DecimalParts;
+use mssql_tds::datatypes::sql_string::{EncodingType, SqlString};
 use mssql_tds::datatypes::sqldatatypes::TdsDataType;
 use rust_decimal::Decimal;
 use sqlparser::dialect::MsSqlDialect;
@@ -85,11 +90,32 @@ pub fn set_user_agent_info(version: String, runtime: String) -> Result<(), &'sta
     Ok(())
 }
 
+/// Rejects an access token combined with other credentials instead of silently
+/// ignoring them, so callers always know which identity is used.
+#[throws(MsSQLSourceError)]
+fn validate_access_token_auth(url: &Url, params: &HashMap<String, String>) {
+    if !url.username().is_empty() || url.password().is_some() {
+        throw!(anyhow!(
+            "access_token cannot be combined with a username or password in the connection URL"
+        ));
+    }
+    if params
+        .get("trusted_connection")
+        .is_some_and(|v| super::is_trusted_connection(v))
+    {
+        throw!(anyhow!(
+            "access_token cannot be combined with trusted_connection=true"
+        ));
+    }
+}
+
 /// Builds the `mssql-tds` datasource string and [`ClientContext`] from a
 /// ConnectorX MSSQL connection URL, keeping the parameter semantics of the
-/// former Tiberius backend.
+/// former Tiberius backend. An access token in `options` (never read from the
+/// URL) replaces the URL's credentials.
 #[throws(MsSQLSourceError)]
-fn build_client_context(url: &Url) -> (String, ClientContext) {
+fn build_client_context(url: &Url, options: &MsSqlOptions) -> (String, ClientContext) {
+    options.validate()?;
     let host = decode(url.host_str().unwrap_or("localhost"))?.into_owned();
     let port = url.port().unwrap_or(1433);
     let hosts: Vec<&str> = host.split('\\').collect();
@@ -115,16 +141,28 @@ fn build_client_context(url: &Url) -> (String, ClientContext) {
 
     let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
 
-    match params.get("trusted_connection") {
-        Some(v) if v == "true" && cfg!(any(windows, feature = "integrated-auth-gssapi")) => {
-            debug!("mssql-tds auth through integrated (SSPI) authentication");
-            context.tds_authentication_method = TdsAuthenticationMethod::SSPI;
-        }
-        _ => {
-            debug!("mssql-tds auth through sqlserver authentication");
-            context.tds_authentication_method = TdsAuthenticationMethod::Password;
-            context.user_name = decode(url.username())?.into_owned();
-            context.password = decode(url.password().unwrap_or(""))?.into_owned();
+    if let Some(token) = options.access_token() {
+        validate_access_token_auth(url, &params)?;
+        debug!("mssql-tds auth through Entra ID access token");
+        context.tds_authentication_method = TdsAuthenticationMethod::AccessToken;
+        context.access_token = Some(token.to_owned());
+    } else {
+        match params.get("trusted_connection") {
+            Some(v)
+                if super::is_trusted_connection(v)
+                    && cfg!(any(windows, feature = "integrated-auth-gssapi")) =>
+            {
+                debug!("mssql-tds auth through integrated (SSPI) authentication");
+                context.tds_authentication_method = TdsAuthenticationMethod::SSPI;
+            }
+            _ => {
+                debug!("mssql-tds auth through sqlserver authentication");
+                context.tds_authentication_method = TdsAuthenticationMethod::Password;
+                context.user_name = decode(url.username())?.into_owned();
+                // mssql-tds has no NTLM with explicit credentials (#627).
+                super::reject_domain_login(&context.user_name)?;
+                context.password = decode(url.password().unwrap_or(""))?.into_owned();
+            }
         }
     }
 
@@ -163,6 +201,11 @@ fn build_client_context(url: &Url) -> (String, ClientContext) {
 #[cfg(test)]
 mod configuration_tests {
     use super::*;
+    use crate::sources::mssql::random_test_token;
+
+    fn token_options() -> MsSqlOptions {
+        MsSqlOptions::new().with_access_token(random_test_token())
+    }
 
     #[test]
     fn python_user_agent_info_preserves_login_version() {
@@ -176,7 +219,7 @@ mod configuration_tests {
         assert!(set_user_agent_info(version.to_string(), "Python 3.13.0".to_string()).is_err());
 
         let url = Url::parse("mssql://localhost/db").unwrap();
-        let (_, context) = build_client_context(&url).unwrap();
+        let (_, context) = build_client_context(&url, &MsSqlOptions::default()).unwrap();
         assert_eq!(context.user_agent.driver_version, version);
         assert_eq!(context.user_agent.runtime, runtime);
         assert_eq!(
@@ -193,7 +236,7 @@ mod configuration_tests {
             ("?appname=", ""),
         ] {
             let url = Url::parse(&format!("mssql://localhost/db{query}")).unwrap();
-            let (_, context) = build_client_context(&url).unwrap();
+            let (_, context) = build_client_context(&url, &MsSqlOptions::default()).unwrap();
             assert_eq!(
                 context.library_name,
                 ClientContext::with_data_source("tcp:localhost,1433").library_name
@@ -205,13 +248,15 @@ mod configuration_tests {
 
     #[test]
     fn integrated_auth_respects_tiberius_platform_and_feature_gates() {
-        for trusted in ["true", "false", "TrUe"] {
+        for trusted in ["true", "false", "TrUe", "yes", "1", "no"] {
             let url = Url::parse(&format!(
                 "mssql://test_user:test_password@localhost/db?trusted_connection={trusted}"
             ))
             .unwrap();
-            let (_, context) = build_client_context(&url).unwrap();
-            if trusted == "true" && cfg!(any(windows, feature = "integrated-auth-gssapi")) {
+            let (_, context) = build_client_context(&url, &MsSqlOptions::default()).unwrap();
+            if super::super::is_trusted_connection(trusted)
+                && cfg!(any(windows, feature = "integrated-auth-gssapi"))
+            {
                 assert!(matches!(
                     context.tds_authentication_method,
                     TdsAuthenticationMethod::SSPI
@@ -224,6 +269,49 @@ mod configuration_tests {
                 assert_eq!(context.user_name, "test_user");
                 assert_eq!(context.password, "test_password");
             }
+        }
+    }
+
+    #[test]
+    fn domain_login_is_rejected_with_an_explanation() {
+        for query in ["", "?trusted_connection=false"] {
+            let url = Url::parse(&format!("mssql://DOMAIN%5Cuser:pw@localhost/db{query}")).unwrap();
+            let err = build_client_context(&url, &MsSqlOptions::default())
+                .err()
+                .expect("DOMAIN\\user must be rejected");
+            let msg = err.to_string();
+            assert!(msg.contains("`DOMAIN\\user`"), "{msg}");
+            assert!(msg.contains("Windows domain (NTLM) login"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn sql_server_login_is_unchanged() {
+        let url = Url::parse("mssql://user:p%40ss@localhost/db").unwrap();
+        let (_, context) = build_client_context(&url, &MsSqlOptions::default()).unwrap();
+        assert!(matches!(
+            context.tds_authentication_method,
+            TdsAuthenticationMethod::Password
+        ));
+        assert_eq!(context.user_name, "user");
+        assert_eq!(context.password, "p@ss");
+    }
+
+    #[test]
+    fn trusted_connection_without_credentials_is_unchanged() {
+        let url = Url::parse("mssql://localhost/db?trusted_connection=true").unwrap();
+        let (_, context) = build_client_context(&url, &MsSqlOptions::default()).unwrap();
+        if cfg!(any(windows, feature = "integrated-auth-gssapi")) {
+            assert!(matches!(
+                context.tds_authentication_method,
+                TdsAuthenticationMethod::SSPI
+            ));
+        } else {
+            assert!(matches!(
+                context.tds_authentication_method,
+                TdsAuthenticationMethod::Password
+            ));
+            assert_eq!(context.user_name, "");
         }
     }
 
@@ -253,7 +341,7 @@ mod configuration_tests {
                     url.query_pairs_mut()
                         .append_pair("trust_server_certificate", trust);
                 }
-                let (_, context) = build_client_context(&url).unwrap();
+                let (_, context) = build_client_context(&url, &MsSqlOptions::default()).unwrap();
                 assert_eq!(
                     context.encryption_options,
                     EncryptionOptions {
@@ -276,9 +364,92 @@ mod configuration_tests {
                  &trust_server_certificate_ca=ca.pem"
             ))
             .unwrap();
-            let err = build_client_context(&url).err().unwrap();
+            let err = build_client_context(&url, &MsSqlOptions::default())
+                .err()
+                .unwrap();
             assert!(err.to_string().contains("not CA validation"));
         }
+    }
+
+    #[test]
+    fn access_token_selects_token_auth_without_url_credentials() {
+        let url = Url::parse("mssql://server.database.windows.net/db?encrypt=true").unwrap();
+        let token = random_test_token();
+        let options = MsSqlOptions::new().with_access_token(token.clone());
+        let (_, context) = build_client_context(&url, &options).unwrap();
+        assert!(matches!(
+            context.tds_authentication_method,
+            TdsAuthenticationMethod::AccessToken
+        ));
+        assert_eq!(context.access_token.as_deref(), Some(token.as_str()));
+        assert!(context.user_name.is_empty());
+        assert!(context.password.is_empty());
+        assert_eq!(context.encryption_options.mode, EncryptionSetting::Required);
+    }
+
+    #[test]
+    fn no_access_token_keeps_existing_auth() {
+        let url = Url::parse("mssql://localhost/db").unwrap();
+        let (_, context) = build_client_context(&url, &MsSqlOptions::default()).unwrap();
+        assert!(matches!(
+            context.tds_authentication_method,
+            TdsAuthenticationMethod::Password
+        ));
+        assert_eq!(context.access_token, None);
+    }
+
+    #[test]
+    fn empty_access_token_is_rejected() {
+        let url = Url::parse("mssql://localhost/db").unwrap();
+        let options = MsSqlOptions::new().with_access_token(" ");
+        let err = build_client_context(&url, &options).err().unwrap();
+        assert!(err.to_string().contains("must not be empty"));
+    }
+
+    #[test]
+    fn access_token_rejects_url_credentials() {
+        for url in [
+            "mssql://user@localhost/db",
+            "mssql://user:pass@localhost/db",
+            "mssql://:pass@localhost/db",
+        ] {
+            let url = Url::parse(url).unwrap();
+            let err = build_client_context(&url, &token_options()).err().unwrap();
+            assert!(
+                err.to_string().contains("username or password"),
+                "{}: {}",
+                url,
+                err
+            );
+        }
+    }
+
+    #[test]
+    fn access_token_rejects_trusted_connection() {
+        for trusted in ["true", "TRUE"] {
+            let url = Url::parse(&format!(
+                "mssql://localhost/db?trusted_connection={trusted}"
+            ))
+            .unwrap();
+            let err = build_client_context(&url, &token_options()).err().unwrap();
+            assert!(err.to_string().contains("trusted_connection"));
+        }
+        let url = Url::parse("mssql://localhost/db?trusted_connection=false").unwrap();
+        assert!(build_client_context(&url, &token_options()).is_ok());
+    }
+
+    #[test]
+    fn access_token_conflicts_fail_when_building_the_source() {
+        let rt = Arc::new(Runtime::new().unwrap());
+        let err = MsSQLSource::new_with_options(
+            rt,
+            "mssql://user:pass@localhost/db",
+            1,
+            &token_options(),
+        )
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("username or password"));
     }
 
     #[test]
@@ -292,14 +463,15 @@ mod configuration_tests {
 }
 
 #[throws(MsSQLSourceError)]
-fn open_connection(rt: &Runtime, url: &Url) -> TdsClient {
-    let (datasource, context) = build_client_context(url)?;
+fn open_connection(rt: &Runtime, url: &Url, options: &MsSqlOptions) -> TdsClient {
+    let (datasource, context) = build_client_context(url, options)?;
     let provider = TdsConnectionProvider::new();
     rt.block_on(provider.create_client(context, &datasource, None))?
 }
 
 struct ConnectionManager {
     url: Url,
+    options: MsSqlOptions,
 }
 
 impl ManageConnection for ConnectionManager {
@@ -307,7 +479,7 @@ impl ManageConnection for ConnectionManager {
     type Error = MsSQLSourceError;
 
     async fn connect(&self) -> Result<TdsClient, Self::Error> {
-        let (datasource, context) = build_client_context(&self.url)?;
+        let (datasource, context) = build_client_context(&self.url, &self.options)?;
         Ok(TdsConnectionProvider::new()
             .create_client(context, &datasource, None)
             .await?)
@@ -328,19 +500,39 @@ impl ManageConnection for ConnectionManager {
 }
 
 #[throws(MsSQLSourceError)]
-fn connection_pool(rt: &Runtime, url: &Url, nconn: usize) -> Pool<ConnectionManager> {
+fn connection_pool(
+    rt: &Runtime,
+    url: &Url,
+    options: &MsSqlOptions,
+    nconn: usize,
+) -> Pool<ConnectionManager> {
     let max_size = u32::try_from(nconn)
         .ok()
         .filter(|&size| size > 0)
         .ok_or_else(|| anyhow!("MsSQL pool size must be between 1 and {}", u32::MAX))?;
     // Fail on unsupported URL options even before the first checkout.
-    build_client_context(url)?;
-    rt.block_on(
-        Pool::builder()
-            .max_size(max_size)
-            .test_on_check_out(true)
-            .build(ConnectionManager { url: url.clone() }),
-    )?
+    build_client_context(url, options)?;
+    let connect_timeout = crate::utils::connect_timeout(url)?;
+    let manager = ConnectionManager {
+        url: url.clone(),
+        options: options.clone(),
+    };
+    rt.block_on(async {
+        // Connect once before building the pool. The pool connects lazily, and a failing connect
+        // inside `get` is retried until bb8's 30 s timeout and then reported only as "timed out",
+        // which hides errors such as a failed login (#432). Connecting here returns the server's
+        // error at once; the connection is then handed to the pool instead of being wasted.
+        let first = super::with_connect_timeout(connect_timeout, manager.connect()).await??;
+        let mut builder = Pool::builder().max_size(max_size).test_on_check_out(true);
+        if let Some(timeout) = connect_timeout {
+            builder = builder.connection_timeout(timeout);
+        }
+        let pool = builder.build(manager).await?;
+        // Only fails if the pool has no room, which `max_size >= 1` rules out, or if the
+        // connection broke meanwhile; either way the pool opens a new one on demand.
+        let _ = pool.add(first);
+        Ok::<_, MsSQLSourceError>(pool)
+    })?
 }
 
 /// Owns the lease and keeps its runtime alive through cleanup and pool return.
@@ -350,16 +542,23 @@ struct Connection {
 }
 
 impl Connection {
+    /// Takes a connection from the pool and runs the pre-execution queries on it.
     #[throws(MsSQLSourceError)]
-    fn get(rt: Arc<Runtime>, pool: &Pool<ConnectionManager>) -> Self {
+    fn get(rt: Arc<Runtime>, pool: &Pool<ConnectionManager>, pre_queries: &[String]) -> Self {
         let lease = rt.block_on(pool.get_owned()).map_err(|err| match err {
             bb8::RunError::User(err) => err,
             bb8::RunError::TimedOut => anyhow!("Timed out waiting for an MsSQL connection").into(),
         })?;
-        Self {
+        let mut conn = Self {
             rt,
             lease: Some(lease),
+        };
+        for pre_query in pre_queries {
+            let rt = conn.rt.clone();
+            rt.block_on(conn.execute(pre_query.clone(), ()))?;
+            conn.finish()?;
         }
+        conn
     }
 
     #[throws(MsSQLSourceError)]
@@ -420,10 +619,20 @@ fn first_row(rt: &Runtime, client: &mut TdsClient, sql: String) -> Option<Vec<Co
 }
 
 #[throws(MsSQLSourceError)]
-pub(crate) fn tds_get_partition_range(url: &Url, query: &str, col: &str) -> (i64, i64) {
+pub(crate) fn tds_get_partition_range(
+    url: &Url,
+    options: &MsSqlOptions,
+    query: &str,
+    col: &str,
+    pre_execution_queries: Option<&[String]>,
+) -> MsSQLPartitionRange {
     let range_query = get_partition_range_query(query, col, &MsSqlDialect {})?;
     let rt = Runtime::new().map_err(anyhow::Error::from)?;
-    let mut client = open_connection(&rt, url)?;
+    let mut client = open_connection(&rt, url, options)?;
+    for pre_query in pre_execution_queries.unwrap_or_default() {
+        rt.block_on(client.execute(pre_query.clone(), ()))?;
+        rt.block_on(client.close_query())?;
+    }
     rt.block_on(client.execute(range_query, ()))?;
     let types: Vec<_> = client
         .get_metadata()
@@ -438,7 +647,19 @@ pub(crate) fn tds_get_partition_range(url: &Url, query: &str, col: &str) -> (i64
             "MsSQL partition range query must return two columns"
         ));
     }
-    (
+    if matches!(types[0], TdsDataType::Guid) {
+        // MIN/MAX over no rows (or only NULLs) is NULL: an empty range at the nil GUID.
+        let key = |value: &ColumnValues| match value {
+            ColumnValues::Null => Ok(0),
+            ColumnValues::Uuid(u) => Ok(guid_sort_key(u.as_bytes())),
+            other => Err(anyhow!(
+                "Unexpected MsSQL partition range value: {:?}",
+                other
+            )),
+        };
+        return MsSQLPartitionRange::Guid(key(&row[0])?, key(&row[1])?);
+    }
+    MsSQLPartitionRange::Int(
         partition_range_value(&row[0], types[0])?,
         partition_range_value(&row[1], types[1])?,
     )
@@ -458,7 +679,7 @@ fn partition_range_value(value: &ColumnValues, ty: TdsDataType) -> i64 {
             | TdsDataType::FltN
     ) {
         throw!(anyhow!(
-            "Partition can only be done on int or float columns"
+            "Partition can only be done on int, float or uniqueidentifier columns"
         ));
     }
     // Match Tiberius: NULL aggregates become zero and floats truncate to i64.
@@ -474,6 +695,55 @@ fn partition_range_value(value: &ColumnValues, ty: TdsDataType) -> i64 {
             "Unexpected MsSQL partition range value: {:?}",
             other
         )),
+    }
+}
+
+#[cfg(test)]
+mod decimal_tests {
+    use super::scaled_to_decimal;
+    use rust_decimal::Decimal;
+    use std::str::FromStr;
+
+    #[test]
+    fn fitting_values_are_unchanged() {
+        assert_eq!(
+            scaled_to_decimal(12345, 2).unwrap(),
+            Decimal::from_str("123.45").unwrap()
+        );
+        assert_eq!(
+            scaled_to_decimal(-12345, 2).unwrap(),
+            Decimal::from_str("-123.45").unwrap()
+        );
+        assert_eq!(scaled_to_decimal(0, 38).unwrap(), Decimal::ZERO);
+    }
+
+    #[test]
+    fn wide_columns_drop_trailing_zeros() {
+        // 2800003753376.2 in a decimal(38,20) column (#425).
+        let mantissa = 280_000_375_337_620_000_000_000_000_000_000_i128;
+        assert_eq!(
+            scaled_to_decimal(mantissa, 20).unwrap(),
+            Decimal::from_str("2800003753376.2").unwrap()
+        );
+        assert_eq!(
+            scaled_to_decimal(-mantissa, 20).unwrap(),
+            Decimal::from_str("-2800003753376.2").unwrap()
+        );
+        // Scale above 28 with zeros there: 0.5 in a decimal(38,30) column.
+        assert_eq!(
+            scaled_to_decimal(5 * 10_i128.pow(29), 30).unwrap(),
+            Decimal::from_str("0.5").unwrap()
+        );
+    }
+
+    #[test]
+    fn values_with_more_than_28_significant_digits_are_errors() {
+        // 31 significant digits.
+        assert!(scaled_to_decimal(1_234_567_890_123_456_789_012_345_678_901, 20).is_err());
+        // Nonzero digit at scale 30.
+        assert!(scaled_to_decimal(1, 30).is_err());
+        // Too large at scale 0, nothing to drop.
+        assert!(scaled_to_decimal(10_i128.pow(30), 0).is_err());
     }
 }
 
@@ -513,7 +783,7 @@ mod partition_range_tests {
             let err = partition_range_value(&ColumnValues::Null, ty).unwrap_err();
             assert!(err
                 .to_string()
-                .contains("Partition can only be done on int or float columns"));
+                .contains("Partition can only be done on int, float or uniqueidentifier columns"));
         }
         assert!(partition_range_value(&ColumnValues::Bit(true), TdsDataType::IntN).is_err());
     }
@@ -528,14 +798,29 @@ pub struct MsSQLSource {
     queries: Vec<CXQuery<String>>,
     names: Vec<String>,
     schema: Vec<MsSQLTypeSystem>,
+    pre_execution_queries: Vec<String>,
 }
 
 impl MsSQLSource {
     /// Create a source with a pool of up to `nconn` connections.
     #[throws(MsSQLSourceError)]
     pub fn new(rt: Arc<Runtime>, conn: &str, nconn: usize) -> Self {
+        Self::new_with_options(rt, conn, nconn, &MsSqlOptions::default())?
+    }
+
+    /// Like [`MsSQLSource::new`], applying SQL Server [`MsSqlOptions`] (such as
+    /// an Entra ID access token) to every connection the source opens.
+    #[throws(MsSQLSourceError)]
+    pub fn new_with_options(
+        rt: Arc<Runtime>,
+        conn: &str,
+        nconn: usize,
+        options: &MsSqlOptions,
+    ) -> Self {
         let conn_url = Url::parse(conn)?;
-        let pool = connection_pool(&rt, &conn_url, nconn)?;
+        // Reject a bad `encoding_errors` before connecting; partitions read it again.
+        EncodingErrors::from_url(&conn_url)?;
+        let pool = connection_pool(&rt, &conn_url, options, nconn)?;
 
         Self {
             rt,
@@ -545,6 +830,7 @@ impl MsSQLSource {
             queries: vec![],
             names: vec![],
             schema: vec![],
+            pre_execution_queries: vec![],
         }
     }
 }
@@ -573,12 +859,18 @@ where
         self.origin_query = query;
     }
 
+    fn set_pre_execution_queries(&mut self, pre_execution_queries: Option<&[String]>) {
+        self.pre_execution_queries = pre_execution_queries
+            .map(<[String]>::to_vec)
+            .unwrap_or_default();
+    }
+
     #[throws(MsSQLSourceError)]
     fn fetch_metadata(&mut self) {
         assert!(!self.queries.is_empty());
 
         let first_query = self.queries[0].clone();
-        let mut client = Connection::get(self.rt.clone(), &self.pool)?;
+        let mut client = Connection::get(self.rt.clone(), &self.pool, &self.pre_execution_queries)?;
         self.rt
             .block_on(client.execute(first_query.as_str().to_string(), ()))?;
 
@@ -606,7 +898,8 @@ where
             Some(q) => {
                 let cxq = CXQuery::Naked(q.clone());
                 let cquery = count_query(&cxq, &MsSqlDialect {})?;
-                let mut client = Connection::get(self.rt.clone(), &self.pool)?;
+                let mut client =
+                    Connection::get(self.rt.clone(), &self.pool, &self.pre_execution_queries)?;
                 let row = first_row(&self.rt, &mut client, cquery.as_str().to_string())?
                     .ok_or_else(|| anyhow!("MsSQL failed to get the count of query: {}", q))?;
                 client.finish()?;
@@ -635,6 +928,8 @@ where
                 &self.schema,
             );
             partition.pool = Some(self.pool.clone());
+            partition.pre_execution_queries = self.pre_execution_queries.clone();
+            partition.names = self.names.clone();
             ret.push(partition);
         }
         ret
@@ -665,6 +960,9 @@ pub struct MsSQLSourcePartition {
     schema: Vec<MsSQLTypeSystem>,
     nrows: usize,
     ncols: usize,
+    pre_execution_queries: Vec<String>,
+    /// Column names, for error messages; empty for a standalone partition.
+    names: Vec<String>,
 }
 
 impl MsSQLSourcePartition {
@@ -683,6 +981,8 @@ impl MsSQLSourcePartition {
             schema: schema.to_vec(),
             nrows: 0,
             ncols: schema.len(),
+            pre_execution_queries: vec![],
+            names: vec![],
         }
     }
 
@@ -690,9 +990,18 @@ impl MsSQLSourcePartition {
     fn connection(&mut self) -> Connection {
         // Preserve the public, infallible standalone partition constructor.
         if self.pool.is_none() {
-            self.pool = Some(connection_pool(&self.rt, &self.conn_url, 1)?);
+            self.pool = Some(connection_pool(
+                &self.rt,
+                &self.conn_url,
+                &MsSqlOptions::default(),
+                1,
+            )?);
         }
-        Connection::get(self.rt.clone(), self.pool.as_ref().unwrap())?
+        Connection::get(
+            self.rt.clone(),
+            self.pool.as_ref().unwrap(),
+            &self.pre_execution_queries,
+        )?
     }
 }
 
@@ -714,10 +1023,14 @@ impl SourcePartition for MsSQLSourcePartition {
 
     #[throws(MsSQLSourceError)]
     fn parser<'a>(&'a mut self) -> Self::Parser<'a> {
+        let encoding_errors = EncodingErrors::from_url(&self.conn_url)?;
         let mut client = self.connection()?;
         self.rt
             .block_on(client.execute(self.query.as_str().to_string(), ()))?;
-        MsSQLSourceParser::new(self.rt.clone(), client, self.schema.len())
+        let mut parser = MsSQLSourceParser::new(self.rt.clone(), client, self.schema.len());
+        parser.encoding_errors = encoding_errors;
+        parser.names = self.names.clone();
+        parser
     }
 
     fn nrows(&self) -> usize {
@@ -763,6 +1076,8 @@ pub struct MsSQLSourceParser {
     current_col: usize,
     current_row: usize,
     is_finished: bool,
+    encoding_errors: EncodingErrors,
+    names: Vec<String>,
 }
 
 impl MsSQLSourceParser {
@@ -775,6 +1090,8 @@ impl MsSQLSourceParser {
             current_row: 0,
             current_col: 0,
             is_finished: false,
+            encoding_errors: EncodingErrors::Strict,
+            names: vec![],
         }
     }
 
@@ -814,8 +1131,16 @@ impl<'a> PartitionParser<'a> for MsSQLSourceParser {
             match self.rt.block_on(self.client.next_row())? {
                 Some(row) => {
                     let mut cells = Vec::with_capacity(row.len());
-                    for value in row {
-                        cells.push(column_value_to_cell(value)?);
+                    for (cidx, value) in row.into_iter().enumerate() {
+                        let cell = match value {
+                            ColumnValues::String(s) => TdsCell::Str(decode_string(
+                                s,
+                                self.encoding_errors,
+                                self.names.get(cidx).map(String::as_str),
+                            )?),
+                            value => column_value_to_cell(value)?,
+                        };
+                        cells.push(cell);
                     }
                     self.rowbuf.push(cells);
                 }
@@ -830,6 +1155,43 @@ impl<'a> PartitionParser<'a> for MsSQLSourceParser {
         self.current_col = 0;
         (self.rowbuf.len(), self.is_finished)
     }
+}
+
+/// Decodes a character value. A non-Unicode (`VARCHAR`, `CHAR`, `TEXT`) value is decoded
+/// here rather than by `SqlString::to_utf8_string`, which always replaces bytes invalid in
+/// the column's code page with U+FFFD: with `encoding_errors=strict` such a value fails the
+/// read instead (#620). `column` names the column in that error.
+#[throws(MsSQLSourceError)]
+fn decode_string(value: SqlString, errors: EncodingErrors, column: Option<&str>) -> String {
+    let (bytes, encoding_type) = value.into_parts();
+    let encoding = match encoding_type {
+        EncodingType::LcidBased(_) | EncodingType::Utf8 => encoding_type.resolved_encoding(),
+        // UTF-16 (NVARCHAR, NCHAR, NTEXT) has no code page.
+        EncodingType::Utf16 | EncodingType::DelayedSet => None,
+    };
+    let Some(encoding) = encoding else {
+        return Ok(SqlString::decode(&bytes, encoding_type));
+    };
+    let (text, had_errors) = encoding.decode_without_bom_handling(&bytes);
+    if had_errors && errors == EncodingErrors::Strict {
+        let code_page = match encoding_type {
+            EncodingType::LcidBased(collation) => collation.code_page(),
+            _ => Some(65001),
+        };
+        let code_page = code_page.map_or_else(String::new, |cp| format!("code page {cp}, "));
+        let (column, name) = match column {
+            Some(name) => (format!("column `{name}`"), name),
+            None => ("a column".to_string(), "<column>"),
+        };
+        throw!(anyhow!(
+            "MsSQL: {column} holds a value that is not valid in its {code_page}{} encoding. \
+             Such bytes usually come from an application that stored another encoding in a \
+             non-Unicode VARCHAR, CHAR or TEXT column. {}",
+            encoding.name(),
+            super::invalid_code_page_hint(name)
+        ));
+    }
+    text.into_owned()
 }
 
 #[throws(MsSQLSourceError)]
@@ -882,9 +1244,8 @@ fn column_value_to_cell(value: ColumnValues) -> TdsCell {
 /// Reassembles a `DecimalParts` value into a `rust_decimal::Decimal` using its
 /// public `magnitude()` accessor (already scaled by `10^scale`, unsigned).
 ///
-/// `rust_decimal::Decimal` caps out around a 96-bit mantissa (scale 0-28);
-/// this mirrors a limitation ConnectorX's existing Tiberius path already
-/// has today (see `utils::decimal_to_i128`), not a new one introduced here.
+/// `rust_decimal::Decimal` caps out at a 96-bit mantissa and scale 28; see
+/// [`scaled_to_decimal`] for how wider columns such as `decimal(38,20)` fit.
 #[throws(MsSQLSourceError)]
 fn decimal_parts_to_decimal(parts: &DecimalParts) -> Decimal {
     let magnitude = parts.magnitude();
@@ -895,7 +1256,28 @@ fn decimal_parts_to_decimal(parts: &DecimalParts) -> Decimal {
     } else {
         -mantissa
     };
-    Decimal::try_from_i128_with_scale(mantissa, parts.scale as u32)
+    scaled_to_decimal(mantissa, parts.scale as u32)?
+}
+
+/// Builds `mantissa * 10^-scale` as a `Decimal`, dropping trailing zeros first when the value
+/// does not fit as given.
+///
+/// SQL Server sends a value in its column's scale, so `2800003753376.2` in a `decimal(38,20)`
+/// column arrives as a 33-digit mantissa with scale 20, past `Decimal`'s 96-bit mantissa even
+/// though the value has only 14 significant digits (#425). Dropping trailing zeros is lossless.
+/// A value that still does not fit has more than 28 significant digits, or a scale above 28
+/// with nonzero digits there, and stays an error rather than being rounded.
+#[throws(MsSQLSourceError)]
+fn scaled_to_decimal(mut mantissa: i128, mut scale: u32) -> Decimal {
+    const MAX_MANTISSA: u128 = (1 << 96) - 1;
+    while (scale > Decimal::MAX_SCALE || mantissa.unsigned_abs() > MAX_MANTISSA)
+        && scale > 0
+        && mantissa % 10 == 0
+    {
+        mantissa /= 10;
+        scale -= 1;
+    }
+    Decimal::try_from_i128_with_scale(mantissa, scale)
         .map_err(|e| anyhow!("MsSQL decimal/numeric value out of range: {}", e))?
 }
 
@@ -987,13 +1369,22 @@ fn sql_datetime_to_naive_datetime(dt: &SqlDateTime) -> NaiveDateTime {
 
 #[throws(MsSQLSourceError)]
 fn sql_datetimeoffset_to_datetime_utc(dto: &SqlDateTimeOffset) -> DateTime<Utc> {
-    // Confirmed against a live container (not the wire-format assumption
-    // originally documented here): the datetime2 component of a
-    // DATETIMEOFFSET value is transmitted as the original *local* wall-clock
-    // time, with `offset` (minutes, e.g. 60 for +01:00) recording how far
-    // ahead of UTC it is. UTC = local - offset.
-    let naive_local = sql_datetime2_to_naive_datetime(&dto.datetime2)?;
-    let naive_utc = naive_local - chrono::Duration::minutes(dto.offset as i64);
+    // The TDS wire DATETIMEOFFSET value stores the datetime2 component as a UTC
+    // instant and a separate offset in minutes from UTC (MS-TDS 2.2.5.5.1.8;
+    // Microsoft.Data.SqlClient reads it as UTC, local = UTC + offset). ConnectorX
+    // returns UTC, so keep the datetime2 component as-is instead of subtracting
+    // the offset a second time. Validate the offset and keep the checked date
+    // range conversion so malformed input returns an error rather than panicking.
+    if !(-super::typesystem::DATETIMEOFFSET_MAX_OFFSET_MINUTES
+        ..=super::typesystem::DATETIMEOFFSET_MAX_OFFSET_MINUTES)
+        .contains(&dto.offset)
+    {
+        throw!(anyhow!(
+            "MsSQL datetimeoffset offset out of range: {} minutes",
+            dto.offset
+        ));
+    }
+    let naive_utc = sql_datetime2_to_naive_datetime(&dto.datetime2)?;
     DateTime::<Utc>::from_naive_utc_and_offset(naive_utc, Utc)
 }
 
@@ -1302,5 +1693,101 @@ impl<'r> Produce<'r, Option<&'r [u8]>> for MsSQLSourceParser {
                 other
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod datetimeoffset_tests {
+    use super::*;
+    use mssql_tds::datatypes::column_values::{SqlDateTime2, SqlDateTimeOffset, SqlTime};
+
+    fn expected_utc(
+        year: i32,
+        month: u32,
+        day: u32,
+        hour: u32,
+        minute: u32,
+        second: u32,
+        nanos: u32,
+    ) -> DateTime<Utc> {
+        DateTime::<Utc>::from_naive_utc_and_offset(
+            NaiveDate::from_ymd_opt(year, month, day)
+                .unwrap()
+                .and_hms_nano_opt(hour, minute, second, nanos)
+                .unwrap(),
+            Utc,
+        )
+    }
+
+    fn days_since_year_one(year: i32, month: u32, day: u32) -> u32 {
+        NaiveDate::from_ymd_opt(year, month, day)
+            .unwrap()
+            .signed_duration_since(NaiveDate::from_ymd_opt(1, 1, 1).unwrap())
+            .num_days() as u32
+    }
+
+    fn tds_dto(days: u32, ticks_100ns: u64, offset: i16) -> SqlDateTimeOffset {
+        SqlDateTimeOffset {
+            datetime2: SqlDateTime2 {
+                days,
+                time: SqlTime {
+                    time_nanoseconds: ticks_100ns,
+                    scale: 7,
+                },
+            },
+            offset,
+        }
+    }
+
+    fn ticks_scale7(hour: u64, minute: u64, second: u64, fraction_100ns: u64) -> u64 {
+        (hour * 3600 + minute * 60 + second) * 10_000_000 + fraction_100ns
+    }
+
+    #[test]
+    fn datetimeoffset_preserves_wire_utc_instant_for_nonzero_offsets() {
+        let day = days_since_year_one(2026, 10, 16);
+        let cases = [
+            (
+                tds_dto(day, ticks_scale7(9, 34, 56, 1_234_567), 180), // local 12:34:56 +03:00
+                expected_utc(2026, 10, 16, 9, 34, 56, 123_456_700),
+            ),
+            (
+                tds_dto(day, ticks_scale7(16, 34, 56, 1_234_567), -240), // local 12:34:56 -04:00
+                expected_utc(2026, 10, 16, 16, 34, 56, 123_456_700),
+            ),
+            (
+                tds_dto(day, ticks_scale7(7, 4, 56, 1_234_567), 330), // local 12:34:56 +05:30
+                expected_utc(2026, 10, 16, 7, 4, 56, 123_456_700),
+            ),
+            (
+                tds_dto(day, ticks_scale7(9, 34, 56, 1_234_567), 0), // zero offset + 7 fractional digits
+                expected_utc(2026, 10, 16, 9, 34, 56, 123_456_700),
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                sql_datetimeoffset_to_datetime_utc(&input).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn datetimeoffset_keeps_earliest_year_boundary_in_year_one() {
+        for offset in [-14 * 60, 14 * 60] {
+            let input = tds_dto(0, 0, offset);
+            assert_eq!(
+                sql_datetimeoffset_to_datetime_utc(&input).unwrap(),
+                expected_utc(1, 1, 1, 0, 0, 0, 0)
+            );
+        }
+    }
+
+    #[test]
+    fn datetimeoffset_rejects_out_of_range_inputs() {
+        for offset in [-841, 841] {
+            assert!(sql_datetimeoffset_to_datetime_utc(&tds_dto(0, 0, offset)).is_err());
+        }
+        assert!(sql_datetimeoffset_to_datetime_utc(&tds_dto(u32::MAX, 0, 0)).is_err());
     }
 }

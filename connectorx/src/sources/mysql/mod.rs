@@ -115,10 +115,9 @@ impl<P> MySQLSource<P> {
     /// Create a source with a pool of up to `nconn` connections.
     #[throws(MySQLSourceError)]
     pub fn new(conn: &str, nconn: usize) -> Self {
+        let connect_timeout = crate::utils::connect_timeout(&url::Url::parse(conn)?)?;
         let manager = MySqlConnectionManager::new(build_opts(conn)?);
-        let pool = r2d2::Pool::builder()
-            .max_size(nconn as u32)
-            .build(manager)?;
+        let pool = crate::sources::pool::builder(nconn, connect_timeout).build(manager)?;
 
         Self {
             pool,

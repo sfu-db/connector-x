@@ -2,6 +2,9 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use rust_decimal::Decimal;
 use uuid_old::Uuid;
 
+/// Maximum valid `datetimeoffset` offset from UTC, in minutes (±14:00).
+pub(crate) const DATETIMEOFFSET_MAX_OFFSET_MINUTES: i16 = 14 * 60;
+
 // https://docs.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/ce3183a6-9d89-47e8-a02f-de5a1a1303de
 /// Column types of the SQL Server source. The `bool` is `true` when the column is nullable.
 #[derive(Copy, Clone, Debug)]

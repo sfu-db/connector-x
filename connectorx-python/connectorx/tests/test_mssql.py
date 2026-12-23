@@ -1,9 +1,13 @@
+import secrets
+
 import pandas as pd
 import pytest
 from pandas.testing import assert_frame_equal
+import connectorx as cx
 from connectorx import ConnectionUrl
 
 from .. import read_sql
+from . import STR_DTYPE
 
 
 @pytest.mark.xfail
@@ -91,7 +95,7 @@ def test_mssql_manual_partition(mssql_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -111,7 +115,7 @@ def test_mssql_without_partition(mssql_url: str) -> None:
             "test_int": pd.Series([1, 2, 0, 3, 4, 1314], dtype="int64"),
             "test_nullint": pd.Series([3, None, 5, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["str1", "str2", "a", "b", "c", None], dtype="object"
+                ["str1", "str2", "a", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([None, 2.2, 3.1, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -129,7 +133,7 @@ def test_mssql_limit_without_partition(mssql_url: str) -> None:
         data={
             "test_int": pd.Series([1, 2, 0], dtype="int64"),
             "test_nullint": pd.Series([3, None, 5], dtype="Int64"),
-            "test_str": pd.Series(["str1", "str2", "a"], dtype="object"),
+            "test_str": pd.Series(["str1", "str2", "a"], dtype=STR_DTYPE),
             "test_float": pd.Series([None, 2.2, 3.1], dtype="float64"),
             "test_bool": pd.Series([True, False, None], dtype="boolean"),
         },
@@ -145,7 +149,7 @@ def test_mssql_limit_large_without_partition(mssql_url: str) -> None:
             "test_int": pd.Series([1, 2, 0, 3, 4, 1314], dtype="int64"),
             "test_nullint": pd.Series([3, None, 5, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["str1", "str2", "a", "b", "c", None], dtype="object"
+                ["str1", "str2", "a", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([None, 2.2, 3.1, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -170,7 +174,7 @@ def test_mssql_with_partition(mssql_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -195,7 +199,7 @@ def test_mssql_limit_with_partition(mssql_url: str) -> None:
         data={
             "test_int": pd.Series([0, 1, 2], dtype="int64"),
             "test_nullint": pd.Series([5, 3, None], dtype="Int64"),
-            "test_str": pd.Series(["a", "str1", "str2"], dtype="object"),
+            "test_str": pd.Series(["a", "str1", "str2"], dtype=STR_DTYPE),
             "test_float": pd.Series([3.1, None, 2.20], dtype="float64"),
             "test_bool": pd.Series([None, True, False], dtype="boolean"),
         },
@@ -218,7 +222,7 @@ def test_mssql_limit_large_with_partition(mssql_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -243,7 +247,7 @@ def test_mssql_with_partition_without_partition_range(mssql_url: str) -> None:
         data={
             "test_int": pd.Series([0, 4], dtype="int64"),
             "test_nullint": pd.Series([5, 9], dtype="Int64"),
-            "test_str": pd.Series(["a", "c"], dtype="object"),
+            "test_str": pd.Series(["a", "c"], dtype=STR_DTYPE),
             "test_float": pd.Series([3.1, 7.8], dtype="float64"),
             "test_bool": pd.Series([None, None], dtype="boolean"),
         },
@@ -266,7 +270,7 @@ def test_mssql_with_partition_and_selection(mssql_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="int64"),
             "test_nullint": pd.Series([5, 3, None, 7, 9, 2], dtype="Int64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_bool": pd.Series(
@@ -292,7 +296,7 @@ def test_mssql_with_partition_and_projection(mssql_url: str) -> None:
             "test_int": pd.Series([0, 1, 2, 3, 4, 1314], dtype="int64"),
             "test_float": pd.Series([3.1, None, 2.2, 3, 7.8, -10], dtype="float64"),
             "test_str": pd.Series(
-                ["a", "str1", "str2", "b", "c", None], dtype="object"
+                ["a", "str1", "str2", "b", "c", None], dtype=STR_DTYPE
             ),
         },
     )
@@ -326,7 +330,7 @@ def test_mssql_empty_result(mssql_url: str) -> None:
         data={
             "test_int": pd.Series([], dtype="int64"),
             "test_nullint": pd.Series([], dtype="Int64"),
-            "test_str": pd.Series([], dtype="object"),
+            "test_str": pd.Series([], dtype=STR_DTYPE),
             "test_float": pd.Series([], dtype="float64"),
             "test_bool": pd.Series([], dtype="boolean"),
         }
@@ -340,7 +344,7 @@ def test_mssql_empty_result_on_partition(mssql_url: str) -> None:
         data={
             "test_int": pd.Series([], dtype="int64"),
             "test_nullint": pd.Series([], dtype="Int64"),
-            "test_str": pd.Series([], dtype="object"),
+            "test_str": pd.Series([], dtype=STR_DTYPE),
             "test_float": pd.Series([], dtype="float64"),
             "test_bool": pd.Series([], dtype="boolean"),
         }
@@ -354,7 +358,7 @@ def test_mssql_empty_result_on_some_partition(mssql_url: str) -> None:
         data={
             "test_int": pd.Series([0], dtype="int64"),
             "test_nullint": pd.Series([5], dtype="Int64"),
-            "test_str": pd.Series(["a"], dtype="object"),
+            "test_str": pd.Series(["a"], dtype=STR_DTYPE),
             "test_float": pd.Series([3.1], dtype="float"),
             "test_bool": pd.Series([None], dtype="boolean"),
         }
@@ -379,9 +383,9 @@ def test_mssql_types(mssql_url: str) -> None:
             "test_date": pd.Series(
                 ["1999-07-25", None, "9999-12-31"], dtype="datetime64[us]"
             ),
-            "test_time": pd.Series(["00:00:00", "23:59:59", None], dtype="object"),
+            "test_time": pd.Series(["00:00:00", "23:59:59", None], dtype=STR_DTYPE),
             "test_datetime": pd.Series(
-                [None, "2020-12-31 23:59:59", "2021-01-28 10:30:30"],
+                [None, "2020-12-31 23:59:59", "2021-01-28 11:30:30"],
                 dtype="datetime64[us]",
             ),
             "test_smalldatetime": pd.Series(
@@ -398,22 +402,22 @@ def test_mssql_types(mssql_url: str) -> None:
             ),
             "test_new_decimal": pd.Series([1.1, 2.2, None], dtype="float"),
             "test_decimal": pd.Series([1, 2, None], dtype="float"),
-            "test_varchar": pd.Series([None, "varchar2", "varchar3"], dtype="object"),
-            "test_char": pd.Series([None, "char2     ", "char3     "], dtype="object"),
+            "test_varchar": pd.Series([None, "varchar2", "varchar3"], dtype=STR_DTYPE),
+            "test_char": pd.Series([None, "char2     ", "char3     "], dtype=STR_DTYPE),
             "test_varbinary": pd.Series([None, b"1234", b""], dtype="object"),
             "test_binary": pd.Series(
                 [None, b"12\x00\x00\x00", b"\x00\x00\x00\x00\x00"], dtype="object"
             ),
-            "test_nchar": pd.Series(["1234", None, "12  "], dtype="object"),
-            "test_text": pd.Series(["text", "t", None], dtype="object"),
-            "test_ntext": pd.Series(["ntext", "nt", None], dtype="object"),
+            "test_nchar": pd.Series(["1234", None, "12  "], dtype=STR_DTYPE),
+            "test_text": pd.Series(["text", "t", None], dtype=STR_DTYPE),
+            "test_ntext": pd.Series(["ntext", "nt", None], dtype=STR_DTYPE),
             "test_uuid": pd.Series(
                 [
                     "86b494cc-96b2-11eb-9298-3e22fbb9fe9d",
                     None,
                     "86b49b84-96b2-11eb-9298-3e22fbb9fe9d",
                 ],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
             "test_money": pd.Series(
                 [None, 922337203685477.5807, -922337203685477.5808], dtype="float"
@@ -432,7 +436,7 @@ def test_mssql_unicode(mssql_url: str) -> None:
         index=range(4),
         data={
             "test_hello": pd.Series(
-                ["你好", "こんにちは", "Здра́вствуйте", "😁😂😜"], dtype="object"
+                ["你好", "こんにちは", "Здра́вствуйте", "😁😂😜"], dtype=STR_DTYPE
             ),
         },
     )
@@ -446,7 +450,7 @@ def test_mssql_cte(mssql_url: str) -> None:
         index=range(4),
         data={
             "test_int": pd.Series([0, 2, 3, 4], dtype="int64"),
-            "test_str": pd.Series(["a", "str2", "b", "c"], dtype="object"),
+            "test_str": pd.Series(["a", "str2", "b", "c"], dtype=STR_DTYPE),
         },
     )
     assert_frame_equal(df, expected, check_names=True)
@@ -458,7 +462,7 @@ def test_mssql_offset(mssql_url: str) -> None:
         data={
             "test_int": pd.Series([1], dtype="int64"),
             "test_nullint": pd.Series([3], dtype="Int64"),
-            "test_str": pd.Series(["str1"], dtype="object"),
+            "test_str": pd.Series(["str1"], dtype=STR_DTYPE),
             "test_float": pd.Series([None], dtype="float"),
             "test_bool": pd.Series([True], dtype="boolean"),
         }
@@ -535,3 +539,310 @@ def test_mssql_decimal_pandas_unchanged(mssql_url: str) -> None:
     assert df['test_decimal'][0] == 1.0
     assert df['test_decimal'][1] == 2.0
     assert pd.isna(df['test_decimal'][2])
+
+# Entra ID access-token authentication via MsSqlOptions. These
+# checks fail before any network I/O, so they don't need a database.
+TOKENLESS_URL = "mssql://localhost:1/db"
+URL_WITH_CREDENTIALS = "mssql://user:pass@localhost:1/db"
+
+
+def _random_token() -> str:
+    # Random and not JWT-shaped, so credential scanners have nothing to flag.
+    return "test-token-" + secrets.token_hex(16)
+
+
+def _token_options():
+    import connectorx as cx
+
+    return cx.MsSqlOptions(access_token=_random_token())
+
+
+def test_mssql_options_repr_redacts_access_token() -> None:
+    import connectorx as cx
+
+    token = _random_token()
+    options = cx.MsSqlOptions(access_token=token)
+    assert token not in repr(options)
+    assert repr(options) == "MsSqlOptions(access_token=<redacted>)"
+    assert repr(cx.MsSqlOptions()) == "MsSqlOptions(access_token=None)"
+
+
+@pytest.mark.parametrize("token", ["", "   "])
+def test_mssql_options_reject_empty_access_token(token: str) -> None:
+    import connectorx as cx
+
+    with pytest.raises(ValueError, match="must not be empty"):
+        cx.MsSqlOptions(access_token=token)
+
+
+def test_mssql_options_access_token_is_keyword_only() -> None:
+    import connectorx as cx
+
+    with pytest.raises(TypeError):
+        cx.MsSqlOptions(_random_token())
+
+
+@pytest.mark.parametrize(
+    "return_type", ["pandas", "arrow", "arrow_stream", "polars", "arrow_c_stream"]
+)
+def test_mssql_access_token_reaches_driver(return_type: str) -> None:
+    with pytest.raises(RuntimeError, match="cannot be combined with a username or password"):
+        read_sql(
+            URL_WITH_CREDENTIALS,
+            "SELECT 1",
+            return_type=return_type,
+            source_options=_token_options(),
+        )
+
+
+def test_mssql_access_token_reaches_partition_range_query() -> None:
+    with pytest.raises(RuntimeError, match="cannot be combined with a username or password"):
+        read_sql(
+            URL_WITH_CREDENTIALS,
+            "SELECT * FROM test_table",
+            partition_on="test_int",
+            partition_num=2,
+            source_options=_token_options(),
+        )
+
+
+def test_mssql_access_token_reaches_get_meta_and_partition_sql() -> None:
+    import connectorx as cx
+
+    with pytest.raises(RuntimeError, match="cannot be combined with a username or password"):
+        cx.get_meta(URL_WITH_CREDENTIALS, "SELECT 1", source_options=_token_options())
+    with pytest.raises(RuntimeError, match="cannot be combined with a username or password"):
+        cx.partition_sql(
+            URL_WITH_CREDENTIALS, "SELECT * FROM t", "id", 2, source_options=_token_options()
+        )
+
+
+def test_mssql_access_token_rejects_trusted_connection() -> None:
+    with pytest.raises(RuntimeError, match="trusted_connection"):
+        read_sql(
+            TOKENLESS_URL + "?trusted_connection=true",
+            "SELECT 1",
+            source_options=_token_options(),
+        )
+
+
+def test_mssql_options_rejected_for_other_sources() -> None:
+    import connectorx as cx
+
+    with pytest.raises(RuntimeError, match="only be used with SQL Server"):
+        read_sql("postgresql://user:pass@localhost:1/db", "SELECT 1", source_options=_token_options())
+    with pytest.raises(RuntimeError, match="only be used with SQL Server"):
+        cx.get_meta("postgresql://user:pass@localhost:1/db", "SELECT 1", source_options=_token_options())
+
+
+@pytest.mark.parametrize("bad", [{"access_token": "x"}, "token", 1])
+def test_source_options_must_be_a_typed_options_object(bad) -> None:
+    with pytest.raises(TypeError, match="source_options must be a connectorx.MsSqlOptions"):
+        read_sql(TOKENLESS_URL, "SELECT 1", source_options=bad)
+
+
+def test_source_options_rejected_for_federated_query() -> None:
+    with pytest.raises(ValueError, match="Federated query does not support source_options"):
+        read_sql({"db1": TOKENLESS_URL}, "SELECT 1", source_options=_token_options())
+def test_mssql_wrong_password_reports_login_error(mssql_url: str) -> None:
+    # A failed login used to surface only as "Timed out ..." after bb8's 30 s retry loop
+    # (#432).
+    import time
+    from urllib.parse import urlsplit, urlunsplit
+
+    parts = urlsplit(mssql_url)
+    netloc = f"{parts.username}:wrong-password@{parts.hostname}"
+    if parts.port:
+        netloc += f":{parts.port}"
+    bad_url = urlunsplit(parts._replace(netloc=netloc))
+
+    start = time.monotonic()
+    with pytest.raises(RuntimeError, match="(?i)login failed"):
+        read_sql(bad_url, "SELECT 1 AS x")
+    assert time.monotonic() - start < 20
+
+
+def test_mssql_wide_decimal_with_trailing_zeros(mssql_url: str) -> None:
+    # decimal(38,20) values arrive with 20 decimal digits, past rust_decimal's 96-bit mantissa (#425).
+    query = "SELECT CAST(2800003753376.2 AS decimal(38,20)) AS test_decimal"
+    df = read_sql(mssql_url, query)
+    expected = pd.DataFrame(
+        data={"test_decimal": pd.Series([2800003753376.2], dtype="float64")}
+    )
+    assert_frame_equal(df, expected, check_names=True)
+
+
+MSSQL_ISOLATION_QUERY = (
+    "SELECT transaction_isolation_level AS level FROM sys.dm_exec_sessions WHERE session_id = @@SPID"
+)
+
+
+@pytest.mark.parametrize("return_type", ["pandas", "arrow", "arrow_stream"])
+def test_mssql_pre_execution_query(mssql_url: str, return_type: str) -> None:
+    # pre_execution_query used to be ignored for MsSQL (#645).
+    # transaction_isolation_level 1 is READ UNCOMMITTED; the default, READ COMMITTED, is 2.
+    result = read_sql(
+        mssql_url,
+        MSSQL_ISOLATION_QUERY,
+        pre_execution_query="SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED",
+        return_type=return_type,
+    )
+    default = read_sql(mssql_url, MSSQL_ISOLATION_QUERY, return_type="pandas")
+    if return_type == "arrow":
+        result = result.to_pandas()
+    elif return_type == "arrow_stream":
+        result = result.read_all().to_pandas()
+    assert result["level"].tolist() == [1]
+    assert default["level"].tolist() == [2]
+
+
+def test_mssql_partitioned_pre_execution_queries(mssql_url: str) -> None:
+    # Every partition's connection, and the partition-range query, run the pre-execution queries.
+    query = (
+        "SELECT test_int, (SELECT transaction_isolation_level FROM sys.dm_exec_sessions"
+        " WHERE session_id = @@SPID) AS level FROM test_table"
+    )
+    df = read_sql(
+        mssql_url,
+        query,
+        partition_on="test_int",
+        partition_num=3,
+        pre_execution_query=[
+            "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED",
+            "SET NOCOUNT ON",
+        ],
+    )
+    assert len(df) > 0
+    assert set(df["level"]) == {1}
+
+
+# test_big5's columns use code page 950 (Big5); rows 2 and 3 hold bytes that are not valid
+# Big5 (#620). See scripts/mssql.sql.
+BIG5_QUERY = "SELECT test_int, test_varchar, test_char, test_text FROM test_big5"
+
+
+def _with_encoding_errors(url: str, value: str) -> str:
+    return url + ("&" if "?" in url else "?") + f"encoding_errors={value}"
+
+
+def _read_big5(url: str, return_type: str, **kwargs) -> pd.DataFrame:
+    result = read_sql(url, BIG5_QUERY, return_type=return_type, **kwargs)
+    if return_type == "arrow":
+        result = result.to_pandas()
+    return result.sort_values("test_int", ignore_index=True)
+
+
+@pytest.mark.parametrize("encoding_errors", [None, "strict", "replace"])
+def test_mssql_valid_big5_text(mssql_url: str, encoding_errors) -> None:
+    url = mssql_url
+    if encoding_errors is not None:
+        url = _with_encoding_errors(url, encoding_errors)
+    df = read_sql(url, BIG5_QUERY + " WHERE test_int = 1")
+    assert df["test_varchar"].tolist() == ["中文"]
+    assert df["test_char"].tolist() == ["中文  "]
+    assert df["test_text"].tolist() == ["中文"]
+
+
+@pytest.mark.parametrize("return_type", ["pandas", "arrow"])
+@pytest.mark.parametrize("encoding_errors", [None, "strict"])
+def test_mssql_invalid_code_page_bytes_fail_by_default(
+    mssql_url: str, return_type: str, encoding_errors
+) -> None:
+    url = mssql_url
+    if encoding_errors is not None:
+        url = _with_encoding_errors(url, encoding_errors)
+    with pytest.raises(RuntimeError) as excinfo:
+        _read_big5(url, return_type)
+    message = str(excinfo.value)
+    for part in ["test_varchar", "code page 950", "encoding_errors=replace", "AS NVARCHAR"]:
+        assert part in message, message
+
+
+@pytest.mark.parametrize("return_type", ["pandas", "arrow"])
+@pytest.mark.parametrize("partition_num", [None, 2])
+def test_mssql_invalid_code_page_bytes_replace(
+    mssql_url: str, return_type: str, partition_num
+) -> None:
+    kwargs = {}
+    if partition_num is not None:
+        kwargs = {"partition_on": "test_int", "partition_num": partition_num}
+    df = _read_big5(_with_encoding_errors(mssql_url, "replace"), return_type, **kwargs)
+    assert df["test_varchar"].tolist() == ["中文", "\ufffd0", "\ufffd"]
+    assert df["test_char"].tolist()[:2] == ["中文  ", "蝜\ufffd\ufffd"]
+    assert pd.isna(df["test_char"][2])
+    assert df["test_text"].tolist() == ["中文", "\ufffd0", "\ufffd"]
+
+
+def test_mssql_encoding_errors_rejects_unknown_values(mssql_url: str) -> None:
+    with pytest.raises(RuntimeError, match="invalid encoding_errors value"):
+        read_sql(_with_encoding_errors(mssql_url, "ignore"), "SELECT 1 AS x")
+
+
+# The GUID tables hold 1000 NEWID() and 300 NEWSEQUENTIALID() values, and the row with id 0
+# has a NULL GUID: partitioned reads leave it out, as for NULLs in integer partition columns.
+# pandas with partition_num=1 is left out until #1277 is fixed: it returns a zeroed row for each
+# NULL partition key, for integer columns too.
+@pytest.mark.parametrize("table,rows", [("test_guid_random", 1000), ("test_guid_seq", 300)])
+@pytest.mark.parametrize(
+    "return_type,num",
+    [("arrow", 1), ("arrow", 3), ("arrow", 4), ("pandas", 3), ("pandas", 4)],
+)
+def test_mssql_partition_on_guid(
+    mssql_url: str, table: str, rows: int, return_type: str, num: int
+) -> None:
+    query = f"SELECT id, g FROM {table}"
+    everything = read_sql(mssql_url, query, return_type=return_type)
+    assert len(everything) == rows + 1
+    df = read_sql(
+        mssql_url, query, partition_on="g", partition_num=num, return_type=return_type
+    )
+    if return_type == "arrow":
+        everything, df = everything.to_pandas(), df.to_pandas()
+    expected = everything[everything["g"].notna()].sort_values("id").reset_index(drop=True)
+    df = df.sort_values("id").reset_index(drop=True)
+    assert_frame_equal(df, expected, check_names=True)
+
+
+@pytest.mark.parametrize("table,rows", [("test_guid_random", 1000), ("test_guid_seq", 300)])
+def test_mssql_partition_on_guid_is_balanced(mssql_url: str, table: str, rows: int) -> None:
+    queries = cx.partition_sql(
+        mssql_url, f"SELECT id, g FROM {table}", partition_on="g", partition_num=4
+    )
+    sizes = [len(read_sql(mssql_url, q)) for q in queries]
+    assert sum(sizes) == rows
+    assert all(abs(size - rows / 4) <= rows / 12 for size in sizes), sizes
+
+
+def test_mssql_partition_on_guid_range(mssql_url: str) -> None:
+    ordered = read_sql(
+        mssql_url,
+        "SELECT id, CAST(g AS CHAR(36)) AS gs FROM test_guid_random "
+        "WHERE g IS NOT NULL ORDER BY g",
+    )
+    # The 100th to the 900th GUID in SQL Server's order, both included.
+    lo, hi = ordered["gs"][99], ordered["gs"][899]
+    df = read_sql(
+        mssql_url,
+        "SELECT id, g FROM test_guid_random",
+        partition_on="g",
+        partition_range=(lo, hi),
+        partition_num=3,
+    )
+    assert sorted(df["id"]) == sorted(ordered["id"][99:900])
+
+
+def test_mssql_partition_on_guid_errors(mssql_url: str) -> None:
+    query = "SELECT id, g FROM test_guid_random"
+    guid = "00000000-0000-0000-0000-000000000000"
+    with pytest.raises(ValueError, match="two GUID strings"):
+        read_sql(mssql_url, query, partition_on="g", partition_range=(0, guid), partition_num=2)
+    with pytest.raises(Exception, match="invalid GUID"):
+        read_sql(mssql_url, query, partition_on="g", partition_range=("x", guid), partition_num=2)
+    with pytest.raises(Exception, match="sorts before min"):
+        read_sql(
+            mssql_url,
+            query,
+            partition_on="g",
+            partition_range=("00000000-0000-0000-0000-000000000001", guid),
+            partition_num=2,
+        )

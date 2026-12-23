@@ -86,6 +86,11 @@ macro_rules! for_each_variant {
             Vec<Option<Decimal>>,
             vec![Some(Decimal::ONE), None]
         );
+        $m!(
+            Date32Array,
+            Vec<Option<NaiveDate>>,
+            vec![NaiveDate::from_ymd_opt(2024, 2, 29), None]
+        );
     };
 }
 
@@ -135,7 +140,8 @@ fn every_variant_is_listed() {
         | ArrowTypeSystem::UInt64Array(_)
         | ArrowTypeSystem::Float32Array(_)
         | ArrowTypeSystem::Float64Array(_)
-        | ArrowTypeSystem::DecimalArray(_) => covered(t),
+        | ArrowTypeSystem::DecimalArray(_)
+        | ArrowTypeSystem::Date32Array(_) => covered(t),
     };
     assert!(all(ArrowTypeSystem::DecimalArray(true)));
 }
