@@ -10,14 +10,17 @@ pub use self::destination::{PandasBlockInfo, PandasDestination, PandasPartitionD
 use self::dispatcher::PandasDispatcher;
 pub use self::transports::{
     BigQueryPandasTransport, ClickHousePandasTransport, MsSQLPandasTransport, MysqlPandasTransport,
-    OraclePandasTransport, PostgresPandasTransport, SqlitePandasTransport, TrinoPandasTransport,
+    OraclePandasTransport, PostgresPandasTransport, SqlitePandasTransport, TDenginePandasTransport,
+    TrinoPandasTransport,
 };
 pub use self::typesystem::{PandasDType, PandasTypeSystem};
 use crate::errors::ConnectorXPythonError;
 use connectorx::errors::ConnectorXOutError;
+use connectorx::source_options::SourceOptions;
 use connectorx::source_router::{SourceConn, SourceType};
 use connectorx::sources::clickhouse::ClickHouseSource;
 use connectorx::sources::oracle::OracleSource;
+use connectorx::sources::tdengine::TDengineSource;
 use connectorx::{
     prelude::*,
     sources::{
@@ -43,7 +46,9 @@ pub fn write_pandas<'a, 'py: 'a>(
     origin_query: Option<String>,
     queries: &[CXQuery<String>],
     pre_execution_queries: Option<&[String]>,
+    options: &SourceOptions,
 ) -> Bound<'py, PyAny> {
+    options.check_source_type(&source_conn.ty)?;
     let destination = PandasDestination::new();
     let protocol = source_conn.proto.as_str();
     debug!("Protocol: {}", protocol);
@@ -213,7 +218,12 @@ pub fn write_pandas<'a, 'py: 'a>(
         },
         SourceType::MsSQL => {
             let rt = Arc::new(tokio::runtime::Runtime::new().expect("Failed to create runtime"));
-            let source = MsSQLSource::new(rt, &source_conn.conn[..], queries.len())?;
+            let source = MsSQLSource::new_with_options(
+                rt,
+                &source_conn.conn[..],
+                queries.len(),
+                &options.mssql_or_default(),
+            )?;
             let mut dispatcher = PandasDispatcher::<_, MsSQLPandasTransport>::new(
                 source,
                 destination,
@@ -260,6 +270,16 @@ pub fn write_pandas<'a, 'py: 'a>(
             let rt = Arc::new(tokio::runtime::Runtime::new().expect("Failed to create runtime"));
             let source = ClickHouseSource::new(rt, &source_conn.conn[..])?;
             let dispatcher = PandasDispatcher::<ClickHouseSource, ClickHousePandasTransport>::new(
+                source,
+                destination,
+                queries,
+                origin_query,
+            );
+            dispatcher.run(py)?
+        }
+        SourceType::TDengine => {
+            let source = TDengineSource::new(&source_conn.conn[..])?;
+            let dispatcher = PandasDispatcher::<TDengineSource, TDenginePandasTransport>::new(
                 source,
                 destination,
                 queries,

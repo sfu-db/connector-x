@@ -184,6 +184,37 @@ def postgres_url(postgres_container: Optional[Any]) -> str:
 
 
 @pytest.fixture(scope="session")
+def postgis_url() -> Generator[str, None, None]:
+    """
+    URL of a PostGIS server seeded with scripts/postgis.sql: POSTGIS_URL if set,
+    else a testcontainer. Separate from postgres_url because the pgvector image
+    that one uses has no PostGIS.
+    """
+    if os.environ.get("POSTGIS_URL"):
+        yield os.environ["POSTGIS_URL"]
+        return
+
+    if not TESTCONTAINERS_AVAILABLE:
+        pytest.skip("testcontainers is not installed. Install with: pip install testcontainers")
+
+    init_script = Path(__file__).parent.parent.parent.parent / "scripts" / "postgis.sql"
+    # The official image is amd64 only; imresamu/postgis is the same build for arm64 too.
+    image = "imresamu/postgis:17-3.5" if _is_arm64_host() else "postgis/postgis:17-3.5"
+    container = PostgresContainer(
+        image=image,
+        username="postgres",
+        password="postgres",
+        dbname="postgres",
+    ).with_volume_mapping(str(init_script), "/docker-entrypoint-initdb.d/zz_postgis.sql", mode="ro")
+
+    with container as postgis:
+        _wait_for_sqlalchemy_connectivity(
+            postgis.get_connection_url(), "SELECT 1 FROM postgis_types LIMIT 1"
+        )
+        yield postgis.get_connection_url(driver=None)
+
+
+@pytest.fixture(scope="session")
 def mysql_container() -> Generator[Optional[Any], None, None]:
     """
     Fixture that starts a MySQL container for tests.
@@ -760,3 +791,66 @@ def clickhouse_url(clickhouse_container: Optional[Any]) -> str:
         return clickhouse_url
     
     pytest.skip("No Oracle database available for tests")
+
+
+def _tdengine_rest(url: str, statement: str) -> dict:
+    """Run one statement through taosAdapter's REST interface of the `taos://` URL `url`."""
+    from base64 import b64encode
+    from urllib.parse import unquote, urlparse
+
+    parsed = urlparse(url)
+    user = unquote(parsed.username or "root")
+    password = unquote(parsed.password or ("taosdata" if not parsed.username else ""))
+    request = urllib.request.Request(
+        f"http://{parsed.hostname}:{parsed.port or 6041}/rest/sql",
+        data=statement.encode(),
+        headers={"Authorization": "Basic " + b64encode(f"{user}:{password}".encode()).decode()},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.loads(response.read())
+
+
+def _seed_tdengine(url: str, timeout_s: float = 180.0) -> None:
+    """Load scripts/tdengine.sql (one statement per `;`), retrying while the server starts."""
+    script = (Path(__file__).parents[3] / "scripts" / "tdengine.sql").read_text(encoding="utf-8")
+    lines = [line for line in script.splitlines() if not line.lstrip().startswith("--")]
+    deadline = time.monotonic() + timeout_s
+    for statement in filter(None, (s.strip() for s in "\n".join(lines).split(";"))):
+        while True:
+            try:
+                result = _tdengine_rest(url, statement)
+                if result.get("code") == 0:
+                    break
+                error = result
+            except (OSError, ValueError) as exc:
+                error = exc
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"TDengine seed statement failed: {statement}: {error}")
+            time.sleep(1)
+
+
+@pytest.fixture(scope="session")
+def tdengine_url() -> Generator[str, None, None]:
+    """
+    URL of a TDengine server (taosAdapter, REST port 6041) with scripts/tdengine.sql loaded.
+
+    Uses TDENGINE_URL when set, otherwise starts a tdengine/tdengine container. The script
+    drops and recreates the cx_test and cx_test_ns databases.
+    """
+    if os.environ.get("TDENGINE_URL"):
+        url = os.environ["TDENGINE_URL"]
+        _seed_tdengine(url)
+        yield url
+        return
+
+    if not TESTCONTAINERS_AVAILABLE:
+        pytest.skip("testcontainers is not installed. Install with: pip install testcontainers")
+
+    with DockerContainer("tdengine/tdengine:latest").with_exposed_ports(6041) as tdengine:
+        host = tdengine.get_container_host_ip()
+        port = tdengine.get_exposed_port(6041)
+        _wait_for_tcp(host, int(port), timeout_s=120.0)
+        url = f"taos://root:taosdata@{host}:{port}"
+        _seed_tdengine(url)
+        yield url

@@ -6,12 +6,12 @@ use log::debug;
 use rayon::prelude::*;
 use std::marker::PhantomData;
 
-/// Set the number of threads in rayon's global thread pool. Panics if the global pool was already built.
+/// Set how many threads read partitions in parallel, for reads started afterwards.
+///
+/// ConnectorX reads on its own rayon pool rather than rayon's global one (see
+/// [`crate::thread_pool`]), so this sets that pool's size. It no longer panics when called twice.
 pub fn set_global_num_thread(num: usize) {
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(num)
-        .build_global()
-        .unwrap();
+    crate::thread_pool::set_num_threads(num);
 }
 
 /// The iterator that returns arrow in `RecordBatch`
@@ -49,12 +49,22 @@ where
     >,
 {
     /// Prepare the dispatcher for `queries` and return an iterator that has not started fetching yet.
+    ///
+    /// Unless `dst` was given a bound with
+    /// [`with_max_buffered_batches`](ArrowStreamDestination::with_max_buffered_batches), at most
+    /// one finished batch per query waits for the consumer; the partitions pause until it
+    /// catches up.
     pub fn new(
         src: S,
         mut dst: ArrowStreamDestination,
         origin_query: Option<String>,
         queries: &[CXQuery<String>],
     ) -> Result<Self, TP::Error> {
+        // The consumer reads while the partitions are written, so the batch channel can be
+        // bounded: one finished batch per partition waiting, plus the one each partition is
+        // building. A slow consumer then holds back the partitions instead of letting
+        // finished batches pile up in memory (#854). A bound set on `dst` beforehand wins.
+        dst.bound_by_default(queries.len());
         let dispatcher = Dispatcher::<_, _, TP>::new(src, &mut dst, queries, origin_query);
         let (dorder, src_parts, dst_parts, src_schema, dst_schema) = dispatcher.prepare()?;
 
@@ -94,72 +104,74 @@ where
             // channel (see `ArrowPartitionWriter::send_error`), so the consumer
             // learns about it without joining this thread. `Err(())` only tells
             // rayon to stop scheduling the remaining partitions.
-            let _ = dst_partitions
-                .into_par_iter()
-                .zip_eq(src_partitions)
-                .enumerate()
-                .try_for_each(|(i, (mut dst, mut src))| -> Result<(), ()> {
-                    let mut parser = match src.parser() {
-                        Ok(parser) => parser,
-                        Err(e) => {
-                            dst.send_error(TP::Error::from(e).into());
-                            return Err(());
-                        }
-                    };
+            let _ = crate::thread_pool::install(|| {
+                dst_partitions
+                    .into_par_iter()
+                    .zip_eq(src_partitions)
+                    .enumerate()
+                    .try_for_each(|(i, (mut dst, mut src))| -> Result<(), ()> {
+                        let mut parser = match src.parser() {
+                            Ok(parser) => parser,
+                            Err(e) => {
+                                dst.send_error(TP::Error::from(e).into());
+                                return Err(());
+                            }
+                        };
 
-                    let result = (|| -> Result<(), TP::Error> {
-                        match dorder {
-                            DataOrder::RowMajor => loop {
-                                let (n, is_last) = parser.fetch_next()?;
-                                dst.aquire_row(n)?;
-                                for _ in 0..n {
+                        let result = (|| -> Result<(), TP::Error> {
+                            match dorder {
+                                DataOrder::RowMajor => loop {
+                                    let (n, is_last) = parser.fetch_next()?;
+                                    dst.aquire_row(n)?;
+                                    for _ in 0..n {
+                                        #[allow(clippy::needless_range_loop)]
+                                        for col in 0..dst.ncols() {
+                                            {
+                                                let (s1, s2) = schemas[col];
+                                                TP::process(s1, s2, &mut parser, &mut dst)?;
+                                            }
+                                        }
+                                    }
+                                    if is_last {
+                                        break;
+                                    }
+                                },
+                                DataOrder::ColumnMajor => loop {
+                                    let (n, is_last) = parser.fetch_next()?;
+                                    dst.aquire_row(n)?;
                                     #[allow(clippy::needless_range_loop)]
                                     for col in 0..dst.ncols() {
-                                        {
-                                            let (s1, s2) = schemas[col];
-                                            TP::process(s1, s2, &mut parser, &mut dst)?;
+                                        for _ in 0..n {
+                                            {
+                                                let (s1, s2) = schemas[col];
+                                                TP::process(s1, s2, &mut parser, &mut dst)?;
+                                            }
                                         }
                                     }
-                                }
-                                if is_last {
-                                    break;
-                                }
-                            },
-                            DataOrder::ColumnMajor => loop {
-                                let (n, is_last) = parser.fetch_next()?;
-                                dst.aquire_row(n)?;
-                                #[allow(clippy::needless_range_loop)]
-                                for col in 0..dst.ncols() {
-                                    for _ in 0..n {
-                                        {
-                                            let (s1, s2) = schemas[col];
-                                            TP::process(s1, s2, &mut parser, &mut dst)?;
-                                        }
+                                    if is_last {
+                                        break;
                                     }
-                                }
-                                if is_last {
-                                    break;
-                                }
-                            },
-                        }
+                                },
+                            }
 
-                        debug!("Finalize partition {}", i);
-                        dst.finalize()?;
-                        debug!("Partition {} finished", i);
-                        Ok(())
-                    })();
+                            debug!("Finalize partition {}", i);
+                            dst.finalize()?;
+                            debug!("Partition {} finished", i);
+                            Ok(())
+                        })();
 
-                    match result {
-                        Ok(()) => Ok(()),
-                        Err(e) => {
-                            debug!("Partition {} failed: {:?}", i, e);
-                            // `parser` is still alive here on purpose; see
-                            // `ArrowPartitionWriter::send_error`.
-                            dst.send_error(e.into());
-                            Err(())
+                        match result {
+                            Ok(()) => Ok(()),
+                            Err(e) => {
+                                debug!("Partition {} failed: {:?}", i, e);
+                                // `parser` is still alive here on purpose; see
+                                // `ArrowPartitionWriter::send_error`.
+                                dst.send_error(e.into());
+                                Err(())
+                            }
                         }
-                    }
-                });
+                    })
+            });
 
             debug!("Writing finished");
         }));
@@ -307,6 +319,51 @@ mod tests {
         assert_eq!(sizes, vec![1, 1, 2, 2, 2]);
         ids.sort();
         assert_eq!(ids, vec![0, 0, 1, 1, 2, 2, 3, 4]);
+    }
+
+    /// With the default bound, a consumer slower than the partitions still gets every row,
+    /// with several partitions waiting on the same channel (#854).
+    #[test]
+    fn a_slow_consumer_gets_every_row() {
+        let mut it = iter(&[40, 25, 33], 2);
+        it.prepare();
+        let mut ids = vec![];
+        for batch in it.by_ref() {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            ids.extend_from_slice(
+                batch
+                    .unwrap()
+                    .column(0)
+                    .as_primitive::<Int64Type>()
+                    .values(),
+            );
+        }
+        assert_eq!(ids.len(), 40 + 25 + 33);
+    }
+
+    /// The iterator bounds the channel unless the destination already has a bound.
+    #[test]
+    fn the_iterator_bounds_the_channel_by_default() {
+        let schema = [DummyTypeSystem::I64(false), DummyTypeSystem::String(true)];
+        let queries = vec![CXQuery::naked("200,2")];
+        let dst = ArrowStreamDestination::new_with_batch_size(1);
+        let mut it = ArrowBatchIter::<_, DummyStreamTransport>::new(
+            DummySource::new(&["id", "name"], &schema),
+            dst,
+            None,
+            &queries,
+        )
+        .unwrap();
+        it.prepare();
+        // Take one batch and stop reading: the single partition can be at most one batch
+        // ahead plus the one it is sending, so it can't have finished all 200 rows.
+        let first = it.next().unwrap().unwrap();
+        assert_eq!(first.num_rows(), 1);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!it.handle.as_ref().unwrap().is_finished());
+        // Reading on drains the rest.
+        let rest: usize = it.by_ref().map(|b| b.unwrap().num_rows()).sum();
+        assert_eq!(rest, 199);
     }
 
     #[test]

@@ -152,3 +152,13 @@ INSERT INTO range_types (
     (NULL, NULL, NULL, NULL, NULL, NULL),
     ('empty', 'empty', 'empty', 'empty', 'empty', 'empty'),
     ('(,)', '(,)', '(,)', '(,)', '(,)', '(,)');
+
+-- A key with a gap: ids 1..1000, then 100 rows at 1000000. Equal-width partitions put almost every
+-- row in the first partition; partitions placed from pg_stats don't (#1239). Also large enough to
+-- span several pages for ctid partitioning (#1235).
+DROP TABLE IF EXISTS test_partition_skew;
+CREATE TABLE test_partition_skew AS
+    SELECT g AS id, 'row ' || g AS label FROM generate_series(1, 1000) AS g
+    UNION ALL
+    SELECT 1000000, 'outlier ' || g FROM generate_series(1, 100) AS g;
+ANALYZE test_partition_skew;

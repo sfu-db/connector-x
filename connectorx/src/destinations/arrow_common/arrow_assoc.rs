@@ -1,7 +1,8 @@
 use super::{
     errors::{ArrowDestinationError, Result},
-    typesystem::{DateTimeWrapperMicro, NaiveDateTimeWrapperMicro, NaiveTimeWrapperMicro},
-    DATETIME_OUT_OF_RANGE,
+    typesystem::{
+        DateTimeWrapperMicro, IntervalMicro, NaiveDateTimeWrapperMicro, NaiveTimeWrapperMicro,
+    },
 };
 use crate::{
     constants::{DEFAULT_ARROW_DECIMAL, DEFAULT_ARROW_DECIMAL_SCALE, SECONDS_IN_DAY},
@@ -9,12 +10,13 @@ use crate::{
 };
 use arrow::array::{
     ArrayBuilder, BooleanBuilder, Date32Builder, Decimal128Builder, Float32Builder, Float64Builder,
-    Int16Builder, Int32Builder, Int64Builder, Int8Builder, LargeBinaryBuilder, LargeListBuilder,
-    StringBuilder, Time64MicrosecondBuilder, Time64NanosecondBuilder, TimestampMicrosecondBuilder,
-    TimestampNanosecondBuilder, UInt16Builder, UInt32Builder, UInt64Builder, UInt8Builder,
+    Int16Builder, Int32Builder, Int64Builder, Int8Builder, IntervalMonthDayNanoBuilder,
+    LargeBinaryBuilder, LargeListBuilder, StringBuilder, Time64MicrosecondBuilder,
+    Time64NanosecondBuilder, TimestampMicrosecondBuilder, TimestampNanosecondBuilder,
+    UInt16Builder, UInt32Builder, UInt64Builder, UInt8Builder,
 };
 use arrow::datatypes::Field;
-use arrow::datatypes::{DataType as ArrowDataType, TimeUnit};
+use arrow::datatypes::{DataType as ArrowDataType, IntervalMonthDayNano, IntervalUnit, TimeUnit};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
 use fehler::throws;
 use rust_decimal::Decimal;
@@ -228,8 +230,22 @@ impl ArrowAssoc for Option<String> {
     }
 }
 
-fn utc_nanos(value: DateTime<Utc>, message: &str) -> i64 {
-    value.timestamp_nanos_opt().expect(message)
+/// Nanoseconds since the epoch, as `Timestamp(Nanosecond)` stores them. An `i64` of nanoseconds
+/// only reaches 1677-09-21 to 2262-04-11; a value outside that range used to panic and is now an
+/// error (#886). Microsecond columns, which most date and time types use, reach far wider.
+fn nanos_or_error(nanos: Option<i64>, value: impl std::fmt::Display) -> Result<i64> {
+    nanos.ok_or_else(|| {
+        anyhow::anyhow!(
+            "timestamp {value} is outside the range of a nanosecond timestamp \
+             (1677-09-21 to 2262-04-11); read it with microsecond precision instead, \
+             e.g. CAST(col AS TIMESTAMP(6)) on Oracle"
+        )
+        .into()
+    })
+}
+
+fn utc_nanos(value: DateTime<Utc>) -> Result<i64> {
+    nanos_or_error(value.timestamp_nanos_opt(), value)
 }
 
 impl ArrowAssoc for DateTime<Utc> {
@@ -241,7 +257,7 @@ impl ArrowAssoc for DateTime<Utc> {
 
     #[throws(ArrowDestinationError)]
     fn append(builder: &mut Self::Builder, value: DateTime<Utc>) {
-        builder.append_value(utc_nanos(value, DATETIME_OUT_OF_RANGE))
+        builder.append_value(utc_nanos(value)?)
     }
 
     fn field(header: &str) -> Field {
@@ -262,7 +278,7 @@ impl ArrowAssoc for Option<DateTime<Utc>> {
 
     #[throws(ArrowDestinationError)]
     fn append(builder: &mut Self::Builder, value: Option<DateTime<Utc>>) {
-        builder.append_option(value.map(|t| utc_nanos(t, DATETIME_OUT_OF_RANGE)))
+        builder.append_option(value.map(utc_nanos).transpose()?)
     }
 
     fn field(header: &str) -> Field {
@@ -323,10 +339,8 @@ fn naive_date_to_arrow(nd: NaiveDate) -> i32 {
     }
 }
 
-fn naive_datetime_to_arrow(nd: NaiveDateTime) -> i64 {
-    nd.and_utc()
-        .timestamp_nanos_opt()
-        .unwrap_or_else(|| panic!("out of range DateTime"))
+fn naive_datetime_to_arrow(nd: NaiveDateTime) -> Result<i64> {
+    nanos_or_error(nd.and_utc().timestamp_nanos_opt(), nd)
 }
 
 impl ArrowAssoc for Option<NaiveDate> {
@@ -371,7 +385,7 @@ impl ArrowAssoc for Option<NaiveDateTime> {
     }
 
     fn append(builder: &mut Self::Builder, value: Option<NaiveDateTime>) -> Result<()> {
-        builder.append_option(value.map(naive_datetime_to_arrow));
+        builder.append_option(value.map(naive_datetime_to_arrow).transpose()?);
         Ok(())
     }
 
@@ -392,7 +406,7 @@ impl ArrowAssoc for NaiveDateTime {
     }
 
     fn append(builder: &mut Self::Builder, value: NaiveDateTime) -> Result<()> {
-        builder.append_value(naive_datetime_to_arrow(value));
+        builder.append_value(naive_datetime_to_arrow(value)?);
         Ok(())
     }
 
@@ -523,6 +537,64 @@ impl ArrowAssoc for NaiveTimeWrapperMicro {
 
     fn field(header: &str) -> Field {
         Field::new(header, ArrowDataType::Time64(TimeUnit::Microsecond), false)
+    }
+}
+
+/// Arrow counts nanoseconds in an `i64`, which hold about 292 years of hours, minutes and seconds;
+/// Postgres's `infinity` (17+) doesn't fit either.
+fn interval_to_nano(value: IntervalMicro) -> Result<IntervalMonthDayNano> {
+    let nanoseconds = value.microseconds.checked_mul(1000).ok_or_else(|| {
+        anyhow::anyhow!(
+            "the interval {value:?} is out of range for Arrow, which counts its time part in \
+             nanoseconds; cast the column to text in the query"
+        )
+    })?;
+    Ok(IntervalMonthDayNano::new(
+        value.months,
+        value.days,
+        nanoseconds,
+    ))
+}
+
+impl ArrowAssoc for Option<IntervalMicro> {
+    type Builder = IntervalMonthDayNanoBuilder;
+
+    fn builder(nrows: usize) -> Self::Builder {
+        IntervalMonthDayNanoBuilder::with_capacity(nrows)
+    }
+
+    fn append(builder: &mut Self::Builder, value: Option<IntervalMicro>) -> Result<()> {
+        builder.append_option(value.map(interval_to_nano).transpose()?);
+        Ok(())
+    }
+
+    fn field(header: &str) -> Field {
+        Field::new(
+            header,
+            ArrowDataType::Interval(IntervalUnit::MonthDayNano),
+            true,
+        )
+    }
+}
+
+impl ArrowAssoc for IntervalMicro {
+    type Builder = IntervalMonthDayNanoBuilder;
+
+    fn builder(nrows: usize) -> Self::Builder {
+        IntervalMonthDayNanoBuilder::with_capacity(nrows)
+    }
+
+    fn append(builder: &mut Self::Builder, value: IntervalMicro) -> Result<()> {
+        builder.append_value(interval_to_nano(value)?);
+        Ok(())
+    }
+
+    fn field(header: &str) -> Field {
+        Field::new(
+            header,
+            ArrowDataType::Interval(IntervalUnit::MonthDayNano),
+            false,
+        )
     }
 }
 
@@ -709,6 +781,52 @@ impl_arrow_array_assoc!(Vec<Option<u32>>, ArrowDataType::UInt32, UInt32Builder);
 impl_arrow_array_assoc!(Vec<Option<u64>>, ArrowDataType::UInt64, UInt64Builder);
 impl_arrow_array_assoc!(Vec<Option<f32>>, ArrowDataType::Float32, Float32Builder);
 impl_arrow_array_assoc!(Vec<Option<f64>>, ArrowDataType::Float64, Float64Builder);
+
+/// Dates are stored as days since the epoch, so the list items need converting (#547).
+fn date_list_field(header: &str, nullable: bool) -> Field {
+    Field::new(
+        header,
+        ArrowDataType::LargeList(std::sync::Arc::new(Field::new_list_field(
+            ArrowDataType::Date32,
+            true,
+        ))),
+        nullable,
+    )
+}
+
+impl ArrowAssoc for Vec<Option<NaiveDate>> {
+    type Builder = LargeListBuilder<Date32Builder>;
+
+    fn builder(nrows: usize) -> Self::Builder {
+        LargeListBuilder::with_capacity(Date32Builder::new(), nrows)
+    }
+
+    fn append(builder: &mut Self::Builder, value: Self) -> Result<()> {
+        builder.append_value(value.into_iter().map(|d| d.map(naive_date_to_arrow)));
+        Ok(())
+    }
+
+    fn field(header: &str) -> Field {
+        date_list_field(header, false)
+    }
+}
+
+impl ArrowAssoc for Option<Vec<Option<NaiveDate>>> {
+    type Builder = LargeListBuilder<Date32Builder>;
+
+    fn builder(nrows: usize) -> Self::Builder {
+        LargeListBuilder::with_capacity(Date32Builder::new(), nrows)
+    }
+
+    fn append(builder: &mut Self::Builder, value: Self) -> Result<()> {
+        builder.append_option(value.map(|v| v.into_iter().map(|d| d.map(naive_date_to_arrow))));
+        Ok(())
+    }
+
+    fn field(header: &str) -> Field {
+        date_list_field(header, true)
+    }
+}
 
 #[cfg(test)]
 #[allow(clippy::duplicate_mod)]

@@ -34,6 +34,10 @@ mod postgres_arrowstream;
 mod sqlite_arrow;
 #[cfg(all(feature = "src_sqlite", feature = "dst_arrow"))]
 mod sqlite_arrowstream;
+#[cfg(all(feature = "src_tdengine", feature = "dst_arrow"))]
+mod tdengine_arrow;
+#[cfg(all(feature = "src_tdengine", feature = "dst_arrow"))]
+mod tdengine_arrowstream;
 #[cfg(all(feature = "src_trino", feature = "dst_arrow"))]
 mod trino_arrow;
 #[cfg(all(feature = "src_trino", feature = "dst_arrow"))]
@@ -95,6 +99,13 @@ pub use sqlite_arrow::{SQLiteArrowTransport, SQLiteArrowTransportError};
 pub use sqlite_arrowstream::{
     SQLiteArrowTransport as SQLiteArrowStreamTransport,
     SQLiteArrowTransportError as SQLiteArrowStreamTransportError,
+};
+#[cfg(all(feature = "src_tdengine", feature = "dst_arrow"))]
+pub use tdengine_arrow::{TDengineArrowTransport, TDengineArrowTransportError};
+#[cfg(all(feature = "src_tdengine", feature = "dst_arrow"))]
+pub use tdengine_arrowstream::{
+    TDengineArrowTransport as TDengineArrowStreamTransport,
+    TDengineArrowTransportError as TDengineArrowStreamTransportError,
 };
 #[cfg(all(feature = "src_trino", feature = "dst_arrow"))]
 pub use trino_arrow::{TrinoArrowTransport, TrinoArrowTransportError};

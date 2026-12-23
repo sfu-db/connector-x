@@ -155,21 +155,37 @@ fn datetime_utc_is_nanoseconds() {
     assert_eq!(arr.value(1), t.timestamp_nanos_opt().unwrap());
 }
 
+/// Outside the range of `i64` nanoseconds (years 1677..2262) a timestamp is an error, not a
+/// panic (#886), for `DateTime<Utc>` and `NaiveDateTime`, nullable or not.
 #[test]
-fn datetime_utc_outside_nanosecond_range_panics() {
-    // i64 nanoseconds only reach years 1677..2262.
-    let t = Utc.with_ymd_and_hms(3000, 1, 1, 0, 0, 0).unwrap();
-    for result in [
-        std::panic::catch_unwind(|| build(vec![t])),
-        std::panic::catch_unwind(|| build(vec![Some(t)])),
-    ] {
-        let panic = result.expect_err("expected an out-of-range timestamp to panic");
-        let message = panic
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| panic.downcast_ref::<String>().map(String::as_str));
-        assert_eq!(message, Some(DATETIME_OUT_OF_RANGE));
+fn timestamps_outside_nanosecond_range_are_errors() {
+    fn append_err<T: ArrowAssoc>(v: T) -> String {
+        let mut builder = T::builder(1);
+        T::append(&mut builder, v)
+            .expect_err("expected an out-of-range timestamp to be an error")
+            .to_string()
     }
+    for year in [1000, 3000, 9999] {
+        let utc = Utc.with_ymd_and_hms(year, 1, 1, 0, 0, 0).unwrap();
+        let naive = utc.naive_utc();
+        for message in [
+            append_err(utc),
+            append_err(Some(utc)),
+            append_err(naive),
+            append_err(Some(naive)),
+        ] {
+            assert!(message.contains(&format!("{year}-01-01")), "{message}");
+            assert!(message.contains("1677-09-21 to 2262-04-11"), "{message}");
+        }
+    }
+    // The edges of the range and NULLs still work.
+    let last = chrono::DateTime::from_timestamp_nanos(i64::MAX);
+    let first = chrono::DateTime::from_timestamp_nanos(i64::MIN);
+    check::<Option<DateTime<Utc>>>(vec![Some(first), None, Some(last)], 1);
+    check::<Option<NaiveDateTime>>(
+        vec![Some(first.naive_utc()), None, Some(last.naive_utc())],
+        1,
+    );
 }
 
 #[test]
@@ -286,6 +302,28 @@ fn naive_time_micro_wrapper_truncates_to_microseconds() {
         .downcast_ref::<Time64MicrosecondArray>()
         .unwrap();
     assert_eq!(arr.value(1), 1_000_002);
+}
+
+#[test]
+fn interval_is_months_days_and_nanoseconds() {
+    let iv = |microseconds| IntervalMicro {
+        months: 14,
+        days: -3,
+        microseconds,
+    };
+    let expected = IntervalMonthDayNano::new(14, -3, 5_000);
+    let arr = check::<IntervalMicro>(vec![iv(5)], 0);
+    let arr = arr.as_primitive::<arrow::datatypes::IntervalMonthDayNanoType>();
+    assert_eq!(arr.value(0), expected);
+
+    let arr = check::<Option<IntervalMicro>>(vec![None, Some(iv(5))], 1);
+    let arr = arr.as_primitive::<arrow::datatypes::IntervalMonthDayNanoType>();
+    assert_eq!(arr.value(1), expected);
+
+    // Microseconds that don't fit Arrow's nanoseconds are an error, not a wrong value.
+    let mut builder = IntervalMicro::builder(1);
+    let err = IntervalMicro::append(&mut builder, iv(i64::MAX)).unwrap_err();
+    assert!(err.to_string().contains("out of range"), "{err}");
 }
 
 fn list(arr: &ArrayRef) -> &LargeListArray {

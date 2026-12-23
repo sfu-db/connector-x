@@ -2,13 +2,14 @@
 
 use crate::destinations::arrowstream::{
     typesystem::{
-        ArrowTypeSystem, DateTimeWrapperMicro, NaiveDateTimeWrapperMicro, NaiveTimeWrapperMicro,
+        ArrowTypeSystem, DateTimeWrapperMicro, IntervalMicro, NaiveDateTimeWrapperMicro,
+        NaiveTimeWrapperMicro,
     },
     ArrowDestination, ArrowDestinationError,
 };
 use crate::sources::postgres::{
-    BinaryProtocol, CSVProtocol, CursorProtocol, PostgresSource, PostgresSourceError,
-    PostgresTypeSystem, SimpleProtocol,
+    BinaryProtocol, CSVProtocol, CursorProtocol, PgInterval, PostgresSource, PostgresSourceError,
+    PostgresTypeSystem, SimpleProtocol, Wkb,
 };
 use crate::typesystem::TypeConversion;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
@@ -58,26 +59,28 @@ macro_rules! impl_postgres_transport {
                 { Int8[i64]                          => Int64[i64]                         | conversion auto   }
                 { UInt4[u32]                         => UInt64[u64]                        | conversion auto   }
                 { Bool[bool]                         => Boolean[bool]                      | conversion auto   }
-                { Text[&'r str]                      => LargeUtf8[String]                  | conversion owned  }
-                { BpChar[&'r str]                    => LargeUtf8[String]                  | conversion none   }
-                { VarChar[&'r str]                   => LargeUtf8[String]                  | conversion none   }
-                { Name[&'r str]                      => LargeUtf8[String]                  | conversion none   }
-                { Enum[&'r str]                      => LargeUtf8[String]                  | conversion none   }
+                { Text[&'r str]                      => LargeUtf8[&'r str]                  | conversion auto   }
+                { BpChar[&'r str]                    => LargeUtf8[&'r str]                  | conversion none   }
+                { VarChar[&'r str]                   => LargeUtf8[&'r str]                  | conversion none   }
+                { Name[&'r str]                      => LargeUtf8[&'r str]                  | conversion none   }
+                { Enum[&'r str]                      => LargeUtf8[&'r str]                  | conversion none   }
                 { Timestamp[NaiveDateTime]           => Date64Micro[NaiveDateTimeWrapperMicro] | conversion option }
                 { Date[NaiveDate]                    => Date32[NaiveDate]                  | conversion auto   }
                 { Time[NaiveTime]                    => Time64Micro[NaiveTimeWrapperMicro] | conversion option }
+                { Interval[PgInterval]               => Interval[IntervalMicro]            | conversion option }
                 { TimestampTz[DateTime<Utc>]         => DateTimeTzMicro[DateTimeWrapperMicro] | conversion option }
                 { UUID[Uuid]                         => LargeUtf8[String]                  | conversion option }
-                { Char[&'r str]                      => LargeUtf8[String]                  | conversion none   }
+                { Char[&'r str]                      => LargeUtf8[&'r str]                  | conversion none   }
                 { ByteA[Vec<u8>]                     => LargeBinary[Vec<u8>]               | conversion auto   }
                 { JSON[Value]                        => LargeUtf8[String]                  | conversion option }
                 { JSONB[Value]                       => LargeUtf8[String]                  | conversion none   }
                 { Inet[IpInet]                       => LargeUtf8[String]                  | conversion none   }
-                { Range[&'r str]                     => LargeUtf8[String]                  | conversion none   }
-                { TsVector[&'r str]                  => LargeUtf8[String]                  | conversion none   }
+                { Range[&'r str]                     => LargeUtf8[&'r str]                  | conversion none   }
+                { TsVector[&'r str]                  => LargeUtf8[&'r str]                  | conversion none   }
                 { BoolArray[Vec<Option<bool>>]       => BoolArray[Vec<Option<bool>>]       | conversion auto   }
                 { VarcharArray[Vec<Option<String>>]  => Utf8Array[Vec<Option<String>>]     | conversion auto   }
                 { TextArray[Vec<Option<String>>]     => Utf8Array[Vec<Option<String>>]     | conversion none   }
+                { DateArray[Vec<Option<NaiveDate>>] => Date32Array[Vec<Option<NaiveDate>>] | conversion auto   }
                 { Int2Array[Vec<Option<i16>>]        => Int16Array[Vec<Option<i16>>]       | conversion auto   }
                 { Int4Array[Vec<Option<i32>>]        => Int32Array[Vec<Option<i32>>]       | conversion auto   }
                 { Int8Array[Vec<Option<i64>>]        => Int64Array[Vec<Option<i64>>]       | conversion auto   }
@@ -88,6 +91,7 @@ macro_rules! impl_postgres_transport {
                 { HalfVec[HalfVector]                => Float32Array[Vec<Option<f32>>]     | conversion option }
                 { Bit[Bit]                           => LargeBinary[Vec<u8>]               | conversion option }
                 { SparseVec[SparseVector]            => Float32Array[Vec<Option<f32>>]     | conversion option }
+                { Geometry[Wkb]                      => LargeBinary[Vec<u8>]               | conversion option }
             }
         );
     }
@@ -158,6 +162,16 @@ impl<P, C> TypeConversion<NaiveDateTime, NaiveDateTimeWrapperMicro>
     }
 }
 
+impl<P, C> TypeConversion<PgInterval, IntervalMicro> for PostgresArrowTransport<P, C> {
+    fn convert(val: PgInterval) -> IntervalMicro {
+        IntervalMicro {
+            months: val.months,
+            days: val.days,
+            microseconds: val.microseconds,
+        }
+    }
+}
+
 impl<P, C> TypeConversion<NaiveTime, NaiveTimeWrapperMicro> for PostgresArrowTransport<P, C> {
     fn convert(val: NaiveTime) -> NaiveTimeWrapperMicro {
         NaiveTimeWrapperMicro(val)
@@ -167,5 +181,11 @@ impl<P, C> TypeConversion<NaiveTime, NaiveTimeWrapperMicro> for PostgresArrowTra
 impl<P, C> TypeConversion<DateTime<Utc>, DateTimeWrapperMicro> for PostgresArrowTransport<P, C> {
     fn convert(val: DateTime<Utc>) -> DateTimeWrapperMicro {
         DateTimeWrapperMicro(val)
+    }
+}
+
+impl<P, C> TypeConversion<Wkb, Vec<u8>> for PostgresArrowTransport<P, C> {
+    fn convert(val: Wkb) -> Vec<u8> {
+        val.0
     }
 }

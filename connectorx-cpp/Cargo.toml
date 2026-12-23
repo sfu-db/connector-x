@@ -37,4 +37,5 @@ srcs = [
   "connectorx/src_bigquery",
   "connectorx/src_trino",
   "connectorx/src_clickhouse",
+  "connectorx/src_tdengine",
 ]

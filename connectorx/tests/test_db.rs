@@ -18,11 +18,13 @@ use testcontainers::{
 };
 
 static POSTGRES_URL_CACHE: OnceLock<Result<String, String>> = OnceLock::new();
+static POSTGIS_URL_CACHE: OnceLock<Result<String, String>> = OnceLock::new();
 static MYSQL_INIT: Once = Once::new();
 static MSSQL_INIT: Once = Once::new();
 static TRINO_INIT: Once = Once::new();
 static CLICKHOUSE_INIT: Once = Once::new();
 static ORACLE_INIT: Once = Once::new();
+static TDENGINE_INIT: Once = Once::new();
 
 fn scripts_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../scripts")
@@ -107,6 +109,80 @@ pub fn postgres_url() -> String {
         Ok(url) => url.clone(),
         Err(msg) => panic!("{msg}", msg = msg),
     }
+}
+
+/// A PostGIS server seeded with `scripts/postgis.sql`: `POSTGIS_URL` if set, else a
+/// testcontainer. Separate from [`postgres_url`] because the pgvector image it uses has no
+/// PostGIS. `Err` when neither is available, so callers can skip.
+#[cfg(feature = "src_postgres")]
+pub fn postgis_url() -> Result<String, String> {
+    if let Ok(url) = env::var("POSTGIS_URL") {
+        return Ok(url);
+    }
+
+    POSTGIS_URL_CACHE
+        .get_or_init(|| {
+            let sock = PathBuf::from("/var/run/docker.sock");
+            if !sock.exists() {
+                return Err(format!(
+                    "postgis testcontainer unavailable: docker socket not found at {}. Start Docker or set POSTGIS_URL.",
+                    sock.display()
+                ));
+            }
+
+            // The official image is amd64 only; imresamu/postgis is the same build for arm64 too.
+            let repo = if cfg!(target_arch = "aarch64") {
+                "imresamu/postgis"
+            } else {
+                "postgis/postgis"
+            };
+            let init_script = scripts_dir().join("postgis.sql");
+            let image = GenericImage::new(repo, "17-3.5")
+                .with_exposed_port(5432.tcp())
+                .with_wait_for(WaitFor::message_on_stdout(
+                    "database system is ready to accept connections",
+                ))
+                .with_startup_timeout(Duration::from_secs(180))
+                .with_env_var("POSTGRES_USER", "postgres")
+                .with_env_var("POSTGRES_PASSWORD", "postgres")
+                .with_env_var("POSTGRES_DB", "postgres")
+                .with_mount(Mount::bind_mount(
+                    init_script.to_string_lossy().into_owned(),
+                    "/docker-entrypoint-initdb.d/zz_postgis.sql".to_string(),
+                ));
+
+            let container = image
+                .start()
+                .map_err(|e| format!("start postgis testcontainer: {e}"))?;
+            let host = container
+                .get_host()
+                .map_err(|e| format!("get postgis container host: {e}"))?
+                .to_string();
+            let port = container
+                .get_host_port_ipv4(5432)
+                .map_err(|e| format!("get postgis exposed port: {e}"))?;
+            let url = format!("postgresql://postgres:postgres@{host}:{port}/postgres");
+
+            // The entrypoint logs "ready" for its temporary init server too; wait for the seed
+            // data to be there over TCP.
+            let deadline = Instant::now() + Duration::from_secs(120);
+            loop {
+                let ready = postgres::Client::connect(&url, postgres::NoTls)
+                    .and_then(|mut c| c.simple_query("SELECT 1 FROM postgis_types LIMIT 1"));
+                match ready {
+                    Ok(_) => break,
+                    Err(e) if Instant::now() >= deadline => {
+                        return Err(format!("postgis testcontainer not ready: {e}"))
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(500)),
+                }
+            }
+
+            // Keep the container alive for the test process lifetime.
+            std::mem::forget(container);
+            Ok(url)
+        })
+        .clone()
 }
 
 #[cfg(feature = "src_mysql")]
@@ -418,4 +494,70 @@ EXIT;\n"
     });
 
     env::var("ORACLE_URL").expect("ORACLE_URL must be set")
+}
+
+/// Run the statements of `scripts/tdengine.sql` (one per `;`) against `url`, retrying while a
+/// freshly started server is not ready yet.
+#[cfg(feature = "src_tdengine")]
+fn seed_tdengine(url: &str) {
+    use connectorx::sources::tdengine::TDengineClient;
+
+    let client = TDengineClient::from_url(&url::Url::parse(url).expect("parse TDengine URL"))
+        .expect("build TDengine client");
+    let script = fs::read_to_string(scripts_dir().join("tdengine.sql")).expect("read tdengine.sql");
+    let statements = script
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let deadline = Instant::now() + Duration::from_secs(180);
+    for statement in statements
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        loop {
+            match client.query(statement) {
+                Ok(_) => break,
+                Err(e) if Instant::now() < deadline => {
+                    eprintln!("TDengine not ready ({e}), retrying: {statement}");
+                    thread::sleep(Duration::from_secs(1));
+                }
+                Err(e) => panic!("TDengine seed statement failed: {statement}: {e}"),
+            }
+        }
+    }
+}
+
+/// URL of a TDengine server (taosAdapter) with `scripts/tdengine.sql` loaded: `TDENGINE_URL`
+/// when set, otherwise a `tdengine/tdengine` container started for the test run. The script
+/// drops and recreates the `cx_test` and `cx_test_ns` databases.
+#[cfg(feature = "src_tdengine")]
+pub fn tdengine_url() -> String {
+    TDENGINE_INIT.call_once(|| {
+        if let Ok(url) = env::var("TDENGINE_URL") {
+            seed_tdengine(&url);
+            return;
+        }
+
+        let image = GenericImage::new("tdengine/tdengine", "latest")
+            .with_exposed_port(6041.tcp())
+            .with_startup_timeout(Duration::from_secs(180));
+        let container = image.start().expect("start tdengine testcontainer");
+        let host = container
+            .get_host()
+            .expect("get tdengine container host")
+            .to_string();
+        let port = container
+            .get_host_port_ipv4(6041)
+            .expect("get tdengine exposed port");
+        wait_for_tcp_ready(&host, port, Duration::from_secs(120), "tdengine");
+
+        let url = format!("taos://root:taosdata@{host}:{port}");
+        seed_tdengine(&url);
+        env::set_var("TDENGINE_URL", url);
+        std::mem::forget(container);
+    });
+
+    env::var("TDENGINE_URL").expect("TDENGINE_URL must be set")
 }

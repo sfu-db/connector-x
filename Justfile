@@ -38,6 +38,7 @@ test-ci:
     cargo test --features src_mysql --features dst_arrow --test test_mysql
     cargo test --features src_clickhouse --features dst_arrow --test test_clickhouse
     cargo test --features src_trino --features dst_arrow --test test_trino
+    cargo test --features src_tdengine --features dst_arrow --test test_tdengine
 
 # Coverage is split into a unit and an integration report so each shows up
 # separately in Codecov. Both stay under cargo-llvm-cov's instrumented build
@@ -87,6 +88,8 @@ coverage-integration:
     just _reap-test-containers
     cargo llvm-cov --no-report --features src_trino --features dst_arrow --test test_trino
     just _reap-test-containers
+    cargo llvm-cov --no-report --features src_tdengine --features dst_arrow --test test_tdengine
+    just _reap-test-containers
     cargo llvm-cov report --lcov --output-path lcov-integration.info
 
 # Check that each source/destination feature compiles on its own without warnings (CI)
@@ -99,6 +102,7 @@ test-feature-gate:
     cargo clippy --features src_oracle -- -D warnings
     cargo clippy --features src_trino -- -D warnings
     cargo clippy --features src_clickhouse -- -D warnings
+    cargo clippy --features src_tdengine -- -D warnings
     cargo clippy --features dst_arrow -- -D warnings
     cargo c --features all --test test_mssql
 

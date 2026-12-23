@@ -201,6 +201,21 @@ pub enum ConnectorXOutError {
     #[error(transparent)]
     TrinoArrowStreamTransportError(#[from] crate::transports::TrinoArrowStreamTransportError),
 
+    /// Error from the TDengine source.
+    #[cfg(feature = "src_tdengine")]
+    #[error(transparent)]
+    TDengineSourceError(#[from] crate::sources::tdengine::TDengineSourceError),
+
+    /// Error from the TDengine to Arrow transport.
+    #[cfg(all(feature = "src_tdengine", feature = "dst_arrow"))]
+    #[error(transparent)]
+    TDengineArrowTransportError(#[from] crate::transports::TDengineArrowTransportError),
+
+    /// Error from the TDengine to streaming Arrow transport.
+    #[cfg(all(feature = "src_tdengine", feature = "dst_arrow"))]
+    #[error(transparent)]
+    TDengineArrowStreamTransportError(#[from] crate::transports::TDengineArrowStreamTransportError),
+
     /// Error from the ClickHouse source.
     #[cfg(feature = "src_clickhouse")]
     #[error(transparent)]

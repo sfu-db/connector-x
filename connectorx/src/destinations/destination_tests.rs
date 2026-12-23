@@ -3,7 +3,9 @@
 // `ArrowTypeSystem` API (one collects batches in a Vec, the other streams them
 // through a channel); both include this file with `#[path]`.
 
-use super::typesystem::{DateTimeWrapperMicro, NaiveDateTimeWrapperMicro, NaiveTimeWrapperMicro};
+use super::typesystem::{
+    DateTimeWrapperMicro, IntervalMicro, NaiveDateTimeWrapperMicro, NaiveTimeWrapperMicro,
+};
 use super::{ArrowDestination, ArrowTypeSystem};
 use crate::data_order::DataOrder;
 use crate::destinations::{Consume, Destination, DestinationPartition};
@@ -63,6 +65,15 @@ macro_rules! for_each_variant {
             NaiveTimeWrapperMicro,
             NaiveTimeWrapperMicro(nt())
         );
+        $m!(
+            Interval,
+            IntervalMicro,
+            IntervalMicro {
+                months: 1,
+                days: 2,
+                microseconds: 3
+            }
+        );
         $m!(DateTimeTz, DateTime<Utc>, ts());
         $m!(
             DateTimeTzMicro,
@@ -87,6 +98,11 @@ macro_rules! for_each_variant {
             DecimalArray,
             Vec<Option<Decimal>>,
             vec![Some(Decimal::ONE), None]
+        );
+        $m!(
+            Date32Array,
+            Vec<Option<NaiveDate>>,
+            vec![NaiveDate::from_ymd_opt(2024, 2, 29), None]
         );
     };
 }
@@ -125,6 +141,7 @@ fn every_variant_is_listed() {
         | ArrowTypeSystem::Date64Micro(_)
         | ArrowTypeSystem::Time64(_)
         | ArrowTypeSystem::Time64Micro(_)
+        | ArrowTypeSystem::Interval(_)
         | ArrowTypeSystem::DateTimeTz(_)
         | ArrowTypeSystem::DateTimeTzMicro(_)
         | ArrowTypeSystem::BoolArray(_)
@@ -138,7 +155,8 @@ fn every_variant_is_listed() {
         | ArrowTypeSystem::Float32Array(_)
         | ArrowTypeSystem::Float64Array(_)
         | ArrowTypeSystem::DecimalArray(_)
-        | ArrowTypeSystem::DecimalPS(_) => covered(t),
+        | ArrowTypeSystem::DecimalPS(_)
+        | ArrowTypeSystem::Date32Array(_) => covered(t),
     };
     assert!(all(ArrowTypeSystem::DecimalArray(true)));
     assert!(all(ArrowTypeSystem::DecimalPS(false)));
