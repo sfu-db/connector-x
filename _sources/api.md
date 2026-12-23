@@ -3,7 +3,7 @@ ConnectorX enables you to run the SQL query, load data from databases into a Pan
 
 ## API
 ```python
-connectorx.read_sql(conn: Union[str, Dict[str, str]], query: Union[List[str], str], *, return_type: str = "pandas", protocol: str = "binary", partition_on: Optional[str] = None, partition_range: Optional[Tuple[int, int]] = None, partition_num: Optional[int] = None)
+connectorx.read_sql(conn: Union[str, Dict[str, str]], query: Union[List[str], str], *, return_type: str = "pandas", protocol: str = "binary", partition_on: Optional[str] = None, partition_range: Optional[Tuple[int, int]] = None, partition_num: Optional[int] = None, params: Optional[Sequence[Union[str, int, float, bool, None]]] = None)
 ```
 
 ## Parameters
@@ -18,7 +18,23 @@ connectorx.read_sql(conn: Union[str, Dict[str, str]], query: Union[List[str], st
 - `index_col: Optional[str]`: The index column to set for the result dataframe. Only applicable when `return_type` is `pandas`, `modin` or `dask`. 
 - `pre_execution_query: Optional[Union[str, List[str]]]`: SQL query or list of SQL queries executed before main query. Can be used to set runtime configurations using SET statements (on Oracle: `ALTER SESSION` statements or PL/SQL blocks). Only applicable for source "Postgres", "MySQL", "Oracle" and "MsSQL"
 - `source_options: Optional[MsSqlOptions]`: Database-specific options that are not part of the connection string. Currently `connectorx.MsSqlOptions` for source "MsSQL", e.g. `MsSqlOptions(access_token=token)` to authenticate with a Microsoft Entra ID (Azure AD) access token with the default `mssql-tds` driver. See [MsSQL](./databases/mssql.md#microsoft-entra-id-access-token).
+- `params: Optional[Sequence[Union[str, int, float, bool, None]]]`: Values for the placeholders in the query. See [Query parameters](#query-parameters).
 - `batch_size: Optional[int]`: The maximum number of rows of each batch when `return_type` is `arrow_stream` or `arrow_c_stream`.
+
+## Query parameters
+Pass values that come from elsewhere, such as user input, with `params` instead of formatting them into the query, which allows SQL injection:
+
+```python
+cx.read_sql(postgres_url, "SELECT * FROM users WHERE name = $1 AND age > $2", params=[name, 18])
+cx.read_sql(mysql_url, "SELECT * FROM users WHERE name = ? AND age > ?", params=[name, 18])
+```
+
+- Placeholders are `$1`, `$2`, ... for PostgreSQL, Redshift and Vertica, where one can be used repeatedly, and `?` for SQLite, MySQL, SQL Server, Oracle, BigQuery, Trino and ClickHouse. DuckDB, TDengine and federated queries don't support parameters.
+- A placeholder stands for one value: not for a table or column name, nor for a list. Write `IN ($1, $2)` with one placeholder per value.
+- Values are `str`, `int` (64 bits), `float`, `bool` or `None`. Pass others, such as dates and decimals, as a `str` and cast it in the query: `CAST(? AS DATE)`.
+- ConnectorX writes the values into the query as literals that cannot end early, rather than sending them separately. So they are visible wherever the query is, such as in the database's logs, in error messages, and in the queries that `partition_sql` returns, and a database's limit on the length of a literal applies (4000 bytes on Oracle).
+- With parameters, a PostgreSQL or MySQL query can't contain a backslash directly before a quote, because its meaning depends on the server's settings.
+- `partition_sql`, `get_meta` and `read_sql_pandas` take `params` too. With a list of queries, each one gets all the parameters. `pre_execution_query` gets none.
 
 ## Arrow without pyarrow
 `return_type="arrow_c_stream"` returns a `connectorx.ArrowStream`. It implements the [Arrow PyCapsule Interface](https://arrow.apache.org/docs/format/CDataInterface/PyCapsuleInterface.html) (`__arrow_c_stream__` and `__arrow_c_schema__`), so any library that accepts such objects can read the result directly, and pyarrow does not need to be installed:

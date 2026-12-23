@@ -245,7 +245,7 @@
 <a href=#245 id=245 data-nosnippet>245</a>}
 <a href=#246 id=246 data-nosnippet>246</a>
 <a href=#247 id=247 data-nosnippet>247</a><span class="doccomment">/// The byte offset of a tokenizer location, whose lines and columns count characters from 1.
-<a href=#248 id=248 data-nosnippet>248</a></span><span class="kw">fn </span>byte_offset(sql: <span class="kw-2">&amp;</span>str, location: Location) -&gt; <span class="prelude-ty">Option</span>&lt;usize&gt; {
+<a href=#248 id=248 data-nosnippet>248</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>byte_offset(sql: <span class="kw-2">&amp;</span>str, location: Location) -&gt; <span class="prelude-ty">Option</span>&lt;usize&gt; {
 <a href=#249 id=249 data-nosnippet>249</a>    <span class="kw">let </span>(<span class="kw-2">mut </span>line, <span class="kw-2">mut </span>column) = (<span class="number">1</span>, <span class="number">1</span>);
 <a href=#250 id=250 data-nosnippet>250</a>    <span class="kw">for </span>(offset, ch) <span class="kw">in </span>sql.char_indices() {
 <a href=#251 id=251 data-nosnippet>251</a>        <span class="kw">if </span>(line, column) == (location.line, location.column) {
