@@ -12,7 +12,7 @@ pub use self::errors::PostgresSourceError;
 pub use cidr_02::IpInet;
 pub use connection::rewrite_tls_args;
 pub use pgvector::{Bit, HalfVector, SparseVector, Vector};
-pub use typesystem::{PostgresTypePairs, PostgresTypeSystem};
+pub use typesystem::{PostgresTypePairs, PostgresTypeSystem, Wkb};
 
 use crate::constants::DB_BUFFER_SIZE;
 use crate::{
@@ -150,6 +150,68 @@ fn quote_ident(ident: &str) -> String {
     format!("\"{}\"", ident.replace('\"', "\"\""))
 }
 
+/// Decode a `bytea` value in text form, in either output format: hex (`\x01ff`, the PostgreSQL
+/// default) or escape (`\001\377`, used by Vertica and by PostgreSQL with `bytea_output = escape`).
+/// In escape format a byte is itself, a doubled backslash, or a backslash and three octal digits.
+#[throws(PostgresSourceError)]
+fn decode_bytea_text(text: &str) -> Vec<u8> {
+    if let Some(hex) = text.strip_prefix("\\x") {
+        return decode(hex)?;
+    }
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' {
+            out.push(bytes[i]);
+            i += 1;
+        } else if bytes.get(i + 1) == Some(&b'\\') {
+            out.push(b'\\');
+            i += 2;
+        } else {
+            match bytes.get(i + 1..i + 4) {
+                Some(&[a @ b'0'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7']) => {
+                    out.push((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0'));
+                    i += 4;
+                }
+                _ => throw!(anyhow!("invalid escape-format bytea value at byte {i}")),
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod bytea_text_tests {
+    use super::decode_bytea_text;
+
+    #[test]
+    fn decodes_hex_format() {
+        assert_eq!(decode_bytea_text("\\x0102ff").unwrap(), vec![1, 2, 255]);
+        assert_eq!(decode_bytea_text("\\x").unwrap(), Vec::<u8>::new());
+    }
+
+    /// Vertica (and PostgreSQL with `bytea_output = escape`) write bytea in escape format.
+    #[test]
+    fn decodes_escape_format() {
+        assert_eq!(
+            decode_bytea_text("\\001\\002\\377").unwrap(),
+            vec![1, 2, 255]
+        );
+        assert_eq!(decode_bytea_text("\\000").unwrap(), vec![0]);
+        assert_eq!(decode_bytea_text("a\\\\b").unwrap(), b"a\\b".to_vec());
+        assert_eq!(decode_bytea_text("\\\\A").unwrap(), b"\\A".to_vec());
+        assert_eq!(decode_bytea_text("").unwrap(), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn rejects_malformed_escapes() {
+        for bad in ["\\", "\\4", "\\12", "\\400", "\\08x", "a\\q"] {
+            assert!(decode_bytea_text(bad).is_err(), "{bad:?}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod text_rewrite_tests {
     use super::{maybe_rewrite_text_query, quote_ident, PostgresTypeSystem};
@@ -229,7 +291,8 @@ where
     let dialect = PostgreSqlDialect {};
 
     let row = conn.query_one(count_query(query, &dialect)?.as_str(), &[])?;
-    let col_type = PostgresTypeSystem::from(row.columns()[0].type_());
+    let col = &row.columns()[0];
+    let col_type = PostgresTypeSystem::for_column(col.name(), col.type_())?;
     match col_type {
         PostgresTypeSystem::Int2(_) => convert_row::<i16>(&row) as usize,
         PostgresTypeSystem::Int4(_) => convert_row::<i32>(&row) as usize,
@@ -360,9 +423,14 @@ where
         let manager = PostgresConnectionManager::new(config.clone(), tls);
         // One connection more than the partitions, for the transaction that exports the shared
         // snapshot. It is opened only when there is more than one partition.
-        let pool = crate::sources::pool::builder(nconn + 1)
+        // tokio-postgres reads `connect_timeout` from the URL to bound each connect; the same
+        // timeout bounds the pool's wait for a connection.
+        let last_error = crate::sources::pool::LastError::default();
+        let pool = crate::sources::pool::builder(nconn + 1, config.get_connect_timeout().copied())
             .min_idle(Some(min_idle))
-            .build(manager)?;
+            .error_handler(Box::new(last_error.clone()))
+            .build(manager)
+            .map_err(|e| last_error.explain(e))?;
 
         Self {
             pool,
@@ -474,8 +542,12 @@ where
             .map(|col| (col.name().to_string(), col.type_().clone()))
             .unzip();
 
+        self.schema = names
+            .iter()
+            .zip(&pg_types)
+            .map(|(name, ty)| PostgresTypeSystem::for_column(name, ty))
+            .collect::<Result<_, _>>()?;
         self.names = names;
-        self.schema = pg_types.iter().map(PostgresTypeSystem::from).collect();
         self.pg_schema = self
             .schema
             .iter()
@@ -973,6 +1045,7 @@ impl_produce!(
     HalfVector,
     Bit,
     SparseVector,
+    Wkb,
     Vec<Option<bool>>,
     Vec<Option<i16>>,
     Vec<Option<i32>>,
@@ -981,6 +1054,7 @@ impl_produce!(
     Vec<Option<f32>>,
     Vec<Option<f64>>,
     Vec<Option<String>>,
+    Vec<Option<NaiveDate>>,
 );
 
 impl<'r> Produce<'r, Decimal> for PostgresBinarySourcePartitionParser<'_> {
@@ -1216,7 +1290,7 @@ macro_rules! impl_csv_produce {
     };
 }
 
-impl_csv_produce!(i8, i16, i32, i64, u32, f32, f64, Uuid, IpInet,);
+impl_csv_produce!(i8, i16, i32, i64, u32, f32, f64, Uuid, IpInet, Wkb,);
 
 macro_rules! impl_csv_vec_produce {
     ($($t: ty,)+) => {
@@ -1229,19 +1303,12 @@ macro_rules! impl_csv_vec_produce {
                     let (ridx, cidx) = self.next_loc()?;
                     let s = &self.rowbuf[ridx][cidx][..];
                     match s {
-                        "{}" => vec![],
-                        _ if s.len() < 3 => throw!(ConnectorXError::cannot_produce::<$t>(Some(s.into()))),
-                        s => s[1..s.len() - 1]
-                            .split(",")
-                            .map(|v| {
-                                if v == "NULL" {
-                                    Ok(None)
-                                } else {
-                                    match v.parse() {
-                                        Ok(v) => Ok(Some(v)),
-                                        Err(e) => Err(e).map_err(|_| ConnectorXError::cannot_produce::<$t>(Some(s.into())))
-                                    }
-                                }
+                        s => parse_pg_array(s)
+                            .ok_or_else(|| ConnectorXError::cannot_produce::<$t>(Some(s.into())))?
+                            .into_iter()
+                            .map(|v| match v {
+                                None => Ok(None),
+                                Some(v) => v.parse().map(Some).map_err(|_| ConnectorXError::cannot_produce::<$t>(Some(s.into()))),
                             })
                             .collect::<Result<Vec<Option<$t>>, ConnectorXError>>()?,
                     }
@@ -1257,20 +1324,13 @@ macro_rules! impl_csv_vec_produce {
                     let s = &self.rowbuf[ridx][cidx][..];
                     match s {
                         "" => None,
-                        "{}" => Some(vec![]),
-                        _ if s.len() < 3 => throw!(ConnectorXError::cannot_produce::<$t>(Some(s.into()))),
                         s => Some(
-                            s[1..s.len() - 1]
-                                .split(",")
-                                .map(|v| {
-                                    if v == "NULL" {
-                                        Ok(None)
-                                    } else {
-                                        match v.parse() {
-                                            Ok(v) => Ok(Some(v)),
-                                            Err(e) => Err(e).map_err(|_| ConnectorXError::cannot_produce::<$t>(Some(s.into())))
-                                        }
-                                    }
+                            parse_pg_array(s)
+                                .ok_or_else(|| ConnectorXError::cannot_produce::<$t>(Some(s.into())))?
+                                .into_iter()
+                                .map(|v| match v {
+                                    None => Ok(None),
+                                    Some(v) => v.parse().map(Some).map_err(|_| ConnectorXError::cannot_produce::<$t>(Some(s.into()))),
                                 })
                                 .collect::<Result<Vec<Option<$t>>, ConnectorXError>>()?,
                         ),
@@ -1281,7 +1341,7 @@ macro_rules! impl_csv_vec_produce {
     };
 }
 
-impl_csv_vec_produce!(i8, i16, i32, i64, f32, f64, Decimal, String,);
+impl_csv_vec_produce!(i8, i16, i32, i64, f32, f64, Decimal, String, NaiveDate,);
 
 impl Produce<'_, bool> for PostgresCSVSourceParser<'_> {
     type Error = PostgresSourceError;
@@ -1720,6 +1780,7 @@ impl_produce!(
     HalfVector,
     Bit,
     SparseVector,
+    Wkb,
     HashMap<String, Option<String>>,
     Vec<Option<bool>>,
     Vec<Option<String>>,
@@ -1729,6 +1790,7 @@ impl_produce!(
     Vec<Option<f32>>,
     Vec<Option<f64>>,
     Vec<Option<Decimal>>,
+    Vec<Option<NaiveDate>>,
 );
 
 impl<'r> Produce<'r, DateTime<Utc>> for PostgresRawSourceParser<'_> {
@@ -1964,7 +2026,7 @@ macro_rules! impl_simple_produce {
     };
 }
 
-impl_simple_produce!(i8, i16, i32, i64, u32, f32, f64, Uuid, IpInet,);
+impl_simple_produce!(i8, i16, i32, i64, u32, f32, f64, Uuid, IpInet, Wkb,);
 
 impl<'r> Produce<'r, bool> for PostgresSimpleSourceParser {
     type Error = PostgresSourceError;
@@ -2120,18 +2182,7 @@ impl<'r> Produce<'r, Vec<u8>> for PostgresSimpleSourceParser {
         let (ridx, cidx) = self.next_loc()?;
         let val = match &self.rows[ridx] {
             SimpleQueryMessage::Row(row) => match row.try_get(cidx)? {
-                Some(s) => {
-                    let mut res = s.chars();
-                    res.next();
-                    res.next();
-                    decode(
-                        res.enumerate()
-                            .fold(String::new(), |acc, (_i, c)| format!("{}{}", acc, c))
-                            .chars()
-                            .map(|c| c as u8)
-                            .collect::<Vec<u8>>(),
-                    )?
-                }
+                Some(s) => decode_bytea_text(s)?,
                 None => throw!(anyhow!("Cannot parse NULL in non-NULL column.")),
             },
             SimpleQueryMessage::CommandComplete(c) => {
@@ -2153,18 +2204,7 @@ impl<'r> Produce<'r, Option<Vec<u8>>> for PostgresSimpleSourceParser {
         let (ridx, cidx) = self.next_loc()?;
         let val = match &self.rows[ridx] {
             SimpleQueryMessage::Row(row) => match row.try_get(cidx)? {
-                Some(s) => {
-                    let mut res = s.chars();
-                    res.next();
-                    res.next();
-                    Some(decode(
-                        res.enumerate()
-                            .fold(String::new(), |acc, (_i, c)| format!("{}{}", acc, c))
-                            .chars()
-                            .map(|c| c as u8)
-                            .collect::<Vec<u8>>(),
-                    )?)
-                }
+                Some(s) => Some(decode_bytea_text(s)?),
                 None => None,
             },
             SimpleQueryMessage::CommandComplete(c) => {
@@ -2185,6 +2225,106 @@ fn rem_first_and_last(value: &str) -> &str {
     chars.as_str()
 }
 
+/// Split a one-dimensional Postgres array literal in text output format, e.g.
+/// `{a,NULL,"b,c","x\"y"}`, into its elements. Quoted elements are unescaped and
+/// an unquoted `NULL` is a NULL element. Returns `None` if `s` is not such a literal
+/// (including multi-dimensional arrays).
+fn parse_pg_array(s: &str) -> Option<Vec<Option<std::borrow::Cow<'_, str>>>> {
+    use std::borrow::Cow;
+
+    let inner = s.strip_prefix('{')?.strip_suffix('}')?;
+    let mut elems = vec![];
+    if inner.is_empty() {
+        return Some(elems);
+    }
+    let mut rest = inner;
+    loop {
+        let after;
+        if let Some(quoted) = rest.strip_prefix('"') {
+            let mut buf = String::new();
+            let mut chars = quoted.char_indices();
+            let end = loop {
+                match chars.next()? {
+                    (_, '\\') => buf.push(chars.next()?.1),
+                    (i, '"') => break i + 1,
+                    (_, c) => buf.push(c),
+                }
+            };
+            elems.push(Some(Cow::Owned(buf)));
+            after = &quoted[end..];
+        } else {
+            let end = rest.find(',').unwrap_or(rest.len());
+            let elem = &rest[..end];
+            if elem.is_empty() || elem.contains(['{', '}', '"', '\\']) {
+                return None;
+            }
+            elems.push(if elem.eq_ignore_ascii_case("NULL") {
+                None
+            } else {
+                Some(Cow::Borrowed(elem))
+            });
+            after = &rest[end..];
+        }
+        match after.strip_prefix(',') {
+            Some(next) => rest = next,
+            None if after.is_empty() => return Some(elems),
+            None => return None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod pg_array_tests {
+    use super::parse_pg_array;
+
+    fn parse(s: &str) -> Option<Vec<Option<String>>> {
+        parse_pg_array(s).map(|v| v.into_iter().map(|e| e.map(|e| e.into_owned())).collect())
+    }
+
+    #[test]
+    fn parses_text_arrays() {
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(parse("{}"), Some(vec![]));
+        assert_eq!(parse("{NULL}"), Some(vec![None]));
+        assert_eq!(
+            parse("{1,-2,NULL}"),
+            Some(vec![some("1"), some("-2"), None])
+        );
+        assert_eq!(
+            parse(r#"{a,NULL,"b,c","x\"y","back\\slash","{br}ace","NULL",""," sp "}"#),
+            Some(vec![
+                some("a"),
+                None,
+                some("b,c"),
+                some("x\"y"),
+                some("back\\slash"),
+                some("{br}ace"),
+                some("NULL"),
+                some(""),
+                some(" sp "),
+            ])
+        );
+        assert_eq!(parse("{ünï,👨‍🍳}"), Some(vec![some("ünï"), some("👨‍🍳")]));
+    }
+
+    #[test]
+    fn rejects_malformed_or_nested_arrays() {
+        for bad in [
+            "",
+            "a",
+            "{",
+            "{a",
+            "{a,}",
+            "{,a}",
+            r#"{"a}"#,
+            r#"{"a"b}"#,
+            "{{a},{b}}",
+        ] {
+            assert_eq!(parse(bad), None, "{bad:?}");
+        }
+    }
+}
+
 macro_rules! impl_simple_vec_produce {
     ($($t: ty,)+) => {
         $(
@@ -2198,17 +2338,14 @@ macro_rules! impl_simple_vec_produce {
                         SimpleQueryMessage::Row(row) => match row.try_get(cidx)? {
                             Some(s) => match s{
                                 "" => throw!(anyhow!("Cannot parse NULL in non-NULL column.")),
-                                "{}" => vec![],
-                                _ => rem_first_and_last(s).split(",").map(|v| {
-                                    if v == "NULL" {
-                                        Ok(None)
-                                    } else {
-                                        match v.parse() {
-                                            Ok(v) => Ok(Some(v)),
-                                            Err(e) => Err(e).map_err(|_| ConnectorXError::cannot_produce::<Vec<$t>>(Some(s.into())))
-                                        }
-                                    }
-                                }).collect::<Result<Vec<Option<$t>>, ConnectorXError>>()?
+                                _ => parse_pg_array(s)
+                                    .ok_or_else(|| ConnectorXError::cannot_produce::<Vec<$t>>(Some(s.into())))?
+                                    .into_iter()
+                                    .map(|v| match v {
+                                        None => Ok(None),
+                                        Some(v) => v.parse().map(Some).map_err(|_| ConnectorXError::cannot_produce::<Vec<$t>>(Some(s.into()))),
+                                    })
+                                    .collect::<Result<Vec<Option<$t>>, ConnectorXError>>()?
                             },
                             None => throw!(anyhow!("Cannot parse NULL in non-NULL column.")),
                         },
@@ -2234,17 +2371,14 @@ macro_rules! impl_simple_vec_produce {
                         SimpleQueryMessage::Row(row) => match row.try_get(cidx)? {
                             Some(s) => match s{
                                 "" => None,
-                                "{}" => Some(vec![]),
-                                _ => Some(rem_first_and_last(s).split(",").map(|v| {
-                                    if v == "NULL" {
-                                        Ok(None)
-                                    } else {
-                                        match v.parse() {
-                                            Ok(v) => Ok(Some(v)),
-                                            Err(e) => Err(e).map_err(|_| ConnectorXError::cannot_produce::<Vec<$t>>(Some(s.into())))
-                                        }
-                                    }
-                                }).collect::<Result<Vec<Option<$t>>, ConnectorXError>>()?)
+                                _ => Some(parse_pg_array(s)
+                                    .ok_or_else(|| ConnectorXError::cannot_produce::<Vec<$t>>(Some(s.into())))?
+                                    .into_iter()
+                                    .map(|v| match v {
+                                        None => Ok(None),
+                                        Some(v) => v.parse().map(Some).map_err(|_| ConnectorXError::cannot_produce::<Vec<$t>>(Some(s.into()))),
+                                    })
+                                    .collect::<Result<Vec<Option<$t>>, ConnectorXError>>()?)
                             },
                             None => None,
                         },
@@ -2262,7 +2396,7 @@ macro_rules! impl_simple_vec_produce {
         )+
     };
 }
-impl_simple_vec_produce!(i16, i32, i64, f32, f64, Decimal, String,);
+impl_simple_vec_produce!(i16, i32, i64, f32, f64, Decimal, String, NaiveDate,);
 
 impl<'r> Produce<'r, Vec<Option<bool>>> for PostgresSimpleSourceParser {
     type Error = PostgresSourceError;

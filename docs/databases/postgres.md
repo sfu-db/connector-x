@@ -33,6 +33,25 @@ If the connection URL has no password, ConnectorX looks it up in the [libpq pass
 cx.read_sql('postgresql://username@server:port/database', query)  # password from ~/.pgpass
 ```
 
+Add `connect_timeout=<seconds>` to give up connecting sooner than the default 30 seconds, e.g. `postgresql://username:password@server:port/database?connect_timeout=5`. See [Connection timeout](../api.md#connection-timeout).
+
+### Unix sockets
+
+To connect over a Unix-domain socket (Linux and macOS), leave the host empty and give the
+socket's directory in the `host` parameter, as with libpq. The directory can also stand in for
+the host, percent-encoded. These two read through `/var/run/postgresql/.s.PGSQL.5432`:
+
+```py
+cx.read_sql('postgresql://username:password@/database?host=/var/run/postgresql', query)
+cx.read_sql('postgresql://username:password@%2Fvar%2Frun%2Fpostgresql:5432/database', query)
+```
+
+Add `port=` (or `@:port`) when the server's port isn't 5432; it picks the socket file
+`.s.PGSQL.<port>`. Unlike libpq, the directory must be given: there is no default socket
+directory. TLS options are ignored for a socket, as in libpq, so `sslmode=require` still connects.
+All protocols and partitioned reads work over a socket, and `binary` reads `COPY` output from it
+directly.
+
 ## Partitioning
 
 - **Without a partition column:** `partition_on="ctid"` splits a query that reads one table by ranges of the table's pages, so each connection reads its own share of the heap. No numeric column, no index and no MIN/MAX query is needed. It needs PostgreSQL 14 or later and a query of the form `SELECT ... FROM table [WHERE ...]`: no joins, subqueries in `FROM`, `DISTINCT`, `GROUP BY`, aggregates, window functions, `LIMIT` or `OFFSET`. It works on tables and materialized views; for a partitioned table, read its partitions.
@@ -81,6 +100,8 @@ cx.read_sql('postgresql://username@server:port/database', query)  # password fro
 | HalfVec         | object                    | list of f32                        |
 | Bit             | object                    |                                    |
 | SparseVec       | object                    | list of f32                        |
+| geometry (PostGIS)  | object                | bytes, EWKB; LargeBinary in Arrow  |
+| geography (PostGIS) | object                | bytes, EWKB; LargeBinary in Arrow  |
 | BOOL[]          | object                    | list of bool                       |
 | INT2[]          | object                    | list of i64                        |
 | INT4[]          | object                    | list of i64                        |
@@ -94,6 +115,25 @@ an explicit cast in the query. Binary, CSV, cursor, and simple protocols are
 supported. As with other string columns, the CSV protocol cannot distinguish an
 empty vector (`''::tsvector`) from `NULL`; use binary, cursor, or simple to preserve
 that distinction. `TSQUERY` and `TSVECTOR[]` are not supported.
+
+### PostGIS
+
+PostGIS `geometry` and `geography` columns are read as bytes holding the value as
+[EWKB](https://postgis.net/docs/using_postgis_dbmanagement.html#EWKB_EWKT): WKB that also
+carries the SRID, if the value has one. That is what PostGIS sends, so every protocol returns
+the same bytes, with no cast in the query. Shapely and GeoPandas read them directly:
+
+```py
+import geopandas
+
+df = cx.read_sql(conn, "SELECT id, geom FROM places")
+gdf = geopandas.GeoDataFrame(df, geometry=geopandas.GeoSeries.from_wkb(df["geom"]))
+```
+
+`shapely.from_wkb(df["geom"])` does the same without GeoPandas, and keeps the SRID
+(`shapely.get_srid`). To get plain WKB without the SRID, select `ST_AsBinary(geom)` instead,
+which is a `bytea` column. Arrow results are plain `LargeBinary` columns, without GeoArrow
+extension metadata.
 
 ## Performance (db.m6g.4xlarge RDS)
 

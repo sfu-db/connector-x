@@ -260,3 +260,140 @@ fn percent_encoded_windows_path_round_trips_through_the_url() {
     let decoded = urlencoding::decode(&conn.conn.as_str()[9..]).unwrap();
     assert_eq!(decoded, path);
 }
+
+/// A column declared `TEXT` that holds BLOB values (#439): bytes that are valid UTF-8 are read
+/// as text; other bytes are an error that names the column.
+#[test]
+fn text_column_with_blob_values() {
+    let db = TempDb::new(
+        "text_blob",
+        "CREATE TABLE oc (id INTEGER, raw_metadata TEXT);
+         INSERT INTO oc VALUES
+             (1, CAST('{\"a\": 1}' AS BLOB)),
+             (2, 'plain text'),
+             (3, NULL),
+             (4, x'e7b981e9ab94');",
+    );
+    let rb = read(&db, &["SELECT * FROM oc ORDER BY id"]);
+    assert_eq!(rb.schema().field(1).data_type(), &DataType::Utf8);
+    let col = rb.column(1).as_string::<i32>();
+    assert_eq!(col.value(0), "{\"a\": 1}");
+    assert_eq!(col.value(1), "plain text");
+    assert!(col.is_null(2));
+    assert_eq!(col.value(3), "繁體");
+
+    let db = TempDb::new(
+        "text_bad_blob",
+        "CREATE TABLE oc (id INTEGER, raw_metadata TEXT);
+         INSERT INTO oc VALUES (1, 'ok'), (2, x'ff00');",
+    );
+    let err = get_arrow(
+        &db.conn(),
+        None,
+        &[CXQuery::naked("SELECT * FROM oc ORDER BY id")],
+        None,
+    )
+    .err()
+    .expect("bytes that are not UTF-8 can't be text")
+    .to_string();
+    assert!(err.contains("raw_metadata"), "{err}");
+    assert!(err.contains("CAST(raw_metadata AS BLOB)"), "{err}");
+
+    // The suggested cast reads the same value as binary.
+    let rb = read(
+        &db,
+        &["SELECT id, CAST(raw_metadata AS BLOB) AS raw FROM oc ORDER BY id"],
+    );
+    assert_eq!(rb.column(1).as_binary::<i64>().value(1), &[0xff, 0x00]);
+}
+
+/// A JSON column is read as text, even when every value is NULL (#488), and
+/// numbers stored in it come back as their text.
+#[test]
+fn json_columns_are_text() {
+    let db = TempDb::new(
+        "json",
+        "CREATE TABLE records (name TEXT, access_list JSON, doc JSON);
+         INSERT INTO records VALUES
+             ('hi', NULL, '{\"a\": [1, 2]}'),
+             ('bye', NULL, 5),
+             ('yes', NULL, 1.5),
+             ('no', NULL, NULL);",
+    );
+    let rb = read(&db, &["SELECT * FROM records"]);
+    assert_eq!(rb.schema().field(1).data_type(), &DataType::Utf8);
+    assert_eq!(rb.schema().field(2).data_type(), &DataType::Utf8);
+    assert_eq!(rb.column(1).null_count(), 4);
+    let doc = rb.column(2).as_string::<i32>();
+    assert_eq!(doc.value(0), "{\"a\": [1, 2]}");
+    assert_eq!(doc.value(1), "5");
+    assert_eq!(doc.value(2), "1.5");
+    assert!(doc.is_null(3));
+}
+
+#[test]
+fn connect_timeout_is_split_off_the_path() {
+    let split = |conn| {
+        let (path, timeout) = split_connect_timeout(conn).unwrap();
+        (path.into_owned(), timeout.map(|t| t.as_secs()))
+    };
+    assert_eq!(split("/tmp/db.sqlite"), ("/tmp/db.sqlite".into(), None));
+    assert_eq!(
+        split("/tmp/db.sqlite?connect_timeout=5"),
+        ("/tmp/db.sqlite".into(), Some(5))
+    );
+    assert_eq!(
+        split("/tmp/db.sqlite?a=1&connect_timeout=5&b"),
+        ("/tmp/db.sqlite?a=1&b".into(), Some(5))
+    );
+    // Without the parameter, the string is left alone.
+    assert_eq!(split("/tmp/db?x=1"), ("/tmp/db?x=1".into(), None));
+    // 0 means "not set", as in libpq: the parameter is still taken off the path.
+    assert_eq!(
+        split("/tmp/db.sqlite?connect_timeout=0"),
+        ("/tmp/db.sqlite".into(), None)
+    );
+    for value in ["-3", "2.5"] {
+        let err = split_connect_timeout(&format!("db.sqlite?connect_timeout={value}"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("connect_timeout"), "{value}: {err}");
+    }
+}
+
+/// `connect_timeout` is not part of the file name, in a read or in partitioning.
+#[test]
+fn reads_with_connect_timeout() {
+    let db = TempDb::new(
+        "connect_timeout",
+        "CREATE TABLE t (id INTEGER, name TEXT); INSERT INTO t VALUES (1, 'a'), (2, 'b');",
+    );
+    let path = urlencoding::encode(&db.path()).into_owned();
+    let conn = SourceConn::try_from(format!("sqlite://{path}?connect_timeout=5").as_str()).unwrap();
+    let part = PartitionQuery::new("SELECT id, name FROM t", "id", None, None, 2);
+    let queries = partition(&part, &conn).unwrap();
+    let batches = get_arrow(&conn, Some("SELECT id, name FROM t".into()), &queries, None)
+        .unwrap()
+        .arrow()
+        .unwrap();
+    assert_eq!(all(&batches).num_rows(), 2);
+}
+
+/// A database that can't be opened fails after `connect_timeout`, not r2d2's default 30 s of
+/// retries, and the error says why it couldn't be opened (#710).
+#[test]
+fn connect_timeout_bounds_the_wait_for_a_connection() {
+    let path = std::env::temp_dir().join("connectorx_no_such_dir/db.sqlite");
+    let path = urlencoding::encode(&path.display().to_string()).into_owned();
+    let conn = SourceConn::try_from(format!("sqlite://{path}?connect_timeout=1").as_str()).unwrap();
+    let queries = [CXQuery::naked("SELECT 1")];
+    let start = std::time::Instant::now();
+    let Err(err) = get_arrow(&conn, None, &queries, None) else {
+        panic!("opening a file in a missing directory should fail");
+    };
+    let elapsed = start.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
+    let err = err.to_string();
+    assert!(err.contains("timed out waiting for connection"), "{err}");
+    assert!(err.contains("unable to open database file"), "{err}");
+}

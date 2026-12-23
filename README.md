@@ -128,6 +128,7 @@ For more planned data sources, please check out our [discussion](https://github.
 - [x] Oracle
 - [x] Big Query
 - [x] Trino
+- [x] Vertica 25.2+ (through postgres protocol)
 - [ ] ODBC (WIP)
 - [ ] ...
 

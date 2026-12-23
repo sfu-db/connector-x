@@ -48,12 +48,79 @@ its low-level types are not interchangeable with backend-specific types.
 ### Connection Parameters
 * By adding `trusted_connection=true` to connection uri parameter, windows authentication will be enabled. `yes` and `1` (in any case) are accepted too, the spellings ODBC and SQLAlchemy `mssql+pyodbc` URLs use. 
     * Example: `mssql://host:port/db?trusted_connection=true`
+* Windows domain logins (`DOMAIN\user`, written `DOMAIN%5Cuser` in the URL) use NTLM, which ConnectorX does not support with a username and password: such a URL is rejected before connecting. Use a SQL Server login, or `trusted_connection=true` without credentials in the URL to log in as the current Windows or Kerberos user. The one exception is the Tiberius driver on Windows (`cx.mssql_driver = "tiberius"`), which logs in to a domain account with NTLM.
 * By adding `encrypt=true` to connection uri parameter, SQLServer will use SSL encryption. 
     * Example: `mssql://host:port/db?encrypt=true&trusted_connection=true`
 * By adding `trust_server_certificate=true` to connection uri parameter, the SQLServer certificate will not be validated and it is accepted as-is. 
     * Example: `mssql://host:port/db?trust_server_certificate=true&encrypt=true`
 * By adding `trust_server_certificate_ca=/path/to/ca-cert.crt` to connection uri parameter, the SQLServer certificate will be validated against the given CA certificate in addition to the system-truststore.
     * Example: `mssql://host:port/db?encrypt=true&trust_server_certificate_ca=/path/to/ca-cert.crt`
+* By adding `connect_timeout=<seconds>` to connection uri parameter, connecting gives up after that many seconds instead of waiting up to 30 seconds for the connection pool. See [Connection timeout](../api.md#connection-timeout).
+    * Example: `mssql://host:port/db?connect_timeout=5`
+* `encoding_errors=strict|replace` chooses what happens to a `VARCHAR`, `CHAR` or `TEXT` value holding bytes that are not valid in its column's code page. See [Bytes invalid in a column's code page](#bytes-invalid-in-a-columns-code-page).
+    * Example: `mssql://host:port/db?encoding_errors=replace`
+
+### Bytes invalid in a column's code page
+
+SQL Server stores non-Unicode `VARCHAR`, `CHAR` and `TEXT` values as bytes in
+the code page of the column's collation, e.g. code page 950 (Big5) for
+`Chinese_Taiwan_Stroke_CI_AS`, and ConnectorX decodes them with that code page.
+SQL Server doesn't check those bytes, so a column can hold bytes the code page
+can't decode, typically UTF-8 or another encoding written by an application.
+The `encoding_errors` URL parameter says what to do with such a value, using
+the names of Python's `bytes.decode(errors=...)`:
+
+| `encoding_errors` | Effect |
+|:------------------|:-------|
+| `strict` (default) | The read fails with an error naming the column and its code page. No value is changed without notice. |
+| `replace` | Each invalid byte sequence becomes U+FFFD (`�`), like `bytes.decode(..., "replace")`. Valid text is unchanged. `mssql-tds` driver only. |
+
+The Tiberius driver decodes these values itself while parsing a row, so
+ConnectorX never sees the bytes: it supports `strict` only and rejects
+`replace`. It can't tell which column of a row failed either, so its error
+lists the result's non-Unicode columns with their collations and code pages.
+
+Other ways around the error:
+
+* Let SQL Server convert the value: `SELECT CAST(col AS NVARCHAR(100)) AS col ...`.
+  It substitutes `?` for, or drops, bytes it can't convert, so the result can
+  differ from `replace`.
+* Inspect the stored bytes with `CAST(col AS VARBINARY(100))`, and fix the data
+  or store it in `NVARCHAR` columns.
+
+### Microsoft Entra ID access token
+
+With the default `mssql-tds` driver, Azure SQL Database, Azure SQL Managed
+Instance and other Entra ID-enabled servers can be queried with a Microsoft
+Entra ID (formerly Azure AD) access token. The token is passed through
+`MsSqlOptions` and the `source_options` argument, never in the connection
+string:
+
+```py
+import connectorx as cx
+from azure.identity import DefaultAzureCredential
+
+token = DefaultAzureCredential().get_token("https://database.windows.net/.default").token
+options = cx.MsSqlOptions(access_token=token)
+conn = "mssql://myserver.database.windows.net:1433/mydb?encrypt=true"  # no username/password
+df = cx.read_sql(conn, "SELECT * FROM table", source_options=options)
+```
+
+* Pass the raw token string; ConnectorX handles the wire encoding.
+* `source_options` is also accepted by `get_meta`, `partition_sql` and `read_sql_pandas`.
+  `MsSqlOptions` can only be used with `mssql://` connections, and its `repr`
+  never shows the token.
+* The connection string must not contain a username or password, nor
+  `trusted_connection=true`; combining them with a token is an error.
+* Tokens expire (typically after 60–90 minutes). ConnectorX only uses the token
+  to open connections for the current call, so acquire a fresh token (or reuse
+  a cached, unexpired one from `azure-identity`) for each call.
+* The Tiberius driver (`cx.mssql_driver = "tiberius"`) does not support access
+  tokens and raises an error when one is given.
+* Rust users pass `SourceOptions::MsSql(MsSqlOptions::new().with_access_token(token))`
+  to `get_arrow_with_options`, `new_record_batch_iter_with_options` or
+  `partition_with_options`, or call `MsSQLSource::new_with_options` directly.
+  The existing functions without options are unchanged.
 
 ### `mssql-tds` backend details
 
@@ -83,6 +150,26 @@ Boolean values for `encrypt` and `trust_server_certificate` are case-insensitive
 
 `trust_server_certificate_ca` is rejected by the TDS backend: the driver's
 certificate-pinning option is not a substitute for CA validation.
+
+### Partitioning
+
+`partition_on` takes an integer or float column, or a `uniqueidentifier` column:
+
+```py
+cx.read_sql(conn, "SELECT * FROM orders", partition_on="order_guid", partition_num=8)
+```
+
+SQL Server does not sort GUIDs the way they read. For
+`b0b1b2b3-b4b5-b6b7-b8b9-b10b11b12b13b14b15` it compares the last group (`b10` to `b15`)
+first, then `b8 b9`, then `b7 b6`, `b5 b4` and `b3 b2 b1 b0`, bytes compared unsigned.
+ConnectorX reads `MIN` and `MAX` of the column, splits that range into `partition_num` equal
+ranges in this order, and reads each with `'<guid>' <= col AND col < '<guid>'`. Random
+(`NEWID()`) GUIDs spread evenly over the partitions, and so do sequential
+(`NEWSEQUENTIALID()`) ones generated since the server's machine last started. After a
+restart the sequence can start again from a lower value, so sequential GUIDs from several
+runs can leave some partitions larger than others. To skip the `MIN`/`MAX` query, give the range as two GUID strings, both included:
+`partition_range=("<min guid>", "<max guid>")`. As with numeric columns, rows whose partition
+column is NULL are not read.
 
 ### SQLServer-Pandas Type Mapping
 | SQLServer Type  |      Pandas Type            |  Comment                           |

@@ -29,12 +29,10 @@ use itertools::Itertools;
 use std::{
     any::Any,
     sync::{
-        mpsc::{channel, Receiver, Sender},
+        mpsc::{channel, sync_channel, Receiver, SendError, Sender, SyncSender},
         Arc,
     },
 };
-
-const DATETIME_OUT_OF_RANGE: &str = "out of range DateTime";
 
 type Builder = Box<dyn Any + Send>;
 type Builders = Vec<Builder>;
@@ -42,13 +40,32 @@ type Builders = Vec<Builder>;
 /// A finished batch, or the error that stopped a partition.
 type Message = OutResult<RecordBatch>;
 
+/// The sending side of the batch channel: unbounded, or bounded so that partition writers
+/// wait while the consumer is behind (#854).
+#[derive(Clone)]
+enum BatchSender {
+    Unbounded(Sender<Message>),
+    Bounded(SyncSender<Message>),
+}
+
+impl BatchSender {
+    /// Send `msg`, waiting for room if the channel is bounded and full. Fails once the
+    /// receiver is gone, also while waiting.
+    fn send(&self, msg: Message) -> std::result::Result<(), SendError<Message>> {
+        match self {
+            BatchSender::Unbounded(s) => s.send(msg),
+            BatchSender::Bounded(s) => s.send(msg),
+        }
+    }
+}
+
 /// Destination that sends Arrow record batches over a channel as partitions produce them.
 pub struct ArrowDestination {
     schema: Vec<ArrowTypeSystem>,
     names: Vec<String>,
     arrow_schema: Arc<Schema>,
     batch_size: usize,
-    sender: Option<Sender<Message>>,
+    sender: Option<BatchSender>,
     /// `None` once an error has been received: the partition writers then fail
     /// on their next send instead of buffering batches nobody will read.
     receiver: Option<Receiver<Message>>,
@@ -62,7 +79,7 @@ impl Default for ArrowDestination {
             names: vec![],
             arrow_schema: Arc::new(Schema::empty()),
             batch_size: RECORD_BATCH_SIZE,
-            sender: Some(tx),
+            sender: Some(BatchSender::Unbounded(tx)),
             receiver: Some(rx),
         }
     }
@@ -82,8 +99,39 @@ impl ArrowDestination {
             names: vec![],
             arrow_schema: Arc::new(Schema::empty()),
             batch_size,
-            sender: Some(tx),
+            sender: Some(BatchSender::Unbounded(tx)),
             receiver: Some(rx),
+        }
+    }
+
+    /// Hold at most `n` finished batches (at least one) that the consumer hasn't taken yet:
+    /// a partition writer with a full batch then waits until the consumer catches up, so
+    /// memory stays bounded however slow the consumer is (#854).
+    ///
+    /// Only for a consumer that reads while the partitions are written, as
+    /// [`ArrowBatchIter`](crate::arrow_batch_iter::ArrowBatchIter) does, which bounds the
+    /// channel by default. A caller that writes every partition before reading, e.g.
+    /// `Dispatcher::run` followed by [`ArrowDestination::arrow`], must keep the default
+    /// unbounded channel, or the writers wait forever. Call this before the destination
+    /// is partitioned; afterwards it has no effect.
+    pub fn with_max_buffered_batches(mut self, n: usize) -> Self {
+        self.set_max_buffered_batches(n);
+        self
+    }
+
+    fn set_max_buffered_batches(&mut self, n: usize) {
+        if self.sender.is_none() {
+            return; // already partitioned: the writers hold the old sender
+        }
+        let (tx, rx) = sync_channel(n.max(1));
+        self.sender = Some(BatchSender::Bounded(tx));
+        self.receiver = Some(rx);
+    }
+
+    /// Bound the channel to `n` batches unless a bound was already chosen.
+    pub(crate) fn bound_by_default(&mut self, n: usize) {
+        if matches!(self.sender, Some(BatchSender::Unbounded(_))) {
+            self.set_max_buffered_batches(n);
         }
     }
 }
@@ -204,7 +252,7 @@ pub struct ArrowPartitionWriter {
     batch_size: usize,
     /// Rows the next builders reserve; see [`ARROW_INITIAL_CAPACITY`].
     capacity: usize,
-    sender: Option<Sender<Message>>,
+    sender: Option<BatchSender>,
 }
 
 // unsafe impl Sync for ArrowPartitionWriter {}
@@ -215,7 +263,7 @@ impl ArrowPartitionWriter {
         schema: Vec<ArrowTypeSystem>,
         arrow_schema: Arc<Schema>,
         batch_size: usize,
-        sender: Sender<Message>,
+        sender: BatchSender,
     ) -> Self {
         let mut pw = ArrowPartitionWriter {
             schema,
@@ -349,3 +397,106 @@ where
 #[allow(clippy::duplicate_mod)]
 #[path = "../destination_tests.rs"]
 mod tests;
+
+/// The bounded batch channel (#854): a writer waits for the consumer instead of piling up
+/// finished batches.
+#[cfg(test)]
+mod backpressure_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    /// A one-column destination with one batch per row, partitioned once; a thread writes
+    /// `rows` rows and counts the rows it got through. Returns the destination, the counter
+    /// and the writer's handle, whose result is the writer's first error.
+    fn start_writer(
+        dst: ArrowDestination,
+        rows: usize,
+    ) -> (
+        ArrowDestination,
+        Arc<AtomicUsize>,
+        std::thread::JoinHandle<Result<()>>,
+    ) {
+        let mut dst = dst;
+        dst.allocate(
+            0,
+            &["a"],
+            &[ArrowTypeSystem::Int64(false)],
+            DataOrder::RowMajor,
+        )
+        .unwrap();
+        let mut w = dst.partition(1).unwrap().pop().unwrap();
+        let written = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&written);
+        let handle = std::thread::spawn(move || {
+            for i in 0..rows {
+                w.consume(i as i64)?;
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+            w.finalize()
+        });
+        (dst, written, handle)
+    }
+
+    #[test]
+    fn a_bounded_channel_holds_back_the_writer() {
+        let dst = ArrowDestination::new_with_batch_size(1).with_max_buffered_batches(2);
+        let (dst, written, handle) = start_writer(dst, 50);
+        std::thread::sleep(Duration::from_millis(300));
+        // Two batches wait in the channel and the writer is stuck sending the third.
+        assert_eq!(written.load(Ordering::SeqCst), 2);
+
+        let batches = dst.arrow().unwrap();
+        handle.join().unwrap().unwrap();
+        assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 50);
+    }
+
+    #[test]
+    fn the_default_channel_is_unbounded() {
+        // Writing everything before reading (Dispatcher::run, then arrow()) keeps working.
+        let (dst, written, handle) = start_writer(ArrowDestination::new_with_batch_size(1), 50);
+        handle.join().unwrap().unwrap();
+        assert_eq!(written.load(Ordering::SeqCst), 50);
+        let rows: usize = dst.arrow().unwrap().iter().map(RecordBatch::num_rows).sum();
+        assert_eq!(rows, 50);
+    }
+
+    #[test]
+    fn dropping_the_consumer_releases_a_waiting_writer() {
+        let dst = ArrowDestination::new_with_batch_size(1).with_max_buffered_batches(1);
+        let (dst, written, handle) = start_writer(dst, 50);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(written.load(Ordering::SeqCst), 1);
+        drop(dst);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(handle.join().unwrap()).unwrap());
+        let result = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the writer is still waiting after the consumer was dropped");
+        let err = result.unwrap_err();
+        assert!(err.to_string().contains("receiver dropped"), "{err}");
+    }
+
+    #[test]
+    fn a_bound_can_only_be_set_before_partitioning() {
+        let mut dst = ArrowDestination::new_with_batch_size(1);
+        dst.allocate(
+            0,
+            &["a"],
+            &[ArrowTypeSystem::Int64(false)],
+            DataOrder::RowMajor,
+        )
+        .unwrap();
+        let mut parts = dst.partition(1).unwrap();
+        // The writers already hold the unbounded sender: no effect, and no panic.
+        let dst = dst.with_max_buffered_batches(1);
+        for i in 0..5 {
+            parts[0].consume(i as i64).unwrap();
+        }
+        parts[0].finalize().unwrap();
+        drop(parts);
+        let rows: usize = dst.arrow().unwrap().iter().map(RecordBatch::num_rows).sum();
+        assert_eq!(rows, 5);
+    }
+}

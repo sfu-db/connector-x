@@ -12,6 +12,7 @@ pub enum PandasTypeSystem {
     U64(bool),
     F64Array(bool),
     I64Array(bool),
+    StrArray(bool),
     Bool(bool),
     BoolArray(bool),
     Char(bool),
@@ -33,6 +34,7 @@ pub enum PandasBlockType {
     BooleanArray,
     Int64Array,
     Float64Array,
+    StrArray,
     String,
     DateTime,
     DateTimeMicro,
@@ -45,6 +47,9 @@ pub enum PandasArrayType {
     BooleanArray,
     DatetimeArray,
     DatetimeArrayMicro,
+    // An object block of Python `str` (or `None`). Python decides whether to keep it as is
+    // or convert it to pandas' default string dtype (pandas >= 3).
+    StringArray,
 }
 
 impl From<PandasBlockType> for PandasArrayType {
@@ -55,6 +60,7 @@ impl From<PandasBlockType> for PandasArrayType {
             PandasBlockType::UInt64(true) => PandasArrayType::IntegerArray,
             PandasBlockType::DateTime => PandasArrayType::DatetimeArray,
             PandasBlockType::DateTimeMicro => PandasArrayType::DatetimeArrayMicro,
+            PandasBlockType::String => PandasArrayType::StringArray,
             _ => PandasArrayType::NumpyArray,
         }
     }
@@ -70,6 +76,7 @@ impl From<PandasTypeSystem> for PandasBlockType {
             PandasTypeSystem::BoolArray(_) => PandasBlockType::BooleanArray,
             PandasTypeSystem::F64Array(_) => PandasBlockType::Float64Array,
             PandasTypeSystem::I64Array(_) => PandasBlockType::Int64Array,
+            PandasTypeSystem::StrArray(_) => PandasBlockType::StrArray,
             PandasTypeSystem::String(_)
             | PandasTypeSystem::BoxStr(_)
             | PandasTypeSystem::Str(_)
@@ -89,6 +96,7 @@ impl_typesystem! {
         { U64 => u64 }
         { F64Array => Vec<f64> }
         { I64Array => Vec<i64> }
+        { StrArray => Vec<Option<String>> }
         { Bool => bool }
         { BoolArray => Vec<bool> }
         { Char => char }

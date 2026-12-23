@@ -10,8 +10,9 @@ use sqlparser::ast::{
     SelectItem, SetExpr, Statement, TableAlias, TableFactor, TableWithJoins, Value,
     WildcardAdditionalOptions,
 };
-use sqlparser::dialect::Dialect;
+use sqlparser::dialect::{Dialect, MsSqlDialect};
 use sqlparser::parser::Parser;
+use sqlparser::tokenizer::{Location, Token, Tokenizer};
 #[cfg(feature = "src_oracle")]
 use std::any::Any;
 
@@ -243,6 +244,82 @@ impl QueryExt for Query {
     }
 }
 
+/// The byte offset of a tokenizer location, whose lines and columns count characters from 1.
+fn byte_offset(sql: &str, location: Location) -> Option<usize> {
+    let (mut line, mut column) = (1, 1);
+    for (offset, ch) in sql.char_indices() {
+        if (line, column) == (location.line, location.column) {
+            return Some(offset);
+        }
+        if ch == '\n' {
+            line += 1;
+            column = 1;
+        } else {
+            column += 1;
+        }
+    }
+    None
+}
+
+/// Split the query hints (`OPTION (...)`) off the end of a SQL Server query.
+///
+/// T-SQL only allows them at the end of the outermost statement, so a query wrapped into a
+/// derived table has to hand them over to the wrapping one. sqlparser doesn't know them: it
+/// fails, or reads `FROM t OPTION (RECOMPILE)` as a table alias. Returns the query without its
+/// hints, and the hints with a leading space (empty if there are none, or for another dialect).
+fn split_query_hints<'a, T: Dialect>(sql: &'a str, dialect: &T) -> (&'a str, String) {
+    let none = (sql, String::new());
+    if !(dialect as &dyn Dialect).is::<MsSqlDialect>() {
+        return none;
+    }
+    let Ok(tokens) = Tokenizer::new(dialect, sql).tokenize_with_location() else {
+        return none;
+    };
+    let mut tokens: Vec<_> = tokens
+        .into_iter()
+        .filter(|t| !matches!(t.token, Token::Whitespace(_) | Token::EOF))
+        .collect();
+    while tokens.last().is_some_and(|t| t.token == Token::SemiColon) {
+        tokens.pop();
+    }
+    if tokens.last().map(|t| &t.token) != Some(&Token::RParen) {
+        return none;
+    }
+
+    // Walk back to the parenthesis matching the last one; OPTION must stand right before it.
+    let mut depth = 0;
+    let open = tokens.iter().rposition(|t| {
+        match t.token {
+            Token::RParen => depth += 1,
+            Token::LParen => depth -= 1,
+            _ => {}
+        }
+        depth == 0
+    });
+    let Some(option) = open.and_then(|i| i.checked_sub(1)).map(|i| &tokens[i]) else {
+        return none;
+    };
+    let is_option = matches!(&option.token, Token::Word(w)
+        if w.quote_style.is_none() && w.value.eq_ignore_ascii_case("OPTION"));
+    let start = byte_offset(sql, option.span.start);
+    // The end of a span is the location just after its token, if there is any text left.
+    let end = byte_offset(sql, tokens[tokens.len() - 1].span.end).unwrap_or(sql.len());
+    match start {
+        Some(start) if is_option => (&sql[..start], format!(" {}", &sql[start..end])),
+        _ => none,
+    }
+}
+
+/// Whether a query reads rows: `WITH ... INSERT` and the like parse as a query too.
+fn returns_rows(body: &SetExpr) -> bool {
+    match body {
+        SetExpr::Select(_) | SetExpr::Values(_) | SetExpr::Table(_) => true,
+        SetExpr::Query(query) => returns_rows(&query.body),
+        SetExpr::SetOperation { left, right, .. } => returns_rows(left) && returns_rows(right),
+        _ => false,
+    }
+}
+
 #[throws(ConnectorXError)]
 pub fn count_query<T: Dialect>(sql: &CXQuery<String>, dialect: &T) -> CXQuery<String> {
     trace!("Incoming query: {}", sql);
@@ -263,6 +340,9 @@ pub fn count_query<T: Dialect>(sql: &CXQuery<String>, dialect: &T) -> CXQuery<St
         ));
     }
 
+    let (_, hints) = split_query_hints(sql.as_str(), dialect);
+    let sql = &sql.map(|sql| split_query_hints(sql, dialect).0.to_string());
+
     let tsql = match sql.map(|sql| Parser::parse_sql(dialect, sql)).result() {
         Ok(ast) => {
             let projection = vec![SelectItem::UnnamedExpr(function(
@@ -281,10 +361,13 @@ pub fn count_query<T: Dialect>(sql: &CXQuery<String>, dialect: &T) -> CXQuery<St
                     if !has_offset(&query) {
                         query.order_by = None; // mssql offset must appear with order by
                     }
-                    let select = query
-                        .as_select_mut()
-                        .ok_or_else(|| ConnectorXError::SqlQueryNotSupported(sql.to_string()))?;
-                    select.sort_by = vec![];
+                    if !returns_rows(&query.body) {
+                        throw!(ConnectorXError::SqlQueryNotSupported(sql.to_string()));
+                    }
+                    // a set operation (e.g. UNION ALL) has no SELECT of its own
+                    if let Some(select) = query.as_select_mut() {
+                        select.sort_by = vec![];
+                    }
                     wrap_query(&mut query, projection, None, table_alias)
                 }
                 CXQuery::Wrapped(ast) => {
@@ -302,14 +385,15 @@ pub fn count_query<T: Dialect>(sql: &CXQuery<String>, dialect: &T) -> CXQuery<St
                     Statement::Query(Box::new(query))
                 }
             };
-            format!("{}", ast_count)
+            format!("{}{}", ast_count, hints)
         }
         Err(e) => {
             warn!("parser error: {:?}, manually compose query string", e);
             format!(
-                "SELECT COUNT(*) FROM ({}) as {}",
+                "SELECT COUNT(*) FROM ({}) as {}{}",
                 sql.as_str(),
-                COUNT_TMP_TAB_NAME
+                COUNT_TMP_TAB_NAME,
+                hints
             )
         }
     };
@@ -421,17 +505,18 @@ pub fn single_col_partition_query<T: Dialect>(
     single_col_partition_query_bounds(sql, col, Some(lower), Some(upper), dialect)?
 }
 
-/// The text of a partition condition: `lower <= alias.col AND alias.col < upper`, leaving out a
-/// missing bound. `None` when both are missing.
+/// The text of a partition condition: `lower <= alias.col AND alias.col < upper` (`<=` when
+/// `upper_op` says so), leaving out a missing bound. `None` when both are missing.
 fn bounds_condition(
     alias: &str,
     col: &str,
-    lower: Option<i64>,
-    upper: Option<i64>,
+    lower: Option<&Expr>,
+    upper: Option<&Expr>,
+    upper_op: &BinaryOperator,
 ) -> Option<String> {
     let parts: Vec<String> = [
         lower.map(|l| format!("{l} <= {alias}.{col}")),
-        upper.map(|u| format!("{alias}.{col} < {u}")),
+        upper.map(|u| format!("{alias}.{col} {upper_op} {u}")),
     ]
     .into_iter()
     .flatten()
@@ -450,6 +535,54 @@ pub fn single_col_partition_query_bounds<T: Dialect>(
     upper: Option<i64>,
     dialect: &T,
 ) -> String {
+    partition_query_with_bounds(
+        sql,
+        col,
+        lower.map(number),
+        upper.map(number),
+        BinaryOperator::Lt,
+        dialect,
+    )?
+}
+
+/// Like [`single_col_partition_query_bounds`], for a SQL Server `uniqueidentifier` column: the
+/// bounds are GUID literals, and the upper one is inclusive when `upper_inclusive` is set (the
+/// last partition of a range ends at its maximum, which has no successor to compare with).
+#[throws(ConnectorXError)]
+pub fn single_col_partition_query_guid<T: Dialect>(
+    sql: &str,
+    col: &str,
+    lower: Option<&str>,
+    upper: Option<&str>,
+    upper_inclusive: bool,
+    dialect: &T,
+) -> String {
+    let literal = |g: &str| Expr::value(Value::SingleQuotedString(g.to_string()));
+    let upper_op = if upper_inclusive {
+        BinaryOperator::LtEq
+    } else {
+        BinaryOperator::Lt
+    };
+    partition_query_with_bounds(
+        sql,
+        col,
+        lower.map(literal),
+        upper.map(literal),
+        upper_op,
+        dialect,
+    )?
+}
+
+/// Wrap `sql` as `SELECT * FROM (sql) AS CXTMPTAB_PART WHERE lower <= col AND col upper_op upper`.
+#[throws(ConnectorXError)]
+fn partition_query_with_bounds<T: Dialect>(
+    sql: &str,
+    col: &str,
+    lower: Option<Expr>,
+    upper: Option<Expr>,
+    upper_op: BinaryOperator,
+    dialect: &T,
+) -> String {
     trace!("Incoming query: {}", sql);
     const PART_TMP_TAB_NAME: &str = "CXTMPTAB_PART";
 
@@ -464,7 +597,13 @@ pub fn single_col_partition_query_bounds<T: Dialect>(
     // HACK: Some dialect (e.g. Oracle) does not support "AS" for alias
     #[cfg(feature = "src_oracle")]
     if dialect.type_id() == (OracleDialect {}.type_id()) {
-        return match bounds_condition(PART_TMP_TAB_NAME, col, lower, upper) {
+        return match bounds_condition(
+            PART_TMP_TAB_NAME,
+            col,
+            lower.as_ref(),
+            upper.as_ref(),
+            &upper_op,
+        ) {
             Some(cond) => format!("SELECT * FROM ({}) CXTMPTAB_PART WHERE {}", sql, cond),
             None => format!("SELECT * FROM ({}) CXTMPTAB_PART", sql),
         };
@@ -475,6 +614,7 @@ pub fn single_col_partition_query_bounds<T: Dialect>(
         // }));
     }
 
+    let (sql, hints) = split_query_hints(sql, dialect);
     let tsql = match Parser::parse_sql(dialect, sql) {
         Ok(ast) => {
             if ast.len() != 1 {
@@ -486,21 +626,23 @@ pub fn single_col_partition_query_bounds<T: Dialect>(
                 .ok_or_else(|| ConnectorXError::SqlQueryNotSupported(sql.to_string()))?
                 .clone();
 
-            let select = query
+            if !returns_rows(&query.body) {
+                throw!(ConnectorXError::SqlQueryNotSupported(sql.to_string()));
+            }
+            let has_top = query
                 .as_select_mut()
-                .ok_or_else(|| ConnectorXError::SqlQueryNotSupported(sql.to_string()))?
-                .clone();
+                .is_some_and(|select| select.top.is_some());
 
             let lb = lower.map(|lower| Expr::BinaryOp {
-                left: Box::new(number(lower)),
+                left: Box::new(lower),
                 op: BinaryOperator::LtEq,
                 right: cid.clone(),
             });
 
             let ub = upper.map(|upper| Expr::BinaryOp {
                 left: cid,
-                op: BinaryOperator::Lt,
-                right: Box::new(number(upper)),
+                op: upper_op.clone(),
+                right: Box::new(upper),
             });
 
             let selection = match (lb, ub) {
@@ -512,7 +654,7 @@ pub fn single_col_partition_query_bounds<T: Dialect>(
                 (lb, ub) => lb.or(ub),
             };
 
-            if !has_limit(&query) && select.top.is_none() && query.order_by.is_some() {
+            if !has_limit(&query) && !has_top && query.order_by.is_some() {
                 // order by in a partition query does not make sense because partition is unordered.
                 // clear the order by beceause mssql does not support order by in a derived table.
                 // also order by in the derived table does not make any difference.
@@ -525,13 +667,22 @@ pub fn single_col_partition_query_bounds<T: Dialect>(
                 selection,
                 table_alias,
             );
-            format!("{}", ast_part)
+            format!("{}{}", ast_part, hints)
         }
         Err(e) => {
             warn!("parser error: {:?}, manually compose query string", e);
-            match bounds_condition(PART_TMP_TAB_NAME, col, lower, upper) {
-                Some(cond) => format!("SELECT * FROM ({}) AS CXTMPTAB_PART WHERE {}", sql, cond),
-                None => format!("SELECT * FROM ({}) AS CXTMPTAB_PART", sql),
+            match bounds_condition(
+                PART_TMP_TAB_NAME,
+                col,
+                lower.as_ref(),
+                upper.as_ref(),
+                &upper_op,
+            ) {
+                Some(cond) => format!(
+                    "SELECT * FROM ({}) AS CXTMPTAB_PART WHERE {}{}",
+                    sql, cond, hints
+                ),
+                None => format!("SELECT * FROM ({}) AS CXTMPTAB_PART{}", sql, hints),
             }
         }
     };
@@ -566,6 +717,7 @@ pub fn get_partition_range_query<T: Dialect>(sql: &str, col: &str, dialect: &T) 
         // }))];
     }
 
+    let (sql, hints) = split_query_hints(sql, dialect);
     let tsql = match Parser::parse_sql(dialect, sql) {
         Ok(ast) => {
             if ast.len() != 1 {
@@ -585,13 +737,13 @@ pub fn get_partition_range_query<T: Dialect>(sql: &str, col: &str, dialect: &T) 
                 SelectItem::UnnamedExpr(function("max", args)),
             ];
             let ast_range: Statement = wrap_query(&mut query, projection, None, table_alias);
-            format!("{}", ast_range)
+            format!("{}{}", ast_range, hints)
         }
         Err(e) => {
             warn!("parser error: {:?}, manually compose query string", e);
             format!(
-                "SELECT MIN({}.{}) as min, MAX({}.{}) as max FROM ({}) AS {}",
-                RANGE_TMP_TAB_NAME, col, RANGE_TMP_TAB_NAME, col, sql, RANGE_TMP_TAB_NAME
+                "SELECT MIN({}.{}) as min, MAX({}.{}) as max FROM ({}) AS {}{}",
+                RANGE_TMP_TAB_NAME, col, RANGE_TMP_TAB_NAME, col, sql, RANGE_TMP_TAB_NAME, hints
             )
         }
     };
@@ -657,7 +809,8 @@ pub fn get_partition_range_query_sep<T: Dialect>(
 mod tests {
     use super::{
         count_query, get_partition_range_query, get_partition_range_query_sep, limit0_query,
-        limit1_query, single_col_partition_query, CXQuery,
+        limit1_query, single_col_partition_query, single_col_partition_query_guid,
+        split_query_hints, CXQuery,
     };
     use crate::errors::ConnectorXError;
     use sqlparser::dialect::{GenericDialect, MsSqlDialect, MySqlDialect};
@@ -757,6 +910,60 @@ mod tests {
         assert!(min.contains("CXTMPTAB_RANGE"));
         assert!(max.to_ascii_lowercase().contains("max"));
         assert!(max.contains("CXTMPTAB_RANGE"));
+    }
+
+    #[test]
+    fn creates_guid_partition_queries() {
+        let (lo, hi) = (
+            "00000000-0000-0000-0000-000000000001",
+            "00000000-0000-0000-0000-000000000002",
+        );
+        let both = single_col_partition_query_guid(
+            "SELECT id, g FROM t",
+            "g",
+            Some(lo),
+            Some(hi),
+            false,
+            &MsSqlDialect {},
+        )
+        .unwrap();
+        assert_eq!(
+            both,
+            format!(
+                "SELECT * FROM (SELECT id, g FROM t) AS CXTMPTAB_PART \
+                 WHERE '{lo}' <= CXTMPTAB_PART.g AND CXTMPTAB_PART.g < '{hi}'"
+            )
+        );
+        let last = single_col_partition_query_guid(
+            "SELECT g FROM t",
+            "g",
+            None,
+            Some(hi),
+            true,
+            &MsSqlDialect {},
+        )
+        .unwrap();
+        assert!(
+            last.ends_with(&format!("WHERE CXTMPTAB_PART.g <= '{hi}'")),
+            "{last}"
+        );
+        // Unparseable SQL falls back to composing the condition as text.
+        let fallback = single_col_partition_query_guid(
+            "not sql",
+            "g",
+            Some(lo),
+            Some(hi),
+            true,
+            &MsSqlDialect {},
+        )
+        .unwrap();
+        assert_eq!(
+            fallback,
+            format!(
+                "SELECT * FROM (not sql) AS CXTMPTAB_PART \
+                 WHERE '{lo}' <= CXTMPTAB_PART.g AND CXTMPTAB_PART.g <= '{hi}'"
+            )
+        );
     }
 
     #[test]
@@ -867,6 +1074,153 @@ mod tests {
         assert_eq!(
             count,
             "SELECT COUNT(*) FROM (SELECT * FROM t) CXTMPTAB_COUNT"
+        );
+    }
+
+    /// Postgres JSON operators survive the count, limit and partition rewrites (#121).
+    #[test]
+    fn postgres_json_operators_survive_rewrites() {
+        use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
+
+        let dialect = PostgreSqlDialect {};
+        for (sql, ops) in [
+            ("SELECT id, j -> 'a' AS a FROM t", &["->"][..]),
+            (
+                "SELECT id, j ->> 'a' AS a, j #> '{a,b}' AS b, j #>> '{a,b}' AS c FROM t",
+                &["->>", "#>", "#>>"][..],
+            ),
+            ("SELECT id FROM t WHERE j @> '{\"a\": 1}'", &["@>"][..]),
+        ] {
+            // Parsed, so the rewrites below go through the AST, not the string fallback.
+            Parser::parse_sql(&dialect, sql).unwrap();
+            let query = CXQuery::naked(sql);
+            let count = count_query(&query, &dialect).unwrap().to_string();
+            assert!(count.starts_with("SELECT count(*) FROM ("), "{count}");
+            let rewritten = [
+                count,
+                limit0_query(&query, &dialect).unwrap().to_string(),
+                single_col_partition_query(sql, "id", 0, 10, &dialect).unwrap(),
+                get_partition_range_query(sql, "id", &dialect).unwrap(),
+            ];
+            for q in &rewritten {
+                Parser::parse_sql(&dialect, q).unwrap();
+                for op in ops {
+                    assert!(q.contains(&format!(" {op} ")), "{op} missing in {q}");
+                }
+            }
+        }
+    }
+
+    /// Set operations have no SELECT of their own, but can be counted and partitioned (#1279).
+    #[test]
+    fn rewrites_set_operations() {
+        let sql = "SELECT id FROM t UNION ALL SELECT id FROM u ORDER BY id";
+        let body = "SELECT id FROM t UNION ALL SELECT id FROM u";
+        let count = |sql: &str| count_query(&CXQuery::naked(sql), &MsSqlDialect {});
+        assert_eq!(
+            count(sql).unwrap().as_str(),
+            format!("SELECT count(*) FROM ({body}) AS CXTMPTAB_COUNT")
+        );
+        let part = single_col_partition_query(sql, "id", 0, 10, &MsSqlDialect {}).unwrap();
+        assert_eq!(
+            part,
+            format!(
+                "SELECT * FROM ({body}) AS CXTMPTAB_PART \
+                 WHERE 0 <= CXTMPTAB_PART.id AND CXTMPTAB_PART.id < 10"
+            )
+        );
+        assert_eq!(
+            count_query(&CXQuery::Wrapped(part), &MsSqlDialect {})
+                .unwrap()
+                .as_str(),
+            format!(
+                "SELECT count(*) FROM ({body}) AS CXTMPTAB_PART \
+                 WHERE 0 <= CXTMPTAB_PART.id AND CXTMPTAB_PART.id < 10"
+            )
+        );
+        assert!(matches!(
+            count("WITH c AS (SELECT 1 AS a) INSERT INTO t SELECT a FROM c"),
+            Err(ConnectorXError::SqlQueryNotSupported(_))
+        ));
+    }
+
+    /// SQL Server query hints move to the end of the wrapping query (#1279).
+    #[test]
+    fn moves_mssql_query_hints_to_the_outer_query() {
+        let dialect = MsSqlDialect {};
+        for (sql, body, hints) in [
+            (
+                "SELECT id FROM t OPTION (MAXDOP 1)",
+                "SELECT id FROM t",
+                "OPTION (MAXDOP 1)",
+            ),
+            // would parse as a table alias
+            (
+                "SELECT id FROM t option(RECOMPILE) ; ",
+                "SELECT id FROM t",
+                "option(RECOMPILE)",
+            ),
+            (
+                "SELECT id FROM t\nWHERE s = N'é (OPTION'\nOPTION (HASH JOIN, \
+                 OPTIMIZE FOR (@p = 1)) -- done",
+                "SELECT id FROM t WHERE s = N'é (OPTION'",
+                "OPTION (HASH JOIN, OPTIMIZE FOR (@p = 1))",
+            ),
+        ] {
+            let count = count_query(&CXQuery::naked(sql), &dialect).unwrap();
+            assert_eq!(
+                count.as_str(),
+                format!("SELECT count(*) FROM ({body}) AS CXTMPTAB_COUNT {hints}")
+            );
+            assert_eq!(
+                get_partition_range_query(sql, "id", &dialect).unwrap(),
+                format!(
+                    "SELECT min(CXTMPTAB_RANGE.id), max(CXTMPTAB_RANGE.id) \
+                     FROM ({body}) AS CXTMPTAB_RANGE {hints}"
+                )
+            );
+            let part = single_col_partition_query(sql, "id", 0, 10, &dialect).unwrap();
+            let condition = "WHERE 0 <= CXTMPTAB_PART.id AND CXTMPTAB_PART.id < 10";
+            assert_eq!(
+                part,
+                format!("SELECT * FROM ({body}) AS CXTMPTAB_PART {condition} {hints}")
+            );
+            assert_eq!(
+                count_query(&CXQuery::Wrapped(part), &dialect)
+                    .unwrap()
+                    .as_str(),
+                format!("SELECT count(*) FROM ({body}) AS CXTMPTAB_PART {condition} {hints}")
+            );
+        }
+
+        // the string fallback moves them too
+        assert_eq!(
+            count_query(&CXQuery::naked("SELECT FROM OPTION (MAXDOP 1)"), &dialect)
+                .unwrap()
+                .as_str(),
+            "SELECT COUNT(*) FROM (SELECT FROM ) as CXTMPTAB_COUNT OPTION (MAXDOP 1)"
+        );
+    }
+
+    #[test]
+    fn leaves_queries_without_trailing_hints_alone() {
+        for sql in [
+            "",
+            ")",
+            "SELECT COUNT(id)",
+            "SELECT 'OPTION (MAXDOP 1)'",
+            "SELECT id FROM t -- OPTION (MAXDOP 1)",
+            "SELECT id FROM [option] (NOLOCK)",
+        ] {
+            assert_eq!(
+                split_query_hints(sql, &MsSqlDialect {}),
+                (sql, String::new())
+            );
+        }
+        let sql = "SELECT id FROM t OPTION (a)";
+        assert_eq!(
+            split_query_hints(sql, &GenericDialect {}),
+            (sql, String::new())
         );
     }
 }

@@ -72,3 +72,7 @@ pub const DUCKDB_JDBC_DRIVER: &str = "org.duckdb.DuckDBDriver";
 
 /// Connection string query parameter that selects the ConnectorX protocol (e.g. `binary`, `csv`).
 pub const CONNECTORX_PROTOCOL: &str = "cxprotocol";
+
+/// Connection string query parameter that bounds, in whole seconds, how long a source waits for
+/// its database connections (libpq's name). The pool default of 30 seconds applies without it.
+pub const CONNECT_TIMEOUT: &str = "connect_timeout";

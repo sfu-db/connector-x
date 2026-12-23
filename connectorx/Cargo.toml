@@ -83,6 +83,7 @@ tokio = { version = "1", features = [
   "rt",
   "rt-multi-thread",
   "net",
+  "time",
 ], optional = true }
 tokio-util = { version = "0.7", features = ["compat"], optional = true }
 urlencoding = { version = "2.1", optional = true }

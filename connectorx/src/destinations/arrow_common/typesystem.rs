@@ -80,6 +80,8 @@ pub enum ArrowTypeSystem {
     Float64Array(bool),
     /// Arrow `LargeList<Decimal128(38, 10)>`.
     DecimalArray(bool),
+    /// Arrow `LargeList<Date32>`.
+    Date32Array(bool),
 }
 
 impl_typesystem! {
@@ -117,6 +119,7 @@ impl_typesystem! {
         { Float32Array    => Vec<Option<f32>>          }
         { Float64Array    => Vec<Option<f64>>          }
         { DecimalArray    => Vec<Option<Decimal>>      }
+        { Date32Array     => Vec<Option<NaiveDate>>    }
     }
 }
 

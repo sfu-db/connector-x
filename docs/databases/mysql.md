@@ -17,6 +17,10 @@ connection stays on TCP to that port, even for a loopback host like `localhost` 
 a port, the MySQL driver may switch to the server's local Unix socket after connecting. Add
 `?prefer_socket=true` to restore that behaviour with an explicit port.
 
+Add `connect_timeout=<seconds>` to give up connecting sooner than the default 30 seconds, e.g.
+`mysql://username:password@server:port/database?connect_timeout=5`. See
+[Connection timeout](../api.md#connection-timeout).
+
 ## MySQL SSL/TLS
 
 Add an `ssl-mode` parameter to the connection URI to negotiate a TLS connection, e.g.
