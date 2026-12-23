@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::errors::{ConnectorXOutError, OutResult};
+use crate::source_options::SourceOptions;
 use crate::source_router::{SourceConn, SourceType};
 #[cfg(feature = "src_bigquery")]
 use crate::sources::bigquery::BigQueryDialect;
@@ -154,6 +155,19 @@ impl PartitionQuery {
 /// a column's values (#1235), and value ranges are placed using the column's `pg_stats`
 /// histogram when there is one, so the partitions hold about the same number of rows (#1239).
 pub fn partition(part: &PartitionQuery, source_conn: &SourceConn) -> OutResult<Vec<CXQuery>> {
+    partition_with_options(part, source_conn, &SourceOptions::default())
+}
+
+/// Like [`partition`], applying backend-specific `options` to the connection
+/// used to discover the partition range.
+// Same error type as `partition`; shrinking `ConnectorXOutError` is out of scope.
+#[allow(clippy::result_large_err)]
+pub fn partition_with_options(
+    part: &PartitionQuery,
+    source_conn: &SourceConn,
+    options: &SourceOptions,
+) -> OutResult<Vec<CXQuery>> {
+    options.check_source_type(&source_conn.ty)?;
     if part.num == 0 {
         throw!(anyhow!("partition count (num) must be greater than zero"));
     }
@@ -210,6 +224,7 @@ pub fn partition(part: &PartitionQuery, source_conn: &SourceConn) -> OutResult<V
                     &part.query,
                     &part.column,
                     part.pre_execution_queries.as_deref(),
+                    options,
                 )
             })?;
             match range {
@@ -222,11 +237,12 @@ pub fn partition(part: &PartitionQuery, source_conn: &SourceConn) -> OutResult<V
         _ => {
             let (min, max) = match (part.min, part.max) {
                 (None, None) => timed_range_query(|| {
-                    get_col_range_with_pre_queries(
+                    col_range(
                         source_conn,
                         &part.query,
                         &part.column,
                         part.pre_execution_queries.as_deref(),
+                        options,
                     )
                 })?,
                 (Some(min), Some(max)) => (min, max),
@@ -379,7 +395,7 @@ fn equal_width_bounds(min: i64, max: i64, num: usize) -> Vec<i64> {
 
 /// Return the minimum and maximum of column `col` in the result of `query`.
 pub fn get_col_range(source_conn: &SourceConn, query: &str, col: &str) -> OutResult<(i64, i64)> {
-    get_col_range_with_pre_queries(source_conn, query, col, None)
+    col_range(source_conn, query, col, None, &SourceOptions::default())
 }
 
 /// Like `get_col_range`, but runs `pre_execution_queries` first (MySQL, Postgres, Oracle and MsSQL only).
@@ -387,8 +403,43 @@ pub fn get_col_range_with_pre_queries(
     source_conn: &SourceConn,
     query: &str,
     col: &str,
-    #[allow(unused_variables)] pre_execution_queries: Option<&[String]>,
+    pre_execution_queries: Option<&[String]>,
 ) -> OutResult<(i64, i64)> {
+    col_range(
+        source_conn,
+        query,
+        col,
+        pre_execution_queries,
+        &SourceOptions::default(),
+    )
+}
+
+/// Like [`get_col_range`], applying backend-specific `options` to the
+/// connection that runs the range query.
+// Same error type as `get_col_range`; shrinking `ConnectorXOutError` is out of scope.
+#[allow(clippy::result_large_err)]
+pub fn get_col_range_with_options(
+    source_conn: &SourceConn,
+    query: &str,
+    col: &str,
+    options: &SourceOptions,
+) -> OutResult<(i64, i64)> {
+    col_range(source_conn, query, col, None, options)
+}
+
+/// Range lookup shared by the public `get_col_range*` functions and
+/// [`partition_with_options`]: `pre_execution_queries` apply to MySQL and
+/// Postgres, `options` to the backend they target.
+#[allow(clippy::result_large_err)]
+#[allow(unused_variables)]
+fn col_range(
+    source_conn: &SourceConn,
+    query: &str,
+    col: &str,
+    pre_execution_queries: Option<&[String]>,
+    options: &SourceOptions,
+) -> OutResult<(i64, i64)> {
+    options.check_source_type(&source_conn.ty)?;
     match source_conn.ty {
         #[cfg(feature = "src_postgres")]
         SourceType::Postgres => {
@@ -402,7 +453,7 @@ pub fn get_col_range_with_pre_queries(
         }
         #[cfg(feature = "src_mssql_common")]
         SourceType::MsSQL => {
-            match mssql_col_range(source_conn, query, col, pre_execution_queries)? {
+            match mssql_col_range(source_conn, query, col, pre_execution_queries, options)? {
                 MsSQLPartitionRange::Int(min, max) => Ok((min, max)),
                 MsSQLPartitionRange::Guid(..) => Err(anyhow!(
                     "{col} is a uniqueidentifier column: its range is not an integer range, \
@@ -429,25 +480,33 @@ pub fn get_col_range_with_pre_queries(
 }
 
 /// The MIN/MAX of `col` in the result of `query` on SQL Server, with the active driver.
+/// SQL Server `options` (such as an Entra ID access token) apply to its connection.
 #[cfg(feature = "src_mssql_common")]
 fn mssql_col_range(
     source_conn: &SourceConn,
     query: &str,
     col: &str,
     pre_execution_queries: Option<&[String]>,
+    options: &SourceOptions,
 ) -> OutResult<MsSQLPartitionRange> {
+    let mssql_options = options.mssql_or_default();
     #[cfg(feature = "src_mssql_tds")]
     let tds = || -> OutResult<MsSQLPartitionRange> {
         Ok(crate::sources::mssql::tds_get_partition_range(
             &source_conn.conn,
+            &mssql_options,
             query,
             col,
             pre_execution_queries,
         )?)
     };
+    // Tiberius can't use an access token: fail instead of falling back to URL credentials.
     #[cfg(feature = "src_mssql_tiberius")]
-    let tiberius =
-        || mssql_get_partition_range(&source_conn.conn, query, col, pre_execution_queries);
+    let tiberius = || -> OutResult<MsSQLPartitionRange> {
+        mssql_options.validate()?;
+        crate::sources::mssql::tiberius_reject_unsupported_options(&mssql_options)?;
+        mssql_get_partition_range(&source_conn.conn, query, col, pre_execution_queries)
+    };
 
     #[cfg(all(feature = "src_mssql_tiberius", feature = "src_mssql_tds"))]
     return match crate::sources::mssql::active_driver() {
