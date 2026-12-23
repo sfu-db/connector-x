@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import importlib
 import sys
 import urllib.parse
@@ -495,7 +496,8 @@ def read_sql(
             pre_execution_queries=pre_execution_queries,
             source_options=source_options,
         )
-        df = pl.DataFrame(result).rechunk()
+        with _explain_polars_interval_error():
+            df = pl.DataFrame(result).rechunk()
     elif return_type in {"arrow", "polars"}:
         try_import_module("pyarrow")
 
@@ -512,11 +514,12 @@ def read_sql(
         df = reconstruct_arrow(result)
         if return_type in {"polars"}:
             pl = try_import_module("polars")
-            try:
-                df = pl.from_arrow(df)
-            except AttributeError:
-                # previous polars api (< 0.8.*) was pl.DataFrame.from_arrow
-                df = pl.DataFrame.from_arrow(df)
+            with _explain_polars_interval_error():
+                try:
+                    df = pl.from_arrow(df)
+                except AttributeError:
+                    # previous polars api (< 0.8.*) was pl.DataFrame.from_arrow
+                    df = pl.DataFrame.from_arrow(df)
     elif return_type in {"arrow_stream"}:
         batch_size = int(kwargs.get("batch_size", 10000))
         result = _read_sql(
@@ -547,6 +550,22 @@ def read_sql(
         raise ValueError(return_type)
 
     return df
+
+
+@contextlib.contextmanager
+def _explain_polars_interval_error() -> Iterator[None]:
+    """Say how to read a Postgres `interval` column with polars, which has no such type."""
+    try:
+        yield
+    # polars panics, with an exception that isn't an `Exception`, when the result is empty
+    except BaseException as e:
+        # named `month_day_nano_interval` or `MonthDayNano`, depending on where polars fails
+        if "monthdaynano" not in str(e).replace("_", "").lower():
+            raise
+        raise RuntimeError(
+            "polars has no type for calendar intervals (months, days and time); cast the "
+            "`interval` column in the query, e.g. `col::text` or `extract(epoch from col)`"
+        ) from e
 
 
 def _polars_reads_pycapsule() -> bool:

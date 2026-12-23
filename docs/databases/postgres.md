@@ -86,6 +86,7 @@ directly.
 | BYTEA           | object                    |                                    |
 | DATE            | datetime64[ns]            |                                    |
 | TIME            | object                    |                                    |
+| INTERVAL        | object                    | PostgreSQL text representation; `Interval(MonthDayNano)` in Arrow |
 | TIMESTAMP       | datetime64[ns]            |                                    |
 | TIMESTAMPZ      | datetime64[ns]            |                                    |
 | UUID            | object                    |                                    |
@@ -115,6 +116,12 @@ an explicit cast in the query. Binary, CSV, cursor, and simple protocols are
 supported. As with other string columns, the CSV protocol cannot distinguish an
 empty vector (`''::tsvector`) from `NULL`; use binary, cursor, or simple to preserve
 that distinction. `TSQUERY` and `TSVECTOR[]` are not supported.
+
+`INTERVAL` keeps months, days and time apart, as PostgreSQL does. In Pandas it is a
+string such as `1 mon 3 days 04:05:06`; in Arrow it is `Interval(MonthDayNano)`, where a
+time part beyond about 292 years, or `infinity`, is an error. Polars and Parquet have no
+such type: cast the column in the query, e.g. `col::text`, or `extract(epoch from col)`
+for a number of seconds. `INTERVAL[]` is not supported.
 
 ### PostGIS
 
