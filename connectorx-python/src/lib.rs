@@ -10,6 +10,7 @@ pub mod constants;
 pub mod cx_read_sql;
 mod errors;
 pub mod pandas;
+pub mod params;
 pub mod pycapsule;
 pub mod source_options;
 
@@ -48,6 +49,7 @@ fn connectorx(_: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_wrapped(wrap_pyfunction!(read_sql2))?;
     m.add_wrapped(wrap_pyfunction!(partition_sql))?;
     m.add_wrapped(wrap_pyfunction!(get_meta))?;
+    m.add_wrapped(wrap_pyfunction!(params::bind_params))?;
     #[cfg(feature = "srcs")]
     {
         let version = m

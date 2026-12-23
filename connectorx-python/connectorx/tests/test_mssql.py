@@ -867,7 +867,7 @@ def test_mssql_encoding_errors_rejects_unknown_values(mssql_url: str) -> None:
         read_sql(_with_encoding_errors(mssql_url, "ignore"), "SELECT 1 AS x")
 
 
-# The GUID tables hold 1000 NEWID() and 300 NEWSEQUENTIALID() values, and the row with id 0
+# The GUID tables hold 1000 NEWID() and 300 sequential values, and the row with id 0
 # has a NULL GUID: partitioned reads leave it out, as for NULLs in integer partition columns.
 # pandas with partition_num=1 is left out until #1277 is fixed: it returns a zeroed row for each
 # NULL partition key, for integer columns too.
