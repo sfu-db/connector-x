@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_PORT"],"enum":["TDengineSourceError","TDengineTypeSystem"],"fn":["get_partition_range"],"struct":["TDengineClient","TDengineResult","TDengineSource","TDengineSourceParser","TDengineSourcePartition"],"trait":["FromTDengine"]};
