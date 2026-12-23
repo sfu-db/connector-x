@@ -12,6 +12,7 @@ import pytest
 from pandas.testing import assert_frame_equal
 
 from .. import read_sql
+from . import STR_DTYPE
 
 ALLTYPES = "SELECT * FROM cx_test.alltypes"
 
@@ -76,8 +77,8 @@ def test_tdengine_types_pandas(tdengine_url: str) -> None:
             "ubi": pd.Series([0, 18446744073709551614, None], dtype="UInt64"),
             "f": pd.Series([-1.5, 3.5, None], dtype="float64"),
             "d": pd.Series([-2.25, 1e300, None], dtype="float64"),
-            "vc": pd.Series(["abc", "", None], dtype="object"),
-            "nc": pd.Series(["nä", "数据", None], dtype="object"),
+            "vc": pd.Series(["abc", "", None], dtype=STR_DTYPE),
+            "nc": pd.Series(["nä", "数据", None], dtype=STR_DTYPE),
             "vb": pd.Series([b"\x01\x02\xff", b"", None], dtype="object"),
             "g": pd.Series(
                 [
@@ -135,7 +136,7 @@ def test_tdengine_supertable_ns_and_json_tag(tdengine_url: str) -> None:
         1704067200000000003,
     ]
     assert json.loads(df["info"][0]) == {"k": 1, "s": "x"}
-    assert df["info"][2] is None
+    assert pd.isna(df["info"][2])
     assert df["tbname"].tolist() == ["m1", "m1", "m2"]
     assert np.isnan(df["v"][2])
 
