@@ -7,7 +7,7 @@ import datetime
 import numpy as np
 import ast
 
-from .. import get_meta, read_sql
+from .. import get_meta, read_sql, ConnectionUrl
 from . import STR_DTYPE
 
 # postgres_url fixture is now defined in conftest.py
@@ -1064,6 +1064,18 @@ def test_postgres_semicolon_support_str_query(postgres_url: str) -> None:
         },
     )
     assert_frame_equal(df, expected, check_names=True)
+
+
+def test_connection_url_quotes_credentials() -> None:
+    conn = ConnectionUrl(
+        backend="postgresql",
+        username="us@r",
+        password="p#ss/w?rd",
+        server="localhost",
+        port=5432,
+        database="db",
+    )
+    assert conn == "postgresql://us%40r:p%23ss%2Fw%3Frd@localhost:5432/db"
 
 
 def test_postgres_semicolon_list_queries(postgres_url: str) -> None:
