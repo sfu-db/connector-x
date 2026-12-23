@@ -4,7 +4,9 @@ use crate::pandas::{
     typesystem::{DateTimeWrapperMicro, PandasTypeSystem},
 };
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
-use connectorx::sources::postgres::{Bit, HalfVector, IpInet, SparseVector, Vector, Wkb};
+use connectorx::sources::postgres::{
+    Bit, HalfVector, IpInet, PgInterval, SparseVector, Vector, Wkb,
+};
 use connectorx::{
     impl_transport,
     sources::postgres::{
@@ -68,6 +70,7 @@ macro_rules! impl_postgres_transport {
                 { Range[&'r str]                                => Str[&'r str]                           | conversion none }
                 { TsVector[&'r str]                             => Str[&'r str]                           | conversion none }
                 { Time[NaiveTime]                               => String[String]                         | conversion option }
+                { Interval[PgInterval]                          => String[String]                         | conversion option }
                 { ByteA[Vec<u8>]                                => Bytes[Vec<u8>]                         | conversion auto }
                 { Geometry[Wkb]                                 => Bytes[Vec<u8>]                         | conversion option }
                 { Enum[&'r str]                                 => Str[&'r str]                           | conversion none }
@@ -236,6 +239,12 @@ impl<'py, P, C> TypeConversion<Decimal, f64> for PostgresPandasTransport<'py, P,
 
 impl<'py, P, C> TypeConversion<NaiveTime, String> for PostgresPandasTransport<'py, P, C> {
     fn convert(val: NaiveTime) -> String {
+        val.to_string()
+    }
+}
+
+impl<'py, P, C> TypeConversion<PgInterval, String> for PostgresPandasTransport<'py, P, C> {
+    fn convert(val: PgInterval) -> String {
         val.to_string()
     }
 }

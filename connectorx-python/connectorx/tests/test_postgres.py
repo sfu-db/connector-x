@@ -1562,3 +1562,60 @@ def test_postgres_one_column_keeps_null_rows(postgres_url: str, protocol: str) -
     # more rows than one buffer of the parser or the connection holds
     many = read("SELECT CASE WHEN i % 3 = 0 THEN i END AS x FROM generate_series(1, 100000) AS i")
     assert many == [i if i % 3 == 0 else None for i in range(1, 100001)]
+
+
+INTERVALS = [
+    "1 year 2 mons 3 days 04:05:06.789",
+    "-1 years -2 mons +3 days -04:05:06",
+    "1 year 2 mons -3 days +04:05:06",
+    "-3 days",
+    "00:00:00",
+    "-100:00:00.000001",
+    None,
+]
+INTERVAL_QUERY = "SELECT * FROM (VALUES {}) AS t (id, i) ORDER BY id".format(
+    ", ".join(
+        f"({n}, {'NULL' if v is None else repr(v)}::interval)" for n, v in enumerate(INTERVALS)
+    )
+)
+
+
+@pytest.mark.parametrize("protocol", ["binary", "csv", "cursor", "simple"])
+def test_postgres_interval_pandas(postgres_url: str, protocol: str) -> None:
+    # The text Postgres itself writes (#26).
+    df = read_sql(postgres_url, INTERVAL_QUERY, protocol=protocol)
+    expected = read_sql(postgres_url, f"SELECT id, i::text AS i FROM ({INTERVAL_QUERY}) AS q")
+    assert_frame_equal(df, expected)
+    assert [None if pd.isna(v) else v for v in df["i"]] == INTERVALS
+
+
+@pytest.mark.parametrize("return_type", ["arrow", "arrow_stream"])
+def test_postgres_interval_arrow(postgres_url: str, return_type: str) -> None:
+    import pyarrow as pa
+
+    table = read_sql(postgres_url, INTERVAL_QUERY, return_type=return_type)
+    if return_type == "arrow_stream":
+        table = table.read_all()
+    assert table.schema.field("i").type == pa.month_day_nano_interval()
+    got = table.column("i").to_pylist()
+    assert got[0] == pa.MonthDayNano([14, 3, 14_706_789_000_000])
+    assert got[1] == pa.MonthDayNano([-14, 3, -14_706_000_000_000])
+    assert got[5] == pa.MonthDayNano([0, 0, -360_000_000_001_000])
+    assert got[6] is None
+
+
+@pytest.mark.parametrize("where", ["", " WHERE false"])
+def test_postgres_interval_polars_explains_the_cast(postgres_url: str, where: str) -> None:
+    query = f"SELECT * FROM (SELECT interval '1 day' AS i) AS t{where}"
+    with pytest.raises(RuntimeError, match="polars has no type for calendar intervals"):
+        read_sql(postgres_url, query, return_type="polars")
+    df = read_sql(postgres_url, "SELECT (interval '1 day')::text AS i", return_type="polars")
+    assert df["i"].to_list() == ["1 day"]
+
+
+def test_postgres_interval_out_of_range(postgres_url: str) -> None:
+    # Arrow's nanoseconds hold about 292 years of hours; pandas gets text, so it isn't affected.
+    query = "SELECT interval '3000000 hours' AS i"
+    with pytest.raises(RuntimeError, match="out of range for Arrow"):
+        read_sql(postgres_url, query, return_type="arrow")
+    assert read_sql(postgres_url, query)["i"].tolist() == ["3000000:00:00"]
