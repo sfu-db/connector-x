@@ -292,7 +292,9 @@ impl From<PostgresTypePairs<'_>> for Type {
             Enum(_) => Type::TEXT,
             HSTORE(_) => Type::TEXT, // hstore is not supported in binary protocol (since no corresponding inner TYPE)
             Range(_) | TsVector(_) => Type::TEXT,
-            // numeric(p, s) travels as text, so the value never passes through a 28-digit Decimal
+            // numeric(p, s) travels as text on the CSV, cursor and simple protocols, so the
+            // value never passes through a 28-digit Decimal; the binary protocol decodes it
+            // from the COPY stream instead and never asks for it through `FromSql`.
             NumericPS(_) => Type::TEXT,
             _ => ty.0.clone(),
         }
