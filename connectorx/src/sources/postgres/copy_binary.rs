@@ -425,8 +425,9 @@ const RESIDUE_FACTOR: [i128; 4] = [1, 10, 100, 1_000];
 /// The digits are base-10000 groups, and the value is `Σ digit[i] · 10000^(weight - i)`. With
 /// `s = 4q + r`, group `i` holds `10000^(weight - i + q) · 10^r` after scaling, so the groups
 /// up to `weight + q` form the integer part, the next one keeps its top `r` digits, and every
-/// later group has to be zero. The display scale in the header plays no part: the digits alone
-/// give the value.
+/// later group has to be zero. Postgres strips trailing zero groups, so the integer part can
+/// end before `weight + q`: the groups it left out are zeros. The display scale in the header
+/// plays no part: the digits alone give the value.
 #[inline]
 pub(crate) fn decode_numeric_ps(
     raw: &[u8],
@@ -457,6 +458,9 @@ pub(crate) fn decode_numeric_ps(
     let (mut integer, mut fraction) = (0_i128, 0_i128);
     for i in 0..ndigits {
         let digit = i128::from(u16::from_be_bytes([raw[8 + 2 * i], raw[9 + 2 * i]]));
+        if digit >= 10_000 {
+            return Err(Malformed);
+        }
         match (i as i32).cmp(&first_fractional) {
             Ordering::Less => {
                 integer = integer
@@ -475,6 +479,9 @@ pub(crate) fn decode_numeric_ps(
             Ordering::Greater if digit != 0 => return Err(OutOfRange),
             Ordering::Greater => {}
         }
+    }
+    for _ in ndigits as i32..first_fractional {
+        integer = integer.checked_mul(10_000).ok_or(OutOfRange)?;
     }
     let mut unscaled = integer
         .checked_mul(RESIDUE_FACTOR[r])
@@ -675,7 +682,9 @@ mod scaled_numeric_tests {
             decode(&numeric(3, 2, 0, 2, &[12, 0, 0]), ps(12, 2)),
             120_000_000_000_i128
         );
-        // A zero group with the largest and the smallest weight there is.
+        // A zero group with the largest and the smallest weight there is. Postgres never
+        // sends one (zero has no digits); `decode_numeric` leaves both to rust_decimal,
+        // which rejects the first and returns 0 for the second.
         assert_eq!(decode(&numeric(1, i16::MAX, 0, 0, &[0]), ps(10, 0)), 0);
         assert_eq!(decode(&numeric(1, i16::MIN, 0, 0, &[0]), ps(10, 0)), 0);
         assert_eq!(
@@ -815,9 +824,57 @@ mod scaled_numeric_tests {
         );
     }
 
+    /// Postgres strips trailing zero groups, so the units group can be missing from the
+    /// wire: the groups after the last one sent are zeros, not absent.
+    #[test]
+    fn pads_missing_zero_groups() {
+        // 10000 and -10000 are the single group 1 of weight 1.
+        assert_eq!(decode(&numeric(1, 1, 0, 0, &[1]), ps(10, 0)), 10_000);
+        assert_eq!(decode(&numeric(1, 1, 0x4000, 0, &[1]), ps(10, 0)), -10_000);
+        // 10000.00
+        assert_eq!(decode(&numeric(1, 1, 0, 2, &[1]), ps(10, 2)), 1_000_000);
+        // 12.0000
+        assert_eq!(decode(&numeric(1, 0, 0, 4, &[12]), ps(10, 4)), 120_000);
+        // 100000000: two groups missing. 100.000000 at scale 6.
+        assert_eq!(decode(&numeric(1, 2, 0, 0, &[1]), ps(10, 0)), 100_000_000);
+        assert_eq!(decode(&numeric(1, 0, 0, 6, &[100]), ps(10, 6)), 100_000_000);
+    }
+
+    /// A missing group is a factor of 10000 like any other: it goes through the range checks.
+    #[test]
+    fn missing_groups_cannot_hide_an_overflow() {
+        assert_eq!(
+            decode_numeric_ps(&numeric(1, i16::MAX, 0, 0, &[1]), ps(10, 0)),
+            Err(ScaledNumericError::OutOfRange)
+        );
+        // 1 · 10000^9 = 10^36 fits numeric(38, 0); 10 · 10000^9 = 10^37 fits too;
+        // 100 · 10000^9 = 10^38 does not.
+        assert_eq!(
+            decode(&numeric(1, 9, 0, 0, &[1]), ps(38, 0)),
+            10_i128.pow(36)
+        );
+        assert_eq!(
+            decode(&numeric(1, 9, 0, 0, &[10]), ps(38, 0)),
+            10_i128.pow(37)
+        );
+        assert_eq!(
+            decode_numeric_ps(&numeric(1, 9, 0, 0, &[100]), ps(38, 0)),
+            Err(ScaledNumericError::OutOfRange)
+        );
+    }
+
     #[test]
     fn rejects_malformed_values() {
         use ScaledNumericError::Malformed;
+        // A digit group is a base-10000 digit.
+        assert_eq!(
+            decode_numeric_ps(&numeric(1, 0, 0, 0, &[10_000]), ps(10, 0)),
+            Err(Malformed)
+        );
+        assert_eq!(
+            decode_numeric_ps(&numeric(2, 0, 0, 2, &[1, u16::MAX]), ps(10, 2)),
+            Err(Malformed)
+        );
         assert_eq!(
             decode_numeric_ps(&[0, 1], ps(10, 2)),
             Err(Malformed),
