@@ -91,6 +91,34 @@ pub enum PostgresTypeSystem {
     Bit(bool),
     /// pgvector `sparsevec`.
     SparseVec(bool),
+    /// PostGIS `geometry` or `geography`, read as EWKB bytes.
+    Geometry(bool),
+}
+
+/// A PostGIS `geometry` or `geography` value as (E)WKB bytes: the format of PostGIS's binary
+/// output (`geometry_send`), and, hex-encoded, of its text output. EWKB is WKB that may carry an
+/// SRID; `shapely.from_wkb` and `geopandas.GeoSeries.from_wkb` read both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wkb(pub Vec<u8>);
+
+impl<'a> postgres::types::FromSql<'a> for Wkb {
+    fn from_sql(_: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(Wkb(raw.to_vec()))
+    }
+
+    /// PostGIS is an extension, so its types have no fixed OID; match them by name.
+    fn accepts(ty: &Type) -> bool {
+        matches!(ty.name(), "geometry" | "geography")
+    }
+}
+
+/// Parses PostGIS's text output, hex-encoded EWKB (no `\x` prefix, unlike `bytea`).
+impl std::str::FromStr for Wkb {
+    type Err = hex::FromHexError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        hex::decode(s).map(Wkb)
+    }
 }
 
 impl_typesystem! {
@@ -128,6 +156,7 @@ impl_typesystem! {
         { HalfVec => HalfVector }
         { Bit => Bit }
         { SparseVec => SparseVector }
+        { Geometry => Wkb }
     }
 }
 
@@ -179,6 +208,7 @@ impl PostgresTypeSystem {
             "halfvec" => HalfVec(true),
             "bit" => Bit(true),
             "sparsevec" => SparseVec(true),
+            "geometry" | "geography" => Geometry(true),
             _ => match ty.kind() {
                 postgres::types::Kind::Enum(_) => Enum(true),
                 _ => return None,
@@ -336,6 +366,7 @@ mod tests {
             (P::HalfVec, "::HalfVector"),
             (P::Bit, "::Bit"),
             (P::SparseVec, "::SparseVector"),
+            (P::Geometry, "::Wkb"),
         ];
         for (ts, rust_type) in cases {
             assert_maps(*ts, rust_type);
@@ -396,6 +427,8 @@ mod tests {
             (ext("halfvec"), P::HalfVec(true)),
             (Type::BIT, P::Bit(true)),
             (ext("sparsevec"), P::SparseVec(true)),
+            (ext("geometry"), P::Geometry(true)),
+            (ext("geography"), P::Geometry(true)),
             (
                 Type::new(
                     "mood".into(),
@@ -410,6 +443,28 @@ mod tests {
             let got = PostgresTypeSystem::from(&ty);
             assert_eq!(format!("{got:?}"), format!("{expected:?}"), "{}", ty.name());
         }
+    }
+
+    /// PostGIS values are EWKB: as is in binary results, hex-encoded in text ones (#723).
+    #[test]
+    fn wkb_reads_binary_and_hex_text() {
+        use super::Wkb;
+        use postgres::types::{FromSql, Kind};
+        let ext = |name: &str| Type::new(name.into(), 900_000, Kind::Simple, "public".into());
+        // SRID=4326;POINT(1 2)
+        let hex = "0101000020E6100000000000000000F03F0000000000000040";
+        let bytes = hex::decode(hex).unwrap();
+        for name in ["geometry", "geography"] {
+            assert!(Wkb::accepts(&ext(name)), "{name}");
+            assert_eq!(
+                Wkb::from_sql(&ext(name), &bytes).unwrap(),
+                Wkb(bytes.clone())
+            );
+        }
+        assert!(!Wkb::accepts(&Type::BYTEA));
+        assert_eq!(hex.parse::<Wkb>().unwrap(), Wkb(bytes.clone()));
+        assert_eq!(hex.to_lowercase().parse::<Wkb>().unwrap(), Wkb(bytes));
+        assert!("\\x01".parse::<Wkb>().is_err());
     }
 
     /// Enum, hstore, range and tsvector columns are requested as text on the

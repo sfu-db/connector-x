@@ -60,6 +60,9 @@ impl<'a, V> ArrayBlock<'a, V> {
         let mut view = self.data;
 
         let nrows = view.ncols();
+        // Buffer about `buf_size_mb` of elements (8 bytes each for bool, i64 and f64,
+        // as before; fewer for the larger `Option<String>`).
+        let buf_size = self.buf_size_mb * (1 << 20) / std::mem::size_of::<V>().max(8);
         while view.nrows() > 0 {
             let (col, rest) = view.split_at(Axis(0), 1);
             view = rest;
@@ -71,8 +74,8 @@ impl<'a, V> ArrayBlock<'a, V> {
                     .as_mut_ptr(),
                 lengths: vec![],
                 row_idx: vec![],
-                buffer: Vec::with_capacity(self.buf_size_mb * (1 << 17) * 11 / 10), // allocate a little bit more memory to avoid Vec growth
-                buf_size: self.buf_size_mb * (1 << 17),
+                buffer: Vec::with_capacity(buf_size * 11 / 10), // allocate a little bit more memory to avoid Vec growth
+                buf_size,
             })
         }
         ret
@@ -91,7 +94,7 @@ pub struct ArrayColumn<V> {
 // partitions write disjoint rows (B), the array outlives them (A), and new
 // Python objects are only stored while attached and holding `GIL_MUTEX` (D).
 // `buffer: Vec<V>` is also sent, yet `V: Send` is not required here; it holds
-// only because `V` is always `bool`, `i64` or `f64` (unchecked).
+// only because `V` is always `bool`, `i64`, `f64` or `Option<String>` (unchecked).
 unsafe impl<V> Send for ArrayColumn<V> {}
 // SAFETY: no `&self` method dereferences `data` or reads `buffer`; writes need
 // `&mut self`. Like `Send`, this does not require `V: Sync` (unchecked).
@@ -198,6 +201,37 @@ impl PandasColumn<Option<Vec<i64>>> for ArrayColumn<i64> {
     }
 }
 
+impl PandasColumn<Vec<Option<String>>> for ArrayColumn<Option<String>> {
+    #[throws(ConnectorXPythonError)]
+    fn write(&mut self, val: Vec<Option<String>>, row: usize) {
+        self.lengths.push(val.len());
+        self.buffer.extend(val);
+        self.row_idx.push(row);
+        self.try_flush()?;
+    }
+}
+
+impl PandasColumn<Option<Vec<Option<String>>>> for ArrayColumn<Option<String>> {
+    #[throws(ConnectorXPythonError)]
+    fn write(&mut self, val: Option<Vec<Option<String>>>, row: usize) {
+        match val {
+            Some(v) => self.write(v, row)?,
+            None => {
+                self.lengths.push(usize::MAX);
+                self.row_idx.push(row);
+            }
+        }
+    }
+}
+
+impl HasPandasColumn for Vec<Option<String>> {
+    type PandasColumn<'a> = ArrayColumn<Option<String>>;
+}
+
+impl HasPandasColumn for Option<Vec<Option<String>>> {
+    type PandasColumn<'a> = ArrayColumn<Option<String>>;
+}
+
 impl HasPandasColumn for Vec<bool> {
     type PandasColumn<'a> = ArrayColumn<bool>;
 }
@@ -250,20 +284,18 @@ where
                 let _guard = GIL_MUTEX
                     .lock()
                     .map_err(|e| anyhow!("mutex poisoned {}", e))?;
-                let mut start = 0;
+                let mut values = self.buffer.drain(..);
                 for (i, &len) in self.lengths.iter().enumerate() {
                     if len != usize::MAX {
-                        let end = start + len;
                         // SAFETY: slot store per (A)-(D) in `pandas_columns`: `row_idx[i]`
                         // was reserved by this partition, bounds rely on (C), and
                         // the old value dropped is the `0` from `zeros`, while attached.
                         unsafe {
                             // allocate and write in the same time
-                            let n = pyo3::types::PyList::new(py, self.buffer[start..end].to_vec())?
+                            let n = pyo3::types::PyList::new(py, values.by_ref().take(len))?
                                 .unbind();
                             *self.data.add(self.row_idx[i]) = PyList(n);
                         };
-                        start = end;
                     } else {
                         // SAFETY: same slot store as above. `Py_None` is valid and
                         // `from_borrowed_ptr` increfs it; the cast to `list` is a lie that

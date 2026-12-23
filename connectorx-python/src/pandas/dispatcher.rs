@@ -64,16 +64,13 @@ where
             .collect::<CXResult<Vec<_>>>()?;
         let names = self.src.names();
 
-        let mut total_rows = if self.dst.needs_count() && self.queries.len() > 1 {
-            // Counting the whole query would execute it once more, one connection doing all the
-            // work. Each partition counts its own rows instead, in parallel, on the connection
-            // (and, on Postgres, in the snapshot) it then reads them with (#1238).
+        let mut total_rows = if self.dst.needs_count() {
+            // Count each partition's own query, in parallel, on the connection (and, on Postgres,
+            // in the snapshot) it then reads its rows with (#1238). Don't count the whole,
+            // unpartitioned query: it includes rows the partition filters leave out, such as NULL
+            // partition keys, whose pre-allocated slots would come back as rows of zeros (#1277).
             debug!("Count the rows of each partition");
             None
-        } else if self.dst.needs_count() {
-            // return None if cannot derive total count
-            debug!("Try get row rounts for entire result");
-            self.src.result_rows()?
         } else {
             debug!("Do not need counts in advance");
             Some(0)

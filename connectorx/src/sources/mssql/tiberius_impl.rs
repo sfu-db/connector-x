@@ -6,7 +6,9 @@
 
 use super::driver;
 use super::errors::MsSQLSourceError;
+use super::options::MsSqlOptions;
 use super::typesystem::{FloatN, IntN, MsSQLTypeSystem, TiberiusDateTimeUtc};
+use super::EncodingErrors;
 use crate::constants::DB_BUFFER_SIZE;
 use crate::utils::OwningHandle;
 use crate::{
@@ -122,6 +124,37 @@ pub fn mssql_config(url: &Url) -> Config {
     config
 }
 
+/// Tiberius is being phased out (sfu-db/connector-x#942), so token
+/// authentication is only implemented for mssql-tds. Fail loudly rather than
+/// silently falling back to the URL's credentials.
+#[throws(MsSQLSourceError)]
+pub(crate) fn reject_unsupported_options(options: &MsSqlOptions) {
+    if options.access_token().is_some() {
+        throw!(anyhow!(
+            "Entra ID access token support is not implemented for Tiberius"
+        ));
+    }
+}
+
+#[cfg(test)]
+mod options_tests {
+    use super::*;
+    use crate::sources::mssql::random_test_token;
+
+    #[test]
+    fn tiberius_rejects_access_token_before_connecting() {
+        assert!(reject_unsupported_options(&MsSqlOptions::new()).is_ok());
+        let rt = Arc::new(Runtime::new().unwrap());
+        let options = MsSqlOptions::new().with_access_token(random_test_token());
+        let err = MsSQLSource::new_with_options(rt, "mssql://localhost/db", 1, &options)
+            .err()
+            .unwrap();
+        assert!(err
+            .to_string()
+            .contains("Entra ID access token support is not implemented for Tiberius"));
+    }
+}
+
 /// Authentication from the URL's username and password: SQL Server authentication, or, on
 /// Windows, NTLM for a `DOMAIN\\user` login. Elsewhere Tiberius has no NTLM with explicit
 /// credentials, so a domain login is rejected with an explanation (#627).
@@ -143,8 +176,32 @@ impl MsSQLSource {
     /// Create a source with a pool of up to `nconn` connections.
     #[throws(MsSQLSourceError)]
     pub fn new(rt: Arc<Runtime>, conn: &str, nconn: usize) -> Self {
+        Self::new_with_options(rt, conn, nconn, &MsSqlOptions::default())?
+    }
+
+    /// Same signature as the mssql-tds backend so callers stay backend-agnostic.
+    /// Options Tiberius cannot honour (such as access tokens) are rejected.
+    #[throws(MsSQLSourceError)]
+    pub fn new_with_options(
+        rt: Arc<Runtime>,
+        conn: &str,
+        nconn: usize,
+        options: &MsSqlOptions,
+    ) -> Self {
+        options.validate()?;
+        reject_unsupported_options(options)?;
         debug!("mssql source using driver: {:?}", driver::active_driver());
         let url = Url::parse(conn)?;
+        if EncodingErrors::from_url(&url)? == EncodingErrors::Replace {
+            // Tiberius decodes VARCHAR, CHAR and TEXT values itself, strictly, while it parses
+            // the row; ConnectorX never sees the bytes, so it can't replace invalid ones.
+            throw!(anyhow!(
+                "{}=replace is not supported by the Tiberius driver, which decodes non-Unicode \
+                 values strictly. Use the default mssql-tds driver (`cx.mssql_driver = \
+                 \"mssql-tds\"`), or read the column with `CAST(col AS NVARCHAR(<length>))`.",
+                super::ENCODING_ERRORS
+            ));
+        }
         let config = mssql_config(&url)?;
         let connect_timeout = crate::utils::connect_timeout(&url)?;
         let manager = bb8_tiberius::ConnectionManager::new(config);
@@ -285,6 +342,7 @@ where
             let mut partition =
                 MsSQLSourcePartition::new(self.pool.clone(), self.rt.clone(), &query, &self.schema);
             partition.pre_execution_queries = self.pre_execution_queries.clone();
+            partition.names = self.names.clone();
             ret.push(partition);
         }
         ret
@@ -300,6 +358,8 @@ pub struct MsSQLSourcePartition {
     nrows: usize,
     ncols: usize,
     pre_execution_queries: Vec<String>,
+    /// Column names, for error messages; empty for a standalone partition.
+    names: Vec<String>,
 }
 
 impl MsSQLSourcePartition {
@@ -318,6 +378,7 @@ impl MsSQLSourcePartition {
             nrows: 0,
             ncols: schema.len(),
             pre_execution_queries: vec![],
+            names: vec![],
         }
     }
 }
@@ -360,7 +421,14 @@ impl SourcePartition for MsSQLSourcePartition {
                 )
             });
 
-        MsSQLSourceParser::new(self.rt.handle(), rows, &self.schema)
+        let mut parser = MsSQLSourceParser::new(self.rt.handle(), rows, &self.schema);
+        parser.code_page_context = Some(CodePageContext {
+            pool: self.pool.clone(),
+            pre_execution_queries: self.pre_execution_queries.clone(),
+            query: self.query.as_str().to_string(),
+            columns: code_page_columns(&self.names, &self.schema),
+        });
+        parser
     }
 
     fn nrows(&self) -> usize {
@@ -381,9 +449,150 @@ pub struct MsSQLSourceParser<'a> {
     current_col: usize,
     current_row: usize,
     is_finished: bool,
+    /// Used only to explain a value Tiberius can't decode.
+    code_page_context: Option<CodePageContext>,
+}
+
+/// What [`invalid_code_page_error`] needs to name the column, collation and code page.
+struct CodePageContext {
+    pool: Pool<ConnectionManager>,
+    pre_execution_queries: Vec<String>,
+    query: String,
+    /// Names of the VARCHAR, CHAR and TEXT columns, if SQL Server can't describe them.
+    columns: Vec<String>,
+}
+
+/// A non-Unicode column of a result: name, collation and code page, as far as known.
+type CodePageColumn = (String, Option<String>, Option<i32>);
+
+/// Names of the columns whose values Tiberius decodes with a code page: VARCHAR, CHAR, TEXT.
+fn code_page_columns(names: &[String], schema: &[MsSQLTypeSystem]) -> Vec<String> {
+    names
+        .iter()
+        .zip(schema)
+        .filter(|(_, ty)| {
+            matches!(
+                ty,
+                MsSQLTypeSystem::Varchar(_) | MsSQLTypeSystem::Char(_) | MsSQLTypeSystem::Text(_)
+            )
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// Asks SQL Server for the collation and code page of each non-Unicode column of `query`:
+/// Tiberius's public column metadata has no collation. Uses a dedicated connection, as the
+/// pool's may all be busy, the failed one included.
+async fn describe_code_page_columns(
+    context: &CodePageContext,
+) -> Result<Vec<CodePageColumn>, MsSQLSourceError> {
+    let mut conn = context.pool.dedicated_connection().await?;
+    for pre_query in &context.pre_execution_queries {
+        conn.simple_query(pre_query.as_str())
+            .await?
+            .into_results()
+            .await?;
+    }
+    let rows = conn
+        .query(
+            "SELECT name, collation_name, \
+             CAST(COLLATIONPROPERTY(collation_name, 'CodePage') AS int) \
+             FROM sys.dm_exec_describe_first_result_set(@P1, NULL, 0) \
+             WHERE collation_name IS NOT NULL AND system_type_name NOT LIKE 'n%' \
+             ORDER BY column_ordinal",
+            &[&context.query.as_str()],
+        )
+        .await?
+        .into_first_result()
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            (
+                row.get::<&str, _>(0).unwrap_or_default().to_string(),
+                row.get::<&str, _>(1).map(str::to_string),
+                row.get::<i32, _>(2),
+            )
+        })
+        .collect())
+}
+
+/// Explains Tiberius's `Encoding error: invalid sequence`, which names neither the column
+/// nor the code page (#620).
+fn invalid_code_page_error(detail: &str, columns: &[CodePageColumn]) -> MsSQLSourceError {
+    let describe = |(name, collation, code_page): &CodePageColumn| {
+        let about: Vec<String> = [
+            collation.as_ref().map(|c| format!("collation {c}")),
+            code_page.map(|cp| format!("code page {cp}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if about.is_empty() {
+            format!("`{name}`")
+        } else {
+            format!("`{name}` ({})", about.join(", "))
+        }
+    };
+    let (columns, name) = match columns {
+        [] => ("a VARCHAR, CHAR or TEXT column".to_string(), "<column>"),
+        [one] => (format!("column {}", describe(one)), one.0.as_str()),
+        many => (
+            format!(
+                "one of the columns {}",
+                many.iter().map(describe).collect::<Vec<_>>().join(", ")
+            ),
+            "<column>",
+        ),
+    };
+    anyhow!(
+        "MsSQL: {columns} holds a value that is not valid in its collation's code page \
+         (Tiberius: {detail}). Such bytes usually come from an application that stored \
+         another encoding in a non-Unicode VARCHAR, CHAR or TEXT column. {}",
+        super::invalid_code_page_hint(name)
+    )
+    .into()
 }
 
 impl<'a> MsSQLSourceParser<'a> {
+    /// Turns Tiberius's bare encoding error into one naming the column, its collation and
+    /// code page, and the ways around it. Other errors pass unchanged.
+    fn explain(&self, err: tiberius::error::Error) -> MsSQLSourceError {
+        // `Error::Encoding` also reports a collation Tiberius has no code page for.
+        let tiberius::error::Error::Encoding(detail) = &err else {
+            return err.into();
+        };
+        if !detail.contains("invalid sequence") {
+            return err.into();
+        }
+        let Some(context) = &self.code_page_context else {
+            return invalid_code_page_error(detail, &[]);
+        };
+        // The timer must be created inside the runtime.
+        let described = self.rt.block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                describe_code_page_columns(context),
+            )
+            .await
+        });
+        let columns = match described {
+            Ok(Ok(columns)) if !columns.is_empty() => columns,
+            other => {
+                debug!(
+                    "cannot describe the columns of '{}': {other:?}",
+                    context.query
+                );
+                context
+                    .columns
+                    .iter()
+                    .map(|name| (name.clone(), None, None))
+                    .collect()
+            }
+        };
+        invalid_code_page_error(detail, &columns)
+    }
+
     fn new(
         rt: &'a Handle,
         iter: OwningHandle<Conn<'a>, DummyBox<QueryStream<'a>>>,
@@ -397,6 +606,7 @@ impl<'a> MsSQLSourceParser<'a> {
             current_row: 0,
             current_col: 0,
             is_finished: false,
+            code_page_context: None,
         }
     }
 
@@ -429,7 +639,7 @@ impl<'a> PartitionParser<'a> for MsSQLSourceParser<'a> {
 
         for _ in 0..DB_BUFFER_SIZE {
             if let Some(item) = self.rt.block_on(self.iter.next()) {
-                match item.map_err(MsSQLSourceError::MsSQLError)? {
+                match item.map_err(|e| self.explain(e))? {
                     QueryItem::Row(row) => self.rowbuf.push(row),
                     _ => continue,
                 }

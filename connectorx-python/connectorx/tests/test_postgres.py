@@ -7,7 +7,7 @@ import datetime
 import numpy as np
 import ast
 
-from .. import read_sql
+from .. import get_meta, read_sql
 from . import STR_DTYPE
 
 # postgres_url fixture is now defined in conftest.py
@@ -1404,3 +1404,141 @@ def test_postgres_partitioned_pandas_counts_each_partition(postgres_url: str) ->
     got = read_sql(postgres_url, query, partition_on="id", partition_num=4)
     assert len(got) == 1100
     assert_frame_equal(sort(got), sort(expected))
+
+
+# Each PostGIS column next to the server's own ST_AsEWKB of it, which is bytea (#723).
+POSTGIS_QUERY = (
+    "SELECT id, "
+    "geom, ST_AsEWKB(geom) AS geom_ewkb, "
+    "geom_srid, ST_AsEWKB(geom_srid) AS geom_srid_ewkb, "
+    "geog, ST_AsEWKB(geog::geometry) AS geog_ewkb "
+    "FROM postgis_types"
+)
+
+
+@pytest.mark.parametrize(
+    "protocol,return_type",
+    [
+        (protocol, return_type)
+        for return_type in ["pandas", "arrow", "polars", "arrow_stream"]
+        for protocol in ["binary", "csv", "cursor", "simple"]
+        if (return_type, protocol) != ("arrow_stream", "simple")
+    ],
+)
+@pytest.mark.parametrize("partitioned", [False, True])
+def test_postgres_postgis(
+    postgis_url: str, protocol: str, return_type: str, partitioned: bool
+) -> None:
+    kwargs = {"partition_on": "id", "partition_num": 2} if partitioned else {}
+    result = read_sql(
+        postgis_url, POSTGIS_QUERY, protocol=protocol, return_type=return_type, **kwargs
+    )
+    if return_type == "arrow_stream":
+        result = result.read_all()
+    if return_type in ("arrow", "arrow_stream"):
+        import pyarrow as pa
+
+        for name in ["geom", "geom_srid", "geog"]:
+            assert result.schema.field(name).type == pa.large_binary(), name
+    if return_type != "pandas":
+        result = result.to_pandas()
+    df = result.sort_values("id").reset_index(drop=True)
+
+    assert list(df["id"]) == [1, 2, 3, 4]
+    for name in ["geom", "geom_srid", "geog"]:
+        assert list(df[name]) == list(df[f"{name}_ewkb"]), name
+        assert all(isinstance(v, bytes) for v in df[name][:3]), name
+        assert df[name][3] is None, name
+    # POINT(1 2) without an SRID is plain little-endian WKB.
+    assert df["geom"][0].hex() == "0101000000000000000000f03f0000000000000040"
+
+    try:
+        import shapely
+    except ImportError:  # not a test dependency; the bytes are checked above
+        return
+    assert shapely.from_wkb(df["geom"][0]).wkt == "POINT (1 2)"
+    assert shapely.from_wkb(df["geom"][1]).wkt == (
+        "POLYGON ((0 0, 4 0, 4 4, 0 4, 0 0), (1 1, 2 1, 2 2, 1 2, 1 1))"
+    )
+    point = shapely.from_wkb(df["geom_srid"][0])
+    assert point.wkt == "POINT (8.54 47.37)"
+    assert shapely.get_srid(point) == 4326
+    assert shapely.get_srid(shapely.from_wkb(df["geog"][0])) == 4326
+
+
+# varchar[] / text[] land in pandas as object columns of Python lists (#679).
+TEXT_ARRAY_QUERY = r"""
+SELECT id, v::varchar[] AS test_varchararray, v::text[] AS test_textarray FROM (VALUES
+    (1, ARRAY['a', NULL, 'b,c', 'x"y', 'back\slash', '{br}ace', 'NULL', '', ' sp ']),
+    (2, ARRAY[]::text[]),
+    (3, NULL),
+    (4, ARRAY[NULL]::text[]),
+    (5, ARRAY['ünï', '👨‍🍳'])
+) AS t(id, v) ORDER BY id
+"""
+
+TEXT_ARRAY_VALUES = [
+    ["a", None, "b,c", 'x"y', "back\\slash", "{br}ace", "NULL", "", " sp "],
+    [],
+    None,
+    [None],
+    ["ünï", "👨‍🍳"],
+]
+
+
+@pytest.mark.parametrize("protocol", ["binary", "csv", "cursor", "simple"])
+def test_postgres_text_arrays_pandas(postgres_url: str, protocol: str) -> None:
+    df = read_sql(postgres_url, TEXT_ARRAY_QUERY, protocol=protocol)
+    expected = pd.DataFrame(
+        {
+            "test_varchararray": pd.Series(TEXT_ARRAY_VALUES, dtype="object"),
+            "test_textarray": pd.Series(TEXT_ARRAY_VALUES, dtype="object"),
+        }
+    )
+    assert_frame_equal(df.drop(columns="id"), expected, check_names=True)
+
+
+@pytest.mark.parametrize("protocol", ["binary", "csv", "cursor", "simple"])
+def test_postgres_text_arrays_pandas_partitioned(postgres_url: str, protocol: str) -> None:
+    df = read_sql(
+        postgres_url,
+        TEXT_ARRAY_QUERY,
+        protocol=protocol,
+        partition_on="id",
+        partition_num=2,
+    )
+    df = df.sort_values("id").reset_index(drop=True)
+    assert df["test_varchararray"].tolist() == TEXT_ARRAY_VALUES
+    assert df["test_textarray"].tolist() == TEXT_ARRAY_VALUES
+
+
+@pytest.mark.parametrize("protocol", ["binary", "csv", "cursor", "simple"])
+def test_postgres_text_array_columns_pandas(postgres_url: str, protocol: str) -> None:
+    query = "SELECT test_varchararray, test_textarray FROM test_types ORDER BY ctid"
+    df = read_sql(postgres_url, query, protocol=protocol)
+    values = [
+        ["str1", "str2"],
+        ["0123456789", "abcdefghijklmnopqrstuvwxyz", "!@#$%^&*()_-+=~`:;<>?/"],
+        ["", "  "],
+        ["👨‍🍳👨‍🍳👨‍🍳👨", "", None],
+        None,
+    ]
+    assert df["test_varchararray"].tolist() == values
+    assert df["test_textarray"].tolist() == values
+
+
+# JSON operators used to break the query rewrites (#121).
+@pytest.mark.parametrize("return_type", ["pandas", "arrow"])
+def test_postgres_json_operators(postgres_url: str, return_type: str) -> None:
+    query = (
+        "SELECT test_int4, test_json -> 'items' ->> 'product' AS product, "
+        "test_jsonb #>> '{items,qty}' AS qty FROM test_types "
+        "WHERE test_jsonb @> '{\"customer\": \"John Doe\"}'"
+    )
+    for kwargs in [{}, {"partition_on": "test_int4", "partition_num": 2}]:
+        df = read_sql(postgres_url, query, return_type=return_type, **kwargs)
+        if return_type == "arrow":
+            df = df.to_pandas()
+        assert df["product"].tolist() == ["Beer"]
+        assert df["qty"].tolist() == ["6"]
+    assert list(get_meta(postgres_url, query).columns) == ["test_int4", "product", "qty"]

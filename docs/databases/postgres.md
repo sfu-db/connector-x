@@ -100,6 +100,8 @@ directly.
 | HalfVec         | object                    | list of f32                        |
 | Bit             | object                    |                                    |
 | SparseVec       | object                    | list of f32                        |
+| geometry (PostGIS)  | object                | bytes, EWKB; LargeBinary in Arrow  |
+| geography (PostGIS) | object                | bytes, EWKB; LargeBinary in Arrow  |
 | BOOL[]          | object                    | list of bool                       |
 | INT2[]          | object                    | list of i64                        |
 | INT4[]          | object                    | list of i64                        |
@@ -113,6 +115,25 @@ an explicit cast in the query. Binary, CSV, cursor, and simple protocols are
 supported. As with other string columns, the CSV protocol cannot distinguish an
 empty vector (`''::tsvector`) from `NULL`; use binary, cursor, or simple to preserve
 that distinction. `TSQUERY` and `TSVECTOR[]` are not supported.
+
+### PostGIS
+
+PostGIS `geometry` and `geography` columns are read as bytes holding the value as
+[EWKB](https://postgis.net/docs/using_postgis_dbmanagement.html#EWKB_EWKT): WKB that also
+carries the SRID, if the value has one. That is what PostGIS sends, so every protocol returns
+the same bytes, with no cast in the query. Shapely and GeoPandas read them directly:
+
+```py
+import geopandas
+
+df = cx.read_sql(conn, "SELECT id, geom FROM places")
+gdf = geopandas.GeoDataFrame(df, geometry=geopandas.GeoSeries.from_wkb(df["geom"]))
+```
+
+`shapely.from_wkb(df["geom"])` does the same without GeoPandas, and keeps the SRID
+(`shapely.get_srid`). To get plain WKB without the SRID, select `ST_AsBinary(geom)` instead,
+which is a `bytea` column. Arrow results are plain `LargeBinary` columns, without GeoArrow
+extension metadata.
 
 ## Performance (db.m6g.4xlarge RDS)
 
