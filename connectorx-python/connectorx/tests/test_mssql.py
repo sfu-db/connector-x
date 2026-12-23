@@ -935,3 +935,35 @@ def test_mssql_partition_on_guid_errors(mssql_url: str) -> None:
             partition_range=("00000000-0000-0000-0000-000000000001", guid),
             partition_num=2,
         )
+
+
+MSSQL_RECURSIVE_CTE = (
+    "WITH n AS (SELECT 1 AS id UNION ALL SELECT id + 1 FROM n WHERE id < 150) "
+    "SELECT id FROM n OPTION (MAXRECURSION 200)"
+)
+
+
+@pytest.mark.parametrize("return_type", ["pandas", "arrow"])
+@pytest.mark.parametrize("partition_num", [None, 3])
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        (
+            "SELECT test_int AS id FROM test_table UNION ALL SELECT test_int FROM test_table",
+            [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 1314, 1314],
+        ),
+        ("SELECT test_int AS id FROM test_table OPTION (MAXDOP 1)", [0, 1, 2, 3, 4, 1314]),
+        ("SELECT test_int AS id FROM test_table OPTION (RECOMPILE);", [0, 1, 2, 3, 4, 1314]),
+        (MSSQL_RECURSIVE_CTE, list(range(1, 151))),
+    ],
+    ids=["union_all", "maxdop", "recompile", "maxrecursion"],
+)
+def test_mssql_union_and_query_hints(
+    mssql_url: str, query: str, expected: list, partition_num, return_type: str
+) -> None:
+    # The count, range and partition queries wrap the query in a derived table (#1279).
+    kwargs = {} if partition_num is None else {"partition_on": "id", "partition_num": partition_num}
+    df = read_sql(mssql_url, query, return_type=return_type, **kwargs)
+    if return_type == "arrow":
+        df = df.to_pandas()
+    assert sorted(df["id"]) == expected
