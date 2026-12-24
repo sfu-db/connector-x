@@ -56,8 +56,9 @@ use mssql_tds::datatypes::column_values::{
     ColumnValues, SqlDate, SqlDateTime, SqlDateTime2, SqlDateTimeOffset, SqlSmallDateTime, SqlTime,
 };
 use mssql_tds::datatypes::decoder::DecimalParts;
-use mssql_tds::datatypes::sql_string::{EncodingType, SqlString};
+use mssql_tds::datatypes::sql_string::{EncodingType, ResolvedEncoding, SqlString};
 use mssql_tds::datatypes::sqldatatypes::TdsDataType;
+use mssql_tds::encoding_rs::DecoderResult;
 use rust_decimal::Decimal;
 use sqlparser::dialect::MsSqlDialect;
 use std::collections::HashMap;
@@ -1173,32 +1174,39 @@ impl<'a> PartitionParser<'a> for MsSQLSourceParser {
     }
 }
 
-/// Decodes a character value. A non-Unicode (`VARCHAR`, `CHAR`, `TEXT`) value is decoded
-/// here rather than by `SqlString::to_utf8_string`, which always replaces bytes invalid in
-/// the column's code page with U+FFFD: with `encoding_errors=strict` such a value fails the
-/// read instead (#620). `column` names the column in that error.
+/// Decodes a character value here rather than with `SqlString::to_utf8_string`, which always
+/// replaces a malformed sequence with U+FFFD: a non-Unicode (`VARCHAR`, `CHAR`, `TEXT`) value
+/// holding bytes invalid in the column's code page (#620), or a Unicode (`NVARCHAR`, `NCHAR`,
+/// `NTEXT`) value that is not valid UTF-16, e.g. half of a surrogate pair cut off by the
+/// column's length. `errors` chooses whether that fails the read, becomes U+FFFD or is dropped.
+/// `column` names the column in the error.
 #[throws(MsSQLSourceError)]
 fn decode_string(value: SqlString, errors: EncodingErrors, column: Option<&str>) -> String {
     let (bytes, encoding_type) = value.into_parts();
-    let encoding = match encoding_type {
-        EncodingType::LcidBased(_) | EncodingType::Utf8 => encoding_type.resolved_encoding(),
-        // UTF-16 (NVARCHAR, NCHAR, NTEXT) has no code page.
-        EncodingType::Utf16 | EncodingType::DelayedSet => None,
-    };
-    let Some(encoding) = encoding else {
+    let Some(encoding) = encoding_type.resolved_encoding() else {
         return Ok(SqlString::decode(&bytes, encoding_type));
     };
+    if errors == EncodingErrors::Ignore {
+        return decode_dropping_malformed(encoding, &bytes);
+    }
     let (text, had_errors) = encoding.decode_without_bom_handling(&bytes);
     if had_errors && errors == EncodingErrors::Strict {
+        let (column, name) = match column {
+            Some(name) => (format!("column `{name}`"), name),
+            None => ("a column".to_string(), "<column>"),
+        };
+        if encoding_type == EncodingType::Utf16 {
+            throw!(anyhow!(
+                "MsSQL: {column} holds a value that is not valid UTF-16, such as half of a \
+                 surrogate pair. {}",
+                super::invalid_utf16_hint(name)
+            ));
+        }
         let code_page = match encoding_type {
             EncodingType::LcidBased(collation) => collation.code_page(),
             _ => Some(65001),
         };
         let code_page = code_page.map_or_else(String::new, |cp| format!("code page {cp}, "));
-        let (column, name) = match column {
-            Some(name) => (format!("column `{name}`"), name),
-            None => ("a column".to_string(), "<column>"),
-        };
         throw!(anyhow!(
             "MsSQL: {column} holds a value that is not valid in its {code_page}{} encoding. \
              Such bytes usually come from an application that stored another encoding in a \
@@ -1208,6 +1216,26 @@ fn decode_string(value: SqlString, errors: EncodingErrors, column: Option<&str>)
         ));
     }
     text.into_owned()
+}
+
+/// Decodes `bytes`, dropping each malformed sequence like Python's `errors="ignore"`.
+fn decode_dropping_malformed(encoding: ResolvedEncoding, bytes: &[u8]) -> String {
+    let mut decoder = encoding.new_decoder_without_bom_handling();
+    let mut out = vec![0u8; bytes.len()];
+    let (mut read, mut written) = (0, 0);
+    loop {
+        let (result, r, w) =
+            decoder.decode_to_utf8_without_replacement(&bytes[read..], &mut out[written..], true);
+        read += r;
+        written += w;
+        match result {
+            DecoderResult::InputEmpty => break,
+            DecoderResult::Malformed(_, _) => {}
+            DecoderResult::OutputFull => out.resize(out.len() * 2 + 4, 0),
+        }
+    }
+    out.truncate(written);
+    String::from_utf8(out).expect("encoding_rs writes valid UTF-8")
 }
 
 #[throws(MsSQLSourceError)]
@@ -1805,5 +1833,43 @@ mod datetimeoffset_tests {
             assert!(sql_datetimeoffset_to_datetime_utc(&tds_dto(0, 0, offset)).is_err());
         }
         assert!(sql_datetimeoffset_to_datetime_utc(&tds_dto(u32::MAX, 0, 0)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod decode_string_tests {
+    use super::{decode_string, EncodingErrors};
+    use mssql_tds::datatypes::sql_string::{EncodingType, SqlString};
+
+    fn utf16(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn strict_error_without_a_column_name() {
+        let value = SqlString::new(vec![0x00, 0xD8], EncodingType::Utf16);
+        let err = decode_string(value, EncodingErrors::Strict, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("a column holds a value that is not valid UTF-16"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn ignore_grows_the_output_past_the_input_length() {
+        // Each of these characters is 2 bytes in UTF-16 and 3 in UTF-8.
+        let bytes = [utf16("中文"), vec![0x00, 0xD8], utf16("字")].concat();
+        let value = SqlString::new(bytes, EncodingType::Utf16);
+        assert_eq!(
+            decode_string(value, EncodingErrors::Ignore, Some("c")).unwrap(),
+            "中文字"
+        );
+        let empty = SqlString::new(Vec::new(), EncodingType::Utf16);
+        assert_eq!(
+            decode_string(empty, EncodingErrors::Ignore, Some("c")).unwrap(),
+            ""
+        );
     }
 }
