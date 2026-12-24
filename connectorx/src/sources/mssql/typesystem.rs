@@ -583,3 +583,66 @@ mod tests {
         assert!(TiberiusDateTimeUtc::from_sql(&ColumnData::I32(Some(1))).is_err());
     }
 }
+
+#[cfg(all(test, feature = "src_mssql_tds"))]
+mod tds_tests {
+    use super::MsSQLTypeSystem;
+    use mssql_tds::datatypes::sqldatatypes::TdsDataType;
+    use mssql_tds::query::metadata::ColumnMetadata;
+    use mssql_tds::test_client_support::udt_column;
+
+    fn column(data_type: TdsDataType) -> ColumnMetadata {
+        let mut meta = udt_column(16);
+        meta.data_type = data_type;
+        meta.flags = 0;
+        meta
+    }
+
+    #[test]
+    fn maps_supported_metadata() {
+        let ty = MsSQLTypeSystem::from(&column(TdsDataType::Int4));
+        assert_eq!(format!("{ty:?}"), "Int(false)");
+    }
+
+    #[test]
+    #[should_panic(expected = "Udt")]
+    fn from_still_panics_on_unsupported_metadata() {
+        let _ = MsSQLTypeSystem::from(&column(TdsDataType::Udt));
+    }
+
+    #[test]
+    fn unsupported_metadata_is_none_and_an_error_that_names_the_column() {
+        for (ty, name) in [
+            (TdsDataType::Xml, "SQL Server type `xml`"),
+            (TdsDataType::Udt, "a CLR type (geography"),
+            (TdsDataType::SsVariant, "SQL Server type `sql_variant`"),
+            (TdsDataType::Json, "SQL Server type `json`"),
+            (TdsDataType::Vector, "SQL Server type `vector`"),
+        ] {
+            let meta = column(ty);
+            assert!(
+                MsSQLTypeSystem::from_tds_metadata(&meta).is_none(),
+                "{ty:?}"
+            );
+            let err = MsSQLTypeSystem::for_column("doc", &format!("{ty:?}"), None)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.starts_with(&format!("column `doc` has {name}")),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_unsupported_types_suggest_nvarchar() {
+        let err = MsSQLTypeSystem::for_column("doc", "Tvp", None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with("column `doc` has SQL Server type `Tvp`")
+                && err.contains("CAST([doc] AS nvarchar(max))"),
+            "{err}"
+        );
+    }
+}
