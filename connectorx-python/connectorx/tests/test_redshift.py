@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 from pandas.testing import assert_frame_equal
 
-from .. import read_sql, ConnectionUrl
+from .. import read_sql, rewrite_conn, ConnectionUrl
 from . import STR_DTYPE
 
 
@@ -143,3 +143,9 @@ def test_read_sql_on_utf8(redshift_url: str) -> None:
 )
 def test_connection_url(redshift_url: str) -> None:
     test_read_sql_on_utf8(ConnectionUrl(redshift_url))
+
+
+@pytest.mark.parametrize("protocol", [None, "cursor"])
+def test_redshift_url_is_read_as_postgres(protocol: str | None) -> None:
+    conn, _ = rewrite_conn("redshift://u:p@h:5439/db", protocol)
+    assert conn == "postgresql://u:p@h:5439/db"

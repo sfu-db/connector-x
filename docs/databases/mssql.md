@@ -164,10 +164,9 @@ SQL Server does not sort GUIDs the way they read. For
 first, then `b8 b9`, then `b7 b6`, `b5 b4` and `b3 b2 b1 b0`, bytes compared unsigned.
 ConnectorX reads `MIN` and `MAX` of the column, splits that range into `partition_num` equal
 ranges in this order, and reads each with `'<guid>' <= col AND col < '<guid>'`. Random
-(`NEWID()`) GUIDs spread evenly over the partitions, and so do sequential
-(`NEWSEQUENTIALID()`) ones generated since the server's machine last started. After a
-restart the sequence can start again from a lower value, so sequential GUIDs from several
-runs can leave some partitions larger than others. To skip the `MIN`/`MAX` query, give the range as two GUID strings, both included:
+(`NEWID()`) GUIDs spread evenly over the partitions. Sequential (`NEWSEQUENTIALID()`) ones usually do so
+too, but the gaps between them vary, and after a restart of the server's machine the sequence
+can start again from a lower value, so some partitions can be larger than others. To skip the `MIN`/`MAX` query, give the range as two GUID strings, both included:
 `partition_range=("<min guid>", "<max guid>")`. As with numeric columns, rows whose partition
 column is NULL are not read.
 

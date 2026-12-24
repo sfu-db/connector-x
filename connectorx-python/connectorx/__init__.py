@@ -4,16 +4,17 @@ import contextlib
 import importlib
 import sys
 import urllib.parse
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from importlib.metadata import version
 from pathlib import Path
-from typing import Literal, TYPE_CHECKING, overload, Generic, TypeVar
+from typing import Literal, TYPE_CHECKING, overload, Generic, TypeVar, Union
 
 from .connectorx import (
     read_sql as _read_sql,
     partition_sql as _partition_sql,
     read_sql2 as _read_sql2,
     get_meta as _get_meta,
+    bind_params as _bind_params,
     MsSqlOptions,
     ArrowStream,
 )
@@ -57,6 +58,9 @@ os.environ.setdefault(
 
 Protocol = Literal["csv", "binary", "cursor", "simple", "text"]
 
+# a value for a placeholder in a query
+SqlParam = Union[str, int, float, bool, None]
+
 
 _BackendT = TypeVar("_BackendT")
 
@@ -64,12 +68,14 @@ _BackendT = TypeVar("_BackendT")
 def rewrite_conn(
     conn: str | ConnectionUrl, protocol: Protocol | None = None
 ) -> tuple[str, Protocol]:
+    backend, connection_details = conn.split(":", 1) if conn else ("", "")
+    is_redshift = "redshift" in backend and "-iam" not in backend
+    if is_redshift:
+        conn = f"postgresql:{connection_details}"
     if not protocol:
         # note: redshift/clickhouse are not compatible with the 'binary' protocol, and use other database
         # drivers to connect. set a compatible protocol and masquerade as the appropriate backend.
-        backend, connection_details = conn.split(":", 1) if conn else ("", "")
-        if "redshift" in backend and "-iam" not in backend:
-            conn = f"postgresql:{connection_details}"
+        if is_redshift:
             protocol = "cursor"
         elif backend.split("+")[0] == "vertica":
             # Vertica speaks the PostgreSQL protocol, but only 'simple' can read its results.
@@ -79,12 +85,24 @@ def rewrite_conn(
     return conn, protocol
 
 
+def _with_params(
+    conn: str | ConnectionUrl, query: str, params: Sequence[SqlParam] | None
+) -> str:
+    if params is None:
+        return query
+    # a str is a sequence too, of its characters
+    if isinstance(params, str) or not isinstance(params, Sequence):
+        raise TypeError("params must be a list or tuple of values")
+    return _bind_params(conn, query, list(params))
+
+
 def get_meta(
     conn: str | ConnectionUrl,
     query: str,
     protocol: Protocol | None = None,
     *,
     source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
 ) -> pd.DataFrame:
     """
     Get metadata (header) of the given query (only for pandas)
@@ -101,9 +119,12 @@ def get_meta(
       the only protocol).
     source_options
       database-specific options, e.g. ``MsSqlOptions``; see `read_sql`.
+    params
+      values for the placeholders in the query; see `read_sql`.
 
     """
     conn, protocol = rewrite_conn(conn, protocol)
+    query = _with_params(conn, query, params)
     result = _get_meta(conn, query, protocol, source_options=source_options)
     df = reconstruct_pandas(result)
     return df
@@ -117,6 +138,7 @@ def partition_sql(
     partition_range: tuple[int, int] | tuple[str, str] | None = None,
     *,
     source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
 ) -> list[str]:
     """
     Partition the sql query
@@ -137,9 +159,11 @@ def partition_sql(
       takes two GUID strings.
     source_options
       database-specific options, e.g. ``MsSqlOptions``; see `read_sql`.
+    params
+      values for the placeholders in the query; see `read_sql`. The returned queries contain them.
     """
     partition_query = {
-        "query": query,
+        "query": _with_params(rewrite_conn(conn)[0], query, params),
         "column": partition_on,
         "min": partition_range and partition_range[0],
         "max": partition_range and partition_range[1],
@@ -158,6 +182,7 @@ def read_sql_pandas(
     partition_num: int | None = None,
     pre_execution_queries: list[str] | str | None = None,
     source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
 ) -> pd.DataFrame:
     """
     Run the SQL query, download the data from database into a dataframe.
@@ -189,6 +214,7 @@ def read_sql_pandas(
         index_col=index_col,
         pre_execution_queries=pre_execution_queries,
         source_options=source_options,
+        params=params,
     )
 
 
@@ -205,6 +231,7 @@ def read_sql(
     index_col: str | None = None,
     pre_execution_query: list[str] | str | None = None,
     source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
     **kwargs
 ) -> pd.DataFrame: ...
 
@@ -222,6 +249,7 @@ def read_sql(
     index_col: str | None = None,
     pre_execution_query: list[str] | str | None = None,
     source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
     **kwargs
 ) -> pd.DataFrame: ...
 
@@ -239,6 +267,7 @@ def read_sql(
     index_col: str | None = None,
     pre_execution_query: list[str] | str | None = None,
     source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
     **kwargs
 ) -> pa.Table: ...
 
@@ -256,6 +285,7 @@ def read_sql(
     index_col: str | None = None,
     pre_execution_query: list[str] | str | None = None,
     source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
     **kwargs
 ) -> mpd.DataFrame: ...
 
@@ -273,6 +303,7 @@ def read_sql(
     index_col: str | None = None,
     pre_execution_query: list[str] | str | None = None,
     source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
     **kwargs
 ) -> dd.DataFrame: ...
 
@@ -290,6 +321,7 @@ def read_sql(
     index_col: str | None = None,
     pre_execution_query: list[str] | str | None = None,
     source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
     **kwargs
 ) -> pl.DataFrame: ...
 
@@ -325,6 +357,7 @@ def read_sql(
     strategy: str | None = None,
     pre_execution_query: list[str] | str | None = None,
     source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
     **kwargs
 
 ) -> pd.DataFrame | mpd.DataFrame | dd.DataFrame | pl.DataFrame | pa.Table | pa.RecordBatchReader | ArrowStream:
@@ -372,6 +405,13 @@ def read_sql(
       string (default "mssql-tds" driver only). Pass the raw token string, e.g.
       ``credential.get_token("https://database.windows.net/.default").token``, and acquire a fresh
       one before it expires.
+    params
+      values for the placeholders in the query: ``$1``, ``$2``, ... for PostgreSQL (and Redshift
+      and Vertica), ``?`` for the other databases, e.g.
+      ``read_sql(url, "SELECT * FROM t WHERE name = $1", params=[name])``. Use this instead of
+      formatting values into the query, which allows SQL injection. Takes str, int, float, bool
+      and None. With a list of queries, each one gets all the params. Not supported for federated
+      queries, DuckDB and TDengine.
     batch_size
       the maximum size of each batch when return type is `arrow_stream` or `arrow_c_stream`.
 
@@ -409,6 +449,8 @@ def read_sql(
         ), "Federated query does not support specifying protocol for now"
         if source_options is not None:
             raise ValueError("Federated query does not support source_options")
+        if params is not None:
+            raise ValueError("Federated query does not support params")
 
         query = remove_ending_semicolon(query)
 
@@ -426,8 +468,10 @@ def read_sql(
                 df = pl.DataFrame.from_arrow(df)
         return df
 
+    conn, protocol = rewrite_conn(conn, protocol)
+
     if isinstance(query, str):
-        query = remove_ending_semicolon(query)
+        query = _with_params(conn, remove_ending_semicolon(query), params)
 
         if partition_on is None:
             queries = [query]
@@ -442,7 +486,9 @@ def read_sql(
             }
             queries = None
     elif isinstance(query, list):
-        queries = [remove_ending_semicolon(subquery) for subquery in query]
+        queries = [
+            _with_params(conn, remove_ending_semicolon(subquery), params) for subquery in query
+        ]
         partition_query = None
 
         if partition_on is not None:
@@ -456,8 +502,6 @@ def read_sql(
         pre_execution_queries = [remove_ending_semicolon(pre_execution_query)]
     else:
         pre_execution_queries = None
-
-    conn, protocol = rewrite_conn(conn, protocol)
 
     if return_type in {"modin", "dask", "pandas"}:
         try_import_module("pandas")
@@ -712,6 +756,7 @@ def remove_ending_semicolon(query: str) -> str:
       SQL query
 
     """
+    query = query.rstrip()
     if query.endswith(";"):
         query = query[:-1]
     return query

@@ -725,7 +725,7 @@ fn test_mssql_guid_partition() {
             let sizes = partition_sizes(&dburl, &queries);
             assert_eq!(sizes.iter().sum::<usize>(), rows as usize, "{table}/{num}");
             eprintln!("{table} partition_num={num}: {sizes:?}");
-            // Random GUIDs (NEWID) and sequential ones from one batch (NEWSEQUENTIALID) both
+            // Random GUIDs (NEWID) and sequential ones with a fixed step both
             // spread evenly over their key range.
             let even = rows as usize / num;
             for size in sizes {
