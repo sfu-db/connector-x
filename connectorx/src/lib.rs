@@ -173,6 +173,8 @@ pub mod fed_rewriter;
 /// Load query results into Arrow in one call.
 #[cfg(feature = "dst_arrow")]
 pub mod get_arrow;
+/// Binding values to the placeholders of a query.
+pub mod params;
 /// Splitting a query into range partitions on a numeric column.
 pub mod partition;
 /// Backend-specific connection options (for example MS SQL authentication).

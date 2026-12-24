@@ -112,10 +112,13 @@ FROM sys.all_objects a CROSS JOIN sys.all_objects b;
 INSERT INTO test_guid_random VALUES (0, NULL);
 
 DROP TABLE IF EXISTS test_guid_seq;
-CREATE TABLE test_guid_seq(id INT NOT NULL, g UNIQUEIDENTIFIER NULL DEFAULT NEWSEQUENTIALID());
-INSERT INTO test_guid_seq(id)
-SELECT TOP (300) ROW_NUMBER() OVER (ORDER BY (SELECT NULL))
-FROM sys.all_objects a CROSS JOIN sys.all_objects b;
+CREATE TABLE test_guid_seq(id INT NOT NULL, g UNIQUEIDENTIFIER NULL);
+-- Like NEWSEQUENTIALID(), but with a fixed step: the server's depends on the clock and can change
+-- in the middle of an INSERT, which makes the sizes of the partitions random.
+INSERT INTO test_guid_seq(id, g)
+SELECT id, CAST(CAST(0x3E430CAF + 6 * id AS BINARY(4)) + 0x6BF31014834B00CB2164D757 AS UNIQUEIDENTIFIER)
+FROM (SELECT TOP (300) CAST(ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS INT) AS id
+      FROM sys.all_objects a CROSS JOIN sys.all_objects b) AS n;
 INSERT INTO test_guid_seq(id, g) VALUES (0, NULL);
 
 CREATE FUNCTION increment(@val int)  

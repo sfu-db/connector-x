@@ -959,7 +959,7 @@ def test_mssql_invalid_utf16_ignore(mssql_url: str, return_type: str) -> None:
     assert df["test_ntext"].tolist() == ["é😀", "ab", "x"]
 
 
-# The GUID tables hold 1000 NEWID() and 300 NEWSEQUENTIALID() values, and the row with id 0
+# The GUID tables hold 1000 NEWID() and 300 sequential values, and the row with id 0
 # has a NULL GUID: partitioned reads leave it out, as for NULLs in integer partition columns.
 # pandas with partition_num=1 is left out until #1277 is fixed: it returns a zeroed row for each
 # NULL partition key, for integer columns too.
