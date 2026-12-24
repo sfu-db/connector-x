@@ -754,6 +754,7 @@ def remove_ending_semicolon(query: str) -> str:
       SQL query
 
     """
+    query = query.rstrip()
     if query.endswith(";"):
         query = query[:-1]
     return query
