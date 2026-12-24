@@ -275,11 +275,15 @@ where
                 Ok(Some(columns)) => columns
                     .iter()
                     .map(|col| {
-                        (
-                            col.name().to_string(),
-                            MsSQLTypeSystem::from(&col.column_type()),
-                        )
+                        let ty = MsSQLTypeSystem::for_column(
+                            col.name(),
+                            &format!("{:?}", col.column_type()),
+                            MsSQLTypeSystem::from_tiberius_type(&col.column_type()),
+                        )?;
+                        Ok((col.name().to_string(), ty))
                     })
+                    .collect::<Result<Vec<_>, crate::errors::ConnectorXError>>()?
+                    .into_iter()
                     .unzip(),
                 Ok(None) => {
                     throw!(anyhow!(

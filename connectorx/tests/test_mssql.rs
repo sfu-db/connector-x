@@ -800,3 +800,44 @@ fn test_mssql_guid_partition_edge_cases() {
         }
     }
 }
+
+fn unsupported_type_error(query: &str) -> String {
+    let mut source =
+        MsSQLSource::new(Arc::new(Runtime::new().unwrap()), &test_db::mssql_url(), 1).unwrap();
+    source.set_queries(&[CXQuery::naked(query)]);
+    source.fetch_metadata().unwrap_err().to_string()
+}
+
+#[test]
+fn test_mssql_xml_is_an_error_that_names_the_column() {
+    let err = unsupported_type_error("SELECT 1 AS id, CAST(N'<a>1</a>' AS xml) AS doc");
+    assert!(
+        err.contains("column `doc` has SQL Server type `xml`")
+            && err.contains("CAST([doc] AS nvarchar(max))"),
+        "{err}"
+    );
+}
+
+// Tiberius panics on these while parsing the result's column metadata, before
+// ConnectorX sees the column.
+#[cfg(feature = "src_mssql_tds")]
+#[test]
+fn test_mssql_clr_and_variant_types_are_errors_that_name_the_column() {
+    for (query, expected) in [
+        (
+            "SELECT geography::Point(51.5, -0.1, 4326) AS place",
+            "column `place` has a CLR type (geography",
+        ),
+        (
+            "SELECT hierarchyid::GetRoot() AS node",
+            "column `node` has a CLR type (geography",
+        ),
+        (
+            "SELECT CAST(1 AS sql_variant) AS v",
+            "column `v` has SQL Server type `sql_variant`",
+        ),
+    ] {
+        let err = unsupported_type_error(query);
+        assert!(err.contains(expected), "{query}: {err}");
+    }
+}
