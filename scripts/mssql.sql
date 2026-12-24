@@ -86,6 +86,23 @@ INSERT INTO test_big5 VALUES (2, 0xA430, 0xE7B981E9AB94, NULL);
 INSERT INTO test_big5 VALUES (3, 0x80, NULL, NULL);
 UPDATE test_big5 SET test_text = test_varchar;
 
+-- Unicode columns holding values that are not valid UTF-16, stored code unit for code unit from
+-- UTF-16LE binary. 1: valid é and the surrogate pair for U+1F600; 2: an unpaired high surrogate
+-- (U+D800) between a and b; 3: x then an unpaired low surrogate (U+DC00), padded by NCHAR.
+DROP TABLE IF EXISTS test_invalid_utf16;
+
+CREATE TABLE test_invalid_utf16(
+    test_int INTEGER NOT NULL,
+    test_nvarchar NVARCHAR(10),
+    test_nchar NCHAR(3),
+    test_ntext NTEXT
+);
+
+INSERT INTO test_invalid_utf16 VALUES (1, CAST(0xE9003DD800DE AS NVARCHAR(10)), CAST(0xE9003DD800DE AS NCHAR(3)), NULL);
+INSERT INTO test_invalid_utf16 VALUES (2, CAST(0x610000D86200 AS NVARCHAR(10)), CAST(0x610000D86200 AS NCHAR(3)), NULL);
+INSERT INTO test_invalid_utf16 VALUES (3, CAST(0x780000DC AS NVARCHAR(10)), CAST(0x780000DC AS NCHAR(3)), NULL);
+UPDATE test_invalid_utf16 SET test_ntext = test_nvarchar;
+
 
 DROP TABLE IF EXISTS test_guid_random;
 CREATE TABLE test_guid_random(id INT NOT NULL, g UNIQUEIDENTIFIER NULL);

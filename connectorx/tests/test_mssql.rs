@@ -588,19 +588,151 @@ mod invalid_code_page_bytes {
         );
     }
 
+    #[cfg(feature = "src_mssql_tds")]
+    #[test]
+    fn ignore_drops_invalid_bytes() {
+        let rows = read(&conn(Some("ignore")), "test_int > 1").unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                strs(&[Some("0"), Some("蝜"), Some("0")]),
+                strs(&[Some(""), None, Some("")]),
+            ]
+        );
+    }
+
     #[cfg(not(feature = "src_mssql_tds"))]
     #[test]
-    fn tiberius_rejects_replace() {
-        let err = read(&conn(Some("replace")), "test_int = 1").unwrap_err();
-        assert!(err.contains("encoding_errors=replace"), "{err}");
-        assert!(err.contains("mssql-tds"), "{err}");
+    fn tiberius_rejects_replace_and_ignore() {
+        for errors in ["replace", "ignore"] {
+            let err = read(&conn(Some(errors)), "test_int = 1").unwrap_err();
+            assert!(err.contains(&format!("encoding_errors={errors}")), "{err}");
+            assert!(err.contains("mssql-tds"), "{err}");
+        }
     }
 
     #[test]
     fn unknown_value_is_rejected() {
-        let err = read(&conn(Some("ignore")), "test_int = 1").unwrap_err();
+        let err = read(&conn(Some("lossy")), "test_int = 1").unwrap_err();
         assert!(err.contains("encoding_errors"), "{err}");
-        assert!(err.contains("strict") && err.contains("replace"), "{err}");
+        assert!(
+            err.contains("strict") && err.contains("replace") && err.contains("ignore"),
+            "{err}"
+        );
+    }
+}
+
+/// Unicode columns holding values that are not valid UTF-16: unpaired surrogates in
+/// `test_invalid_utf16`, filled code unit for code unit by `scripts/mssql.sql`.
+mod invalid_utf16 {
+    use super::*;
+    use url::Url;
+
+    fn conn(encoding_errors: Option<&str>) -> String {
+        let mut url = Url::parse(&test_db::mssql_url()).unwrap();
+        if let Some(value) = encoding_errors {
+            url.query_pairs_mut().append_pair("encoding_errors", value);
+        }
+        url.to_string()
+    }
+
+    /// Reads `test_nvarchar`, `test_nchar` and `test_ntext` of the rows matching `filter`.
+    fn read(conn: &str, filter: &str) -> Result<Vec<Vec<Option<String>>>, String> {
+        let rt = Arc::new(Runtime::new().unwrap());
+        let mut source = MsSQLSource::new(rt, conn, 1).map_err(|e| e.to_string())?;
+        source.set_queries(&[CXQuery::naked(format!(
+            "SELECT test_nvarchar, test_nchar, test_ntext FROM test_invalid_utf16 \
+             WHERE {filter} ORDER BY test_int"
+        ))]);
+        source.fetch_metadata().map_err(|e| e.to_string())?;
+        let mut partitions = source.partition().map_err(|e| e.to_string())?;
+        let mut parser = partitions[0].parser().map_err(|e| e.to_string())?;
+        let mut rows = Vec::new();
+        loop {
+            let (n, finished) = parser.fetch_next().map_err(|e| e.to_string())?;
+            for _ in 0..n {
+                let mut row = Vec::new();
+                for _ in 0..3 {
+                    let value = parser
+                        .parse::<Option<&str>>()
+                        .map_err(|e| e.to_string())?
+                        .map(str::to_owned);
+                    row.push(value);
+                }
+                rows.push(row);
+            }
+            if finished {
+                return Ok(rows);
+            }
+        }
+    }
+
+    fn strs(row: &[Option<&str>]) -> Vec<Option<String>> {
+        row.iter().map(|v| v.map(str::to_owned)).collect()
+    }
+
+    #[test]
+    fn valid_text_is_unchanged() {
+        for errors in [None, Some("strict"), Some("replace"), Some("ignore")] {
+            if matches!(errors, Some("replace" | "ignore")) && cfg!(not(feature = "src_mssql_tds"))
+            {
+                continue;
+            }
+            let rows = read(&conn(errors), "test_int = 1").unwrap();
+            assert_eq!(
+                rows,
+                vec![strs(&[Some("é😀"), Some("é😀"), Some("é😀")])],
+                "{errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn strict_fails() {
+        for errors in [None, Some("strict")] {
+            assert!(read(&conn(errors), "test_int = 2").is_err(), "{errors:?}");
+        }
+    }
+
+    #[cfg(feature = "src_mssql_tds")]
+    #[test]
+    fn strict_names_the_column_and_the_options() {
+        let err = read(&conn(None), "test_int = 2").unwrap_err();
+        for part in [
+            "test_nvarchar",
+            "not valid UTF-16",
+            "encoding_errors=replace",
+            "encoding_errors=ignore",
+            "AS VARBINARY",
+        ] {
+            assert!(err.contains(part), "{part:?} missing from: {err}");
+        }
+    }
+
+    #[cfg(feature = "src_mssql_tds")]
+    #[test]
+    fn replace_substitutes_u_fffd() {
+        let rows = read(&conn(Some("replace")), "test_int > 1").unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                strs(&[Some("a\u{FFFD}b"), Some("a\u{FFFD}b"), Some("a\u{FFFD}b")]),
+                strs(&[Some("x\u{FFFD}"), Some("x\u{FFFD} "), Some("x\u{FFFD}")]),
+            ]
+        );
+    }
+
+    #[cfg(feature = "src_mssql_tds")]
+    #[test]
+    fn ignore_drops_unpaired_surrogates() {
+        let rows = read(&conn(Some("ignore")), "test_int > 1").unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                strs(&[Some("ab"), Some("ab"), Some("ab")]),
+                strs(&[Some("x"), Some("x "), Some("x")]),
+            ]
+        );
     }
 }
 
@@ -798,5 +930,46 @@ fn test_mssql_guid_partition_edge_cases() {
                 "{query}/{num}"
             );
         }
+    }
+}
+
+fn unsupported_type_error(query: &str) -> String {
+    let mut source =
+        MsSQLSource::new(Arc::new(Runtime::new().unwrap()), &test_db::mssql_url(), 1).unwrap();
+    source.set_queries(&[CXQuery::naked(query)]);
+    source.fetch_metadata().unwrap_err().to_string()
+}
+
+#[test]
+fn test_mssql_xml_is_an_error_that_names_the_column() {
+    let err = unsupported_type_error("SELECT 1 AS id, CAST(N'<a>1</a>' AS xml) AS doc");
+    assert!(
+        err.contains("column `doc` has SQL Server type `xml`")
+            && err.contains("CAST([doc] AS nvarchar(max))"),
+        "{err}"
+    );
+}
+
+// Tiberius panics on these while parsing the result's column metadata, before
+// ConnectorX sees the column.
+#[cfg(feature = "src_mssql_tds")]
+#[test]
+fn test_mssql_clr_and_variant_types_are_errors_that_name_the_column() {
+    for (query, expected) in [
+        (
+            "SELECT geography::Point(51.5, -0.1, 4326) AS place",
+            "column `place` has a CLR type (geography",
+        ),
+        (
+            "SELECT hierarchyid::GetRoot() AS node",
+            "column `node` has a CLR type (geography",
+        ),
+        (
+            "SELECT CAST(1 AS sql_variant) AS v",
+            "column `v` has SQL Server type `sql_variant`",
+        ),
+    ] {
+        let err = unsupported_type_error(query);
+        assert!(err.contains(expected), "{query}: {err}");
     }
 }

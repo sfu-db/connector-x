@@ -192,14 +192,16 @@ impl MsSQLSource {
         reject_unsupported_options(options)?;
         debug!("mssql source using driver: {:?}", driver::active_driver());
         let url = Url::parse(conn)?;
-        if EncodingErrors::from_url(&url)? == EncodingErrors::Replace {
-            // Tiberius decodes VARCHAR, CHAR and TEXT values itself, strictly, while it parses
-            // the row; ConnectorX never sees the bytes, so it can't replace invalid ones.
+        let encoding_errors = EncodingErrors::from_url(&url)?;
+        if encoding_errors != EncodingErrors::Strict {
+            // Tiberius decodes character values itself, strictly, while it parses the row;
+            // ConnectorX never sees the bytes, so it can't replace or drop invalid ones.
             throw!(anyhow!(
-                "{}=replace is not supported by the Tiberius driver, which decodes non-Unicode \
-                 values strictly. Use the default mssql-tds driver (`cx.mssql_driver = \
-                 \"mssql-tds\"`), or read the column with `CAST(col AS NVARCHAR(<length>))`.",
-                super::ENCODING_ERRORS
+                "{}={} is not supported by the Tiberius driver, which decodes character values \
+                 strictly. Use the default mssql-tds driver (`cx.mssql_driver = \"mssql-tds\"`), \
+                 or read a non-Unicode column with `CAST(col AS NVARCHAR(<length>))`.",
+                super::ENCODING_ERRORS,
+                encoding_errors.as_str()
             ));
         }
         let config = mssql_config(&url)?;
@@ -275,11 +277,15 @@ where
                 Ok(Some(columns)) => columns
                     .iter()
                     .map(|col| {
-                        (
-                            col.name().to_string(),
-                            MsSQLTypeSystem::from(&col.column_type()),
-                        )
+                        let ty = MsSQLTypeSystem::for_column(
+                            col.name(),
+                            &format!("{:?}", col.column_type()),
+                            MsSQLTypeSystem::from_tiberius_type(&col.column_type()),
+                        )?;
+                        Ok((col.name().to_string(), ty))
                     })
+                    .collect::<Result<Vec<_>, crate::errors::ConnectorXError>>()?
+                    .into_iter()
                     .unzip(),
                 Ok(None) => {
                     throw!(anyhow!(
