@@ -431,7 +431,6 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mssql-driver">MSSQL Driver</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#connection-parameters">Connection Parameters</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#bytes-invalid-in-a-column-s-code-page">Bytes invalid in a column’s code page</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#invalid-utf-16">Invalid UTF-16</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#microsoft-entra-id-access-token">Microsoft Entra ID access token</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mssql-tds-backend-details"><code class="docutils literal notranslate"><span class="pre">mssql-tds</span></code> backend details</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#partitioning">Partitioning</a></li>
@@ -521,7 +520,7 @@ its low-level types are not interchangeable with backend-specific types.</p>
 <li><p>Example: <code class="docutils literal notranslate"><span class="pre">mssql://host:port/db?connect_timeout=5</span></code></p></li>
 </ul>
 </li>
-<li><p><code class="docutils literal notranslate"><span class="pre">encoding_errors=strict|replace|ignore</span></code> chooses what happens to a <code class="docutils literal notranslate"><span class="pre">VARCHAR</span></code>, <code class="docutils literal notranslate"><span class="pre">CHAR</span></code> or <code class="docutils literal notranslate"><span class="pre">TEXT</span></code> value holding bytes that are not valid in its column’s code page, and to an <code class="docutils literal notranslate"><span class="pre">NVARCHAR</span></code>, <code class="docutils literal notranslate"><span class="pre">NCHAR</span></code> or <code class="docutils literal notranslate"><span class="pre">NTEXT</span></code> value that is not valid UTF-16. See <a class="reference internal" href="#bytes-invalid-in-a-columns-code-page"><span class="xref myst">Bytes invalid in a column’s code page</span></a> and <a class="reference internal" href="#invalid-utf-16"><span class="xref myst">Invalid UTF-16</span></a>.</p>
+<li><p><code class="docutils literal notranslate"><span class="pre">encoding_errors=strict|replace</span></code> chooses what happens to a <code class="docutils literal notranslate"><span class="pre">VARCHAR</span></code>, <code class="docutils literal notranslate"><span class="pre">CHAR</span></code> or <code class="docutils literal notranslate"><span class="pre">TEXT</span></code> value holding bytes that are not valid in its column’s code page. See <a class="reference internal" href="#bytes-invalid-in-a-columns-code-page"><span class="xref myst">Bytes invalid in a column’s code page</span></a>.</p>
 <ul>
 <li><p>Example: <code class="docutils literal notranslate"><span class="pre">mssql://host:port/db?encoding_errors=replace</span></code></p></li>
 </ul>
@@ -550,15 +549,12 @@ the names of Python’s <code class="docutils literal notranslate"><span class="
 <tr class="row-odd"><td class="text-left"><p><code class="docutils literal notranslate"><span class="pre">replace</span></code></p></td>
 <td class="text-left"><p>Each invalid byte sequence becomes U+FFFD (<code class="docutils literal notranslate"><span class="pre">�</span></code>), like <code class="docutils literal notranslate"><span class="pre">bytes.decode(...,</span> <span class="pre">&quot;replace&quot;)</span></code>. Valid text is unchanged. <code class="docutils literal notranslate"><span class="pre">mssql-tds</span></code> driver only.</p></td>
 </tr>
-<tr class="row-even"><td class="text-left"><p><code class="docutils literal notranslate"><span class="pre">ignore</span></code></p></td>
-<td class="text-left"><p>Each invalid byte sequence is dropped, like <code class="docutils literal notranslate"><span class="pre">bytes.decode(...,</span> <span class="pre">&quot;ignore&quot;)</span></code>. Valid text is unchanged. <code class="docutils literal notranslate"><span class="pre">mssql-tds</span></code> driver only.</p></td>
-</tr>
 </tbody>
 </table>
 </div>
 <p>The Tiberius driver decodes these values itself while parsing a row, so
 ConnectorX never sees the bytes: it supports <code class="docutils literal notranslate"><span class="pre">strict</span></code> only and rejects
-<code class="docutils literal notranslate"><span class="pre">replace</span></code> and <code class="docutils literal notranslate"><span class="pre">ignore</span></code>. It can’t tell which column of a row failed either, so its error
+<code class="docutils literal notranslate"><span class="pre">replace</span></code>. It can’t tell which column of a row failed either, so its error
 lists the result’s non-Unicode columns with their collations and code pages.</p>
 <p>Other ways around the error:</p>
 <ul class="simple">
@@ -568,17 +564,6 @@ differ from <code class="docutils literal notranslate"><span class="pre">replace
 <li><p>Inspect the stored bytes with <code class="docutils literal notranslate"><span class="pre">CAST(col</span> <span class="pre">AS</span> <span class="pre">VARBINARY(100))</span></code>, and fix the data
 or store it in <code class="docutils literal notranslate"><span class="pre">NVARCHAR</span></code> columns.</p></li>
 </ul>
-</section>
-<section id="invalid-utf-16">
-<h2>Invalid UTF-16<a class="headerlink" href="#invalid-utf-16" title="Link to this heading">#</a></h2>
-<p>SQL Server stores <code class="docutils literal notranslate"><span class="pre">NVARCHAR</span></code>, <code class="docutils literal notranslate"><span class="pre">NCHAR</span></code> and <code class="docutils literal notranslate"><span class="pre">NTEXT</span></code> values as UTF-16 code units
-without checking that they form valid UTF-16, so a value can hold an unpaired
-surrogate: typically half of a character outside the Basic Multilingual Plane,
-such as an emoji, cut off when the value was truncated to the column’s length.
-<code class="docutils literal notranslate"><span class="pre">encoding_errors</span></code> applies to these values as well, with the same choices:
-<code class="docutils literal notranslate"><span class="pre">strict</span></code> (the default) fails the read with an error naming the column,
-<code class="docutils literal notranslate"><span class="pre">replace</span></code> turns each unpaired surrogate into U+FFFD and <code class="docutils literal notranslate"><span class="pre">ignore</span></code> drops it.
-<code class="docutils literal notranslate"><span class="pre">CAST(col</span> <span class="pre">AS</span> <span class="pre">VARBINARY(&lt;length&gt;))</span></code> shows the stored code units.</p>
 </section>
 <section id="microsoft-entra-id-access-token">
 <h2>Microsoft Entra ID access token<a class="headerlink" href="#microsoft-entra-id-access-token" title="Link to this heading">#</a></h2>
@@ -869,7 +854,6 @@ column is NULL are not read.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mssql-driver">MSSQL Driver</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#connection-parameters">Connection Parameters</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#bytes-invalid-in-a-column-s-code-page">Bytes invalid in a column’s code page</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#invalid-utf-16">Invalid UTF-16</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#microsoft-entra-id-access-token">Microsoft Entra ID access token</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mssql-tds-backend-details"><code class="docutils literal notranslate"><span class="pre">mssql-tds</span></code> backend details</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#partitioning">Partitioning</a></li>
