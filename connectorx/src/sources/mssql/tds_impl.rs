@@ -1212,10 +1212,7 @@ fn decode_string(value: SqlString, errors: EncodingErrors, column: Option<&str>)
 /// Decodes `bytes`, dropping each malformed sequence like Python's `errors="ignore"`.
 fn decode_dropping_malformed(encoding: ResolvedEncoding, bytes: &[u8]) -> String {
     let mut decoder = encoding.new_decoder_without_bom_handling();
-    let capacity = decoder
-        .max_utf8_buffer_length(bytes.len())
-        .unwrap_or(bytes.len().saturating_mul(3));
-    let mut out = vec![0u8; capacity];
+    let mut out = vec![0u8; bytes.len()];
     let (mut read, mut written) = (0, 0);
     loop {
         let (result, r, w) =
@@ -1827,5 +1824,43 @@ mod datetimeoffset_tests {
             assert!(sql_datetimeoffset_to_datetime_utc(&tds_dto(0, 0, offset)).is_err());
         }
         assert!(sql_datetimeoffset_to_datetime_utc(&tds_dto(u32::MAX, 0, 0)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod decode_string_tests {
+    use super::{decode_string, EncodingErrors};
+    use mssql_tds::datatypes::sql_string::{EncodingType, SqlString};
+
+    fn utf16(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn strict_error_without_a_column_name() {
+        let value = SqlString::new(vec![0x00, 0xD8], EncodingType::Utf16);
+        let err = decode_string(value, EncodingErrors::Strict, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("a column holds a value that is not valid UTF-16"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn ignore_grows_the_output_past_the_input_length() {
+        // Each of these characters is 2 bytes in UTF-16 and 3 in UTF-8.
+        let bytes = [utf16("中文"), vec![0x00, 0xD8], utf16("字")].concat();
+        let value = SqlString::new(bytes, EncodingType::Utf16);
+        assert_eq!(
+            decode_string(value, EncodingErrors::Ignore, Some("c")).unwrap(),
+            "中文字"
+        );
+        let empty = SqlString::new(Vec::new(), EncodingType::Utf16);
+        assert_eq!(
+            decode_string(empty, EncodingErrors::Ignore, Some("c")).unwrap(),
+            ""
+        );
     }
 }
