@@ -215,6 +215,7 @@ src_trino = [
 ]
 src_clickhouse = [
   "clickhouse",
+  "urlencoding",
   "tokio",
   "uuid",
   "rust_decimal",

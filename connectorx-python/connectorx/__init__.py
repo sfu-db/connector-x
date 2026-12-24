@@ -894,6 +894,8 @@ class ConnectionUrl(Generic[_BackendT], str):
             db_path = urllib.parse.quote(str(db_path))
             connection = f"{backend}://{db_path}"
         else:
+            username = urllib.parse.quote(username, safe="")
+            password = urllib.parse.quote(password, safe="")
             connection = f"{backend}://{username}:{password}@{server}:{port}/{database}"
             if database_options:
                 connection += "?" + urllib.parse.urlencode(database_options)
