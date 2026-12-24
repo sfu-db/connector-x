@@ -68,12 +68,14 @@ _BackendT = TypeVar("_BackendT")
 def rewrite_conn(
     conn: str | ConnectionUrl, protocol: Protocol | None = None
 ) -> tuple[str, Protocol]:
+    backend, connection_details = conn.split(":", 1) if conn else ("", "")
+    is_redshift = "redshift" in backend and "-iam" not in backend
+    if is_redshift:
+        conn = f"postgresql:{connection_details}"
     if not protocol:
         # note: redshift/clickhouse are not compatible with the 'binary' protocol, and use other database
         # drivers to connect. set a compatible protocol and masquerade as the appropriate backend.
-        backend, connection_details = conn.split(":", 1) if conn else ("", "")
-        if "redshift" in backend and "-iam" not in backend:
-            conn = f"postgresql:{connection_details}"
+        if is_redshift:
             protocol = "cursor"
         elif backend.split("+")[0] == "vertica":
             # Vertica speaks the PostgreSQL protocol, but only 'simple' can read its results.
@@ -754,6 +756,7 @@ def remove_ending_semicolon(query: str) -> str:
       SQL query
 
     """
+    query = query.rstrip()
     if query.endswith(";"):
         query = query[:-1]
     return query

@@ -1066,6 +1066,17 @@ def test_postgres_semicolon_support_str_query(postgres_url: str) -> None:
     assert_frame_equal(df, expected, check_names=True)
 
 
+def test_postgres_semicolon_with_trailing_whitespace(postgres_url: str) -> None:
+    query = "SELECT test_name FROM test_types;\n"
+    df = read_sql(postgres_url, query)
+    expected = pd.DataFrame(
+        data={
+            "test_name": pd.Series(["0", "21", "someName", "101203203-1212323-22131235", None], dtype=STR_DTYPE),
+        },
+    )
+    assert_frame_equal(df, expected, check_names=True)
+
+
 def test_postgres_semicolon_list_queries(postgres_url: str) -> None:
     queries = [
         "SELECT * FROM test_table WHERE test_int < 2;",
