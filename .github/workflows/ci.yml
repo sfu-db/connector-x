@@ -164,7 +164,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'push' && '["windows-latest", "macos-latest", "macos-15-intel"]' || '["windows-latest", "macos-latest"]') }}
+        # macos-latest (arm64) is disabled: GitHub is short of these runners and
+        # fails jobs that wait 15 minutes for one. To re-enable, restore:
+        # os: ${{ fromJSON(github.event_name == 'push' && '["windows-latest", "macos-latest", "macos-15-intel"]' || '["windows-latest", "macos-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'push' && '["windows-latest", "macos-15-intel"]' || '["windows-latest"]') }}
 
     steps:
       - uses: actions/checkout@v7
