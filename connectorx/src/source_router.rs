@@ -6,6 +6,7 @@ use fehler::{throw, throws};
 #[cfg(feature = "src_redshift")]
 use redshift_iam::redshift_to_postgres;
 use std::convert::TryFrom;
+use std::str::FromStr;
 use url::Url;
 
 /// Database kind, derived from the connection string scheme.
@@ -46,10 +47,10 @@ pub struct SourceConn {
     pub proto: String,
 }
 
-impl TryFrom<&str> for SourceConn {
-    type Error = ConnectorXError;
+impl FromStr for SourceConn {
+    type Err = ConnectorXError;
 
-    fn try_from(conn: &str) -> Result<SourceConn> {
+    fn from_str(conn: &str) -> Result<SourceConn> {
         let conn = protect_sqlite_dot_segments(conn);
         let conn = lift_postgres_empty_host(&conn);
         let old_url = Url::parse(&conn).map_err(|e| anyhow!("parse error: {}", e))?;
@@ -96,6 +97,14 @@ impl TryFrom<&str> for SourceConn {
             "taos" | "taosws" | "taoswss" => Ok(SourceConn::new(SourceType::TDengine, url, proto)),
             _ => Ok(SourceConn::new(SourceType::Unknown, url, proto)),
         }
+    }
+}
+
+impl TryFrom<&str> for SourceConn {
+    type Error = ConnectorXError;
+
+    fn try_from(conn: &str) -> Result<SourceConn> {
+        conn.parse()
     }
 }
 

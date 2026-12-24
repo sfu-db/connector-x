@@ -245,7 +245,7 @@ impl QueryExt for Query {
 }
 
 /// The byte offset of a tokenizer location, whose lines and columns count characters from 1.
-fn byte_offset(sql: &str, location: Location) -> Option<usize> {
+pub(crate) fn byte_offset(sql: &str, location: Location) -> Option<usize> {
     let (mut line, mut column) = (1, 1);
     for (offset, ch) in sql.char_indices() {
         if (line, column) == (location.line, location.column) {

@@ -57,7 +57,7 @@ its low-level types are not interchangeable with backend-specific types.
     * Example: `mssql://host:port/db?encrypt=true&trust_server_certificate_ca=/path/to/ca-cert.crt`
 * By adding `connect_timeout=<seconds>` to connection uri parameter, connecting gives up after that many seconds instead of waiting up to 30 seconds for the connection pool. See [Connection timeout](../api.md#connection-timeout).
     * Example: `mssql://host:port/db?connect_timeout=5`
-* `encoding_errors=strict|replace` chooses what happens to a `VARCHAR`, `CHAR` or `TEXT` value holding bytes that are not valid in its column's code page. See [Bytes invalid in a column's code page](#bytes-invalid-in-a-columns-code-page).
+* `encoding_errors=strict|replace|ignore` chooses what happens to a `VARCHAR`, `CHAR` or `TEXT` value holding bytes that are not valid in its column's code page, and to an `NVARCHAR`, `NCHAR` or `NTEXT` value that is not valid UTF-16. See [Bytes invalid in a column's code page](#bytes-invalid-in-a-columns-code-page) and [Invalid UTF-16](#invalid-utf-16).
     * Example: `mssql://host:port/db?encoding_errors=replace`
 
 ### Bytes invalid in a column's code page
@@ -74,10 +74,11 @@ the names of Python's `bytes.decode(errors=...)`:
 |:------------------|:-------|
 | `strict` (default) | The read fails with an error naming the column and its code page. No value is changed without notice. |
 | `replace` | Each invalid byte sequence becomes U+FFFD (`�`), like `bytes.decode(..., "replace")`. Valid text is unchanged. `mssql-tds` driver only. |
+| `ignore` | Each invalid byte sequence is dropped, like `bytes.decode(..., "ignore")`. Valid text is unchanged. `mssql-tds` driver only. |
 
 The Tiberius driver decodes these values itself while parsing a row, so
 ConnectorX never sees the bytes: it supports `strict` only and rejects
-`replace`. It can't tell which column of a row failed either, so its error
+`replace` and `ignore`. It can't tell which column of a row failed either, so its error
 lists the result's non-Unicode columns with their collations and code pages.
 
 Other ways around the error:
@@ -87,6 +88,17 @@ Other ways around the error:
   differ from `replace`.
 * Inspect the stored bytes with `CAST(col AS VARBINARY(100))`, and fix the data
   or store it in `NVARCHAR` columns.
+
+### Invalid UTF-16
+
+SQL Server stores `NVARCHAR`, `NCHAR` and `NTEXT` values as UTF-16 code units
+without checking that they form valid UTF-16, so a value can hold an unpaired
+surrogate: typically half of a character outside the Basic Multilingual Plane,
+such as an emoji, cut off when the value was truncated to the column's length.
+`encoding_errors` applies to these values as well, with the same choices:
+`strict` (the default) fails the read with an error naming the column,
+`replace` turns each unpaired surrogate into U+FFFD and `ignore` drops it.
+`CAST(col AS VARBINARY(<length>))` shows the stored code units.
 
 ### Microsoft Entra ID access token
 
@@ -164,10 +176,9 @@ SQL Server does not sort GUIDs the way they read. For
 first, then `b8 b9`, then `b7 b6`, `b5 b4` and `b3 b2 b1 b0`, bytes compared unsigned.
 ConnectorX reads `MIN` and `MAX` of the column, splits that range into `partition_num` equal
 ranges in this order, and reads each with `'<guid>' <= col AND col < '<guid>'`. Random
-(`NEWID()`) GUIDs spread evenly over the partitions, and so do sequential
-(`NEWSEQUENTIALID()`) ones generated since the server's machine last started. After a
-restart the sequence can start again from a lower value, so sequential GUIDs from several
-runs can leave some partitions larger than others. To skip the `MIN`/`MAX` query, give the range as two GUID strings, both included:
+(`NEWID()`) GUIDs spread evenly over the partitions. Sequential (`NEWSEQUENTIALID()`) ones usually do so
+too, but the gaps between them vary, and after a restart of the server's machine the sequence
+can start again from a lower value, so some partitions can be larger than others. To skip the `MIN`/`MAX` query, give the range as two GUID strings, both included:
 `partition_range=("<min guid>", "<max guid>")`. As with numeric columns, rows whose partition
 column is NULL are not read.
 
@@ -198,6 +209,8 @@ column is NULL are not read.
 | DATETIMEOFFSET  | datetime64[ns]              |                                    |
 | TIME            | object                      |                                    |
 | UNIQUEIDENTIFIER| object                      |                                    |
+
+Other types are not read: a query that returns an `xml`, `sql_variant`, `json` or `vector` column, or a CLR type (`geography`, `geometry`, `hierarchyid` or user-defined), fails with an error that names the column. Convert the column in the query, e.g. `CAST(col AS nvarchar(max))`, or `col.ToString()` for a CLR type. With `mssql_driver = "tiberius"`, `sql_variant` and CLR-type columns still panic inside the driver, before ConnectorX sees the column.
 
 ### Performance (r5.4xlarge docker in another EC2 instance)
 

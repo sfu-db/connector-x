@@ -7,7 +7,7 @@ import datetime
 import numpy as np
 import ast
 
-from .. import get_meta, read_sql
+from .. import get_meta, read_sql, ConnectionUrl
 from . import STR_DTYPE
 
 # postgres_url fixture is now defined in conftest.py
@@ -1057,6 +1057,29 @@ def test_postgres_name_type(postgres_url: str) -> None:
 
 def test_postgres_semicolon_support_str_query(postgres_url: str) -> None:
     query = "SELECT test_name FROM test_types;"
+    df = read_sql(postgres_url, query)
+    expected = pd.DataFrame(
+        data={
+            "test_name": pd.Series(["0", "21", "someName", "101203203-1212323-22131235", None], dtype=STR_DTYPE),
+        },
+    )
+    assert_frame_equal(df, expected, check_names=True)
+
+
+def test_connection_url_quotes_credentials() -> None:
+    conn = ConnectionUrl(
+        backend="postgresql",
+        username="us@r",
+        password="p#ss/w?rd",
+        server="localhost",
+        port=5432,
+        database="db",
+    )
+    assert conn == "postgresql://us%40r:p%23ss%2Fw%3Frd@localhost:5432/db"
+
+
+def test_postgres_semicolon_with_trailing_whitespace(postgres_url: str) -> None:
+    query = "SELECT test_name FROM test_types;\n"
     df = read_sql(postgres_url, query)
     expected = pd.DataFrame(
         data={
