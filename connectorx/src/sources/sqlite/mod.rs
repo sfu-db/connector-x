@@ -21,7 +21,7 @@ use fehler::{throw, throws};
 use log::debug;
 use r2d2::{Pool, PooledConnection};
 use r2d2_sqlite::SqliteConnectionManager;
-use rusqlite::{Row, Rows, Statement};
+use rusqlite::{types::Type, Connection, Row, Rows, Statement};
 use sqlparser::dialect::SQLiteDialect;
 use std::borrow::Cow;
 use std::convert::TryFrom;
@@ -91,6 +91,58 @@ pub(crate) fn split_connect_timeout(
     Ok((conn.into(), timeout))
 }
 
+/// Whether a column is declared as `DECIMAL` or `NUMERIC`, with or without a precision.
+fn is_decimal(decl_type: &str) -> bool {
+    let decl_type = decl_type.to_lowercase();
+    decl_type.starts_with("decimal") || decl_type.starts_with("numeric")
+}
+
+/// Resolve the types of `DECIMAL` and `NUMERIC` columns, given by index in `columns`.
+///
+/// SQLite stores a whole number in such a column as an INTEGER and any other number as a REAL,
+/// so the first value is not enough: a price of 5.00 may be followed by one of 5.50. Rows are
+/// read until every column has shown a REAL value.
+#[throws(SQLiteSourceError)]
+fn infer_decimal_types(
+    conn: &Connection,
+    queries: &[CXQuery<String>],
+    mut columns: Vec<usize>,
+    types: &mut [Option<SQLiteTypeSystem>],
+) {
+    for query in queries {
+        if columns.is_empty() {
+            return;
+        }
+        let mut stmt = conn.prepare(query.as_str())?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            columns.retain(|&j| match row.get_ref_unwrap(j).data_type() {
+                Type::Null => true,
+                Type::Integer => {
+                    types[j] = Some(SQLiteTypeSystem::Int8(true));
+                    true
+                }
+                Type::Real => {
+                    types[j] = Some(SQLiteTypeSystem::Real(true));
+                    false
+                }
+                // Not a number: the first value decides, as for any other column.
+                Type::Text => {
+                    types[j].get_or_insert(SQLiteTypeSystem::Text(true));
+                    false
+                }
+                Type::Blob => {
+                    types[j].get_or_insert(SQLiteTypeSystem::Blob(true));
+                    false
+                }
+            });
+            if columns.is_empty() {
+                break;
+            }
+        }
+    }
+}
+
 impl Source for SQLiteSource
 where
     SQLiteSourcePartition: SourcePartition<TypeSystem = SQLiteTypeSystem>,
@@ -128,17 +180,27 @@ where
 
         let mut names: Vec<String> = Vec::with_capacity(columns.len());
         let mut types: Vec<Option<SQLiteTypeSystem>> = Vec::with_capacity(columns.len());
+        let mut decimals: Vec<usize> = Vec::new();
 
-        for col in &columns {
+        for (j, col) in columns.iter().enumerate() {
             names.push(col.name().to_string());
             let decl_type = col.decl_type();
             match SQLiteTypeSystem::try_from((decl_type, rusqlite::types::Type::Null)) {
                 Ok(t) => types.push(Some(t)),
-                Err(_) => types.push(None),
+                Err(_) => {
+                    types.push(None);
+                    if decl_type.is_some_and(is_decimal) {
+                        decimals.push(j);
+                    }
+                }
             }
         }
+        drop(columns);
+        drop(stmt);
 
-        // If all types were resolved from decl_type, we're done
+        infer_decimal_types(&conn, &self.queries, decimals, &mut types)?;
+
+        // If all types are resolved, we're done
         if !types.contains(&None) {
             self.names = names;
             self.schema = types.into_iter().map(|t| t.unwrap()).collect();
@@ -147,9 +209,6 @@ where
 
         // Some columns lack decl_type (computed expressions, aggregates, etc.).
         // Fall back to executing with LIMIT 1 to infer types from actual values.
-        drop(columns);
-        drop(stmt);
-
         let mut num_empty = 0;
         for (i, query) in self.queries.iter().enumerate() {
             let l1query = limit1_query(query, &SQLiteDialect {})?;
