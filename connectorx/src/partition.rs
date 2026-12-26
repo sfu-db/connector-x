@@ -36,7 +36,7 @@ use crate::sources::mssql::{guid_sort_key, mssql_config, FloatN, IntN, MsSQLType
 #[cfg(feature = "src_mysql")]
 use crate::sources::mysql::{build_opts, MySQLTypeSystem};
 #[cfg(feature = "src_oracle")]
-use crate::sources::oracle::{OracleDialect, OracleSource};
+use crate::sources::oracle::{sql as oracle_sql, OracleSource};
 #[cfg(feature = "src_postgres")]
 use crate::sources::postgres::{
     plan::{ColumnOrigin, ColumnStats, PlainTableScan},
@@ -48,7 +48,6 @@ use crate::sources::trino::TrinoDialect;
     feature = "src_postgres",
     feature = "src_mysql",
     feature = "src_mssql_tiberius",
-    feature = "src_oracle",
     feature = "src_bigquery",
     feature = "src_trino",
     feature = "src_clickhouse",
@@ -56,7 +55,18 @@ use crate::sources::trino::TrinoDialect;
 use crate::sql::get_partition_range_query;
 #[cfg(feature = "src_sqlite")]
 use crate::sql::get_partition_range_query_sep;
-use crate::sql::{single_col_partition_query_bounds, CXQuery};
+#[cfg(any(
+    feature = "src_postgres",
+    feature = "src_sqlite",
+    feature = "src_mysql",
+    feature = "src_mssql_common",
+    feature = "src_bigquery",
+    feature = "src_trino",
+    feature = "src_clickhouse",
+    feature = "src_tdengine",
+))]
+use crate::sql::single_col_partition_query_bounds;
+use crate::sql::CXQuery;
 use anyhow::anyhow;
 use fehler::{throw, throws};
 #[cfg(feature = "src_bigquery")]
@@ -565,7 +575,7 @@ pub fn get_part_query_bounds(
         }
         #[cfg(feature = "src_oracle")]
         SourceType::Oracle => {
-            single_col_partition_query_bounds(query, col, lower, upper, &OracleDialect {})?
+            oracle_sql::single_col_partition_query_bounds(query, col, lower, upper)
         }
         #[cfg(feature = "src_bigquery")]
         SourceType::BigQuery => {
@@ -1123,7 +1133,7 @@ fn oracle_get_partition_range(
     let mut source = OracleSource::new(conn.as_str(), 1)?;
     source.set_pre_execution_queries(pre_execution_queries);
     let conn = source.get_conn()?;
-    let range_query = get_partition_range_query(query, col, &OracleDialect {})?;
+    let range_query = oracle_sql::get_partition_range_query(query, col);
     let row = conn.query_row(range_query.as_str(), &[])?;
     let min_v: i64 = row.get(0).unwrap_or(0);
     let max_v: i64 = row.get(1).unwrap_or(0);

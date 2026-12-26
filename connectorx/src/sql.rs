@@ -1,6 +1,4 @@
 use crate::errors::ConnectorXError;
-#[cfg(feature = "src_oracle")]
-use crate::sources::oracle::OracleDialect;
 use fehler::{throw, throws};
 use log::{debug, trace, warn};
 use sqlparser::ast::helpers::attached_token::AttachedToken;
@@ -13,8 +11,6 @@ use sqlparser::ast::{
 use sqlparser::dialect::{Dialect, MsSqlDialect};
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Location, Token, Tokenizer};
-#[cfg(feature = "src_oracle")]
-use std::any::Any;
 
 #[derive(Debug, Clone)]
 pub enum CXQuery<Q = String> {
@@ -100,7 +96,7 @@ impl<Q, E> CXQuery<Result<Q, E>> {
     }
 }
 
-fn number(n: impl ToString) -> Expr {
+pub(crate) fn number(n: impl ToString) -> Expr {
     Expr::value(Value::Number(n.to_string(), false))
 }
 
@@ -326,19 +322,7 @@ pub fn count_query<T: Dialect>(sql: &CXQuery<String>, dialect: &T) -> CXQuery<St
 
     const COUNT_TMP_TAB_NAME: &str = "CXTMPTAB_COUNT";
 
-    #[allow(unused_mut)]
-    let mut table_alias = COUNT_TMP_TAB_NAME;
-
-    // HACK: Some dialect (e.g. Oracle) does not support "AS" for alias
-    #[cfg(feature = "src_oracle")]
-    if dialect.type_id() == (OracleDialect {}.type_id()) {
-        // table_alias = "";
-        return CXQuery::Wrapped(format!(
-            "SELECT COUNT(*) FROM ({}) {}",
-            sql.as_str(),
-            COUNT_TMP_TAB_NAME
-        ));
-    }
+    let table_alias = COUNT_TMP_TAB_NAME;
 
     let (_, hints) = split_query_hints(sql.as_str(), dialect);
     let sql = &sql.map(|sql| split_query_hints(sql, dialect).0.to_string());
@@ -463,38 +447,6 @@ pub fn limit1_query<T: Dialect>(sql: &CXQuery<String>, dialect: &T) -> CXQuery<S
 }
 
 #[throws(ConnectorXError)]
-#[cfg(feature = "src_oracle")]
-pub fn limit0_query_oracle(sql: &CXQuery<String>) -> CXQuery<String> {
-    trace!("Incoming oracle query: {}", sql);
-
-    CXQuery::Wrapped(format!("SELECT * FROM ({}) WHERE 1=0", sql))
-
-    // let ast = Parser::parse_sql(&OracleDialect {}, sql.as_str())?;
-    // if ast.len() != 1 {
-    //     throw!(ConnectorXError::SqlQueryNotSupported(sql.to_string()));
-    // }
-    // let ast_part: Statement;
-    // let mut query = ast[0]
-    //     .as_query()
-    //     .ok_or_else(|| ConnectorXError::SqlQueryNotSupported(sql.to_string()))?
-    //     .clone();
-
-    // let selection = Expr::BinaryOp {
-    //     left: Box::new(Expr::CompoundIdentifier(vec![Ident {
-    //         value: "rownum".to_string(),
-    //         quote_style: None,
-    //     }])),
-    //     op: BinaryOperator::Eq,
-    //     right: Box::new(Expr::Value(Value::Number("1".to_string(), false))),
-    // };
-    // ast_part = wrap_query(&mut query, vec![SelectItem::Wildcard], Some(selection), "");
-
-    // let tsql = format!("{}", ast_part);
-    // debug!("Transformed limit 1 query: {}", tsql);
-    // CXQuery::Wrapped(tsql)
-}
-
-#[throws(ConnectorXError)]
 pub fn single_col_partition_query<T: Dialect>(
     sql: &str,
     col: &str,
@@ -507,7 +459,7 @@ pub fn single_col_partition_query<T: Dialect>(
 
 /// The text of a partition condition: `lower <= alias.col AND alias.col < upper` (`<=` when
 /// `upper_op` says so), leaving out a missing bound. `None` when both are missing.
-fn bounds_condition(
+pub(crate) fn bounds_condition(
     alias: &str,
     col: &str,
     lower: Option<&Expr>,
@@ -586,33 +538,11 @@ fn partition_query_with_bounds<T: Dialect>(
     trace!("Incoming query: {}", sql);
     const PART_TMP_TAB_NAME: &str = "CXTMPTAB_PART";
 
-    #[allow(unused_mut)]
-    let mut table_alias = PART_TMP_TAB_NAME;
-    #[allow(unused_mut)]
-    let mut cid = Box::new(Expr::CompoundIdentifier(vec![
+    let table_alias = PART_TMP_TAB_NAME;
+    let cid = Box::new(Expr::CompoundIdentifier(vec![
         Ident::new(PART_TMP_TAB_NAME),
         Ident::new(col),
     ]));
-
-    // HACK: Some dialect (e.g. Oracle) does not support "AS" for alias
-    #[cfg(feature = "src_oracle")]
-    if dialect.type_id() == (OracleDialect {}.type_id()) {
-        return match bounds_condition(
-            PART_TMP_TAB_NAME,
-            col,
-            lower.as_ref(),
-            upper.as_ref(),
-            &upper_op,
-        ) {
-            Some(cond) => format!("SELECT * FROM ({}) CXTMPTAB_PART WHERE {}", sql, cond),
-            None => format!("SELECT * FROM ({}) CXTMPTAB_PART", sql),
-        };
-        // table_alias = "";
-        // cid = Box::new(Expr::Identifier(Ident {
-        //     value: col.to_string(),
-        //     quote_style: None,
-        // }));
-    }
 
     let (sql, hints) = split_query_hints(sql, dialect);
     let tsql = match Parser::parse_sql(dialect, sql) {
@@ -696,26 +626,10 @@ pub fn get_partition_range_query<T: Dialect>(sql: &str, col: &str, dialect: &T) 
     trace!("Incoming query: {}", sql);
     const RANGE_TMP_TAB_NAME: &str = "CXTMPTAB_RANGE";
 
-    #[allow(unused_mut)]
-    let mut table_alias = RANGE_TMP_TAB_NAME;
-    #[allow(unused_mut)]
-    let mut args = vec![FunctionArg::Unnamed(FunctionArgExpr::Expr(
+    let table_alias = RANGE_TMP_TAB_NAME;
+    let args = vec![FunctionArg::Unnamed(FunctionArgExpr::Expr(
         Expr::CompoundIdentifier(vec![Ident::new(RANGE_TMP_TAB_NAME), Ident::new(col)]),
     ))];
-
-    // HACK: Some dialect (e.g. Oracle) does not support "AS" for alias
-    #[cfg(feature = "src_oracle")]
-    if dialect.type_id() == (OracleDialect {}.type_id()) {
-        return format!(
-            "SELECT MIN({}.{}) as min, MAX({}.{}) as max FROM ({}) {}",
-            RANGE_TMP_TAB_NAME, col, RANGE_TMP_TAB_NAME, col, sql, RANGE_TMP_TAB_NAME
-        );
-        // table_alias = "";
-        // args = vec![FunctionArg::Unnamed(Expr::Identifier(Ident {
-        //     value: col.to_string(),
-        //     quote_style: None,
-        // }))];
-    }
 
     let (sql, hints) = split_query_hints(sql, dialect);
     let tsql = match Parser::parse_sql(dialect, sql) {
@@ -1059,22 +973,6 @@ mod tests {
             format!("SELECT MAX(CXTMPTAB_RANGE.id) as max FROM ({sql}) AS CXTMPTAB_RANGE")
         );
         assert!(get_partition_range_query_sep("SELECT 1; SELECT 2", "id", &dialect).is_err());
-    }
-
-    /// Oracle does not accept `AS` before a table alias.
-    #[cfg(feature = "src_oracle")]
-    #[test]
-    fn oracle_count_query_has_no_as_before_the_alias() {
-        let count = count_query(
-            &CXQuery::naked("SELECT * FROM t"),
-            &crate::sources::oracle::OracleDialect {},
-        )
-        .unwrap()
-        .to_string();
-        assert_eq!(
-            count,
-            "SELECT COUNT(*) FROM (SELECT * FROM t) CXTMPTAB_COUNT"
-        );
     }
 
     /// Postgres JSON operators survive the count, limit and partition rewrites (#121).

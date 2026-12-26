@@ -1,9 +1,11 @@
 mod errors;
+pub(crate) mod sql;
 mod typesystem;
 
 use std::collections::HashMap;
 
 pub use self::errors::OracleSourceError;
+use self::sql::{count_query, limit0_query};
 pub use self::typesystem::OracleTypeSystem;
 use crate::constants::{DB_BUFFER_SIZE, ORACLE_ARRAY_SIZE};
 use crate::utils::OwningHandle;
@@ -11,7 +13,7 @@ use crate::{
     data_order::DataOrder,
     errors::ConnectorXError,
     sources::{PartitionParser, Produce, Source, SourcePartition},
-    sql::{count_query, limit0_query_oracle, CXQuery},
+    sql::CXQuery,
     utils::DummyBox,
 };
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Utc};
@@ -31,7 +33,8 @@ use urlencoding::decode;
 type OracleManager = OracleConnectionManager;
 type OracleConn = PooledConnection<OracleManager>;
 
-/// SQL dialect for Oracle.
+/// SQL dialect for Oracle, for parsing. The helpers in [`crate::sql`] write `AS` before a table
+/// alias whatever the dialect, which Oracle rejects.
 #[derive(Debug)]
 pub struct OracleDialect {}
 
@@ -204,7 +207,7 @@ where
             // without rownum = 1, derived type might be wrong
             // example: select avg(test_int), test_char from test_table group by test_char
             // -> (NumInt, Char) instead of (NumtFloat, Char)
-            match conn.query(limit0_query_oracle(query)?.as_str(), &[]) {
+            match conn.query(limit0_query(query).as_str(), &[]) {
                 Ok(rows) => {
                     let (names, types): (Vec<String>, Vec<OracleTypeSystem>) = rows
                         .column_info()
@@ -247,8 +250,7 @@ where
                 let cxq = CXQuery::Naked(q.clone());
                 let conn = self.get_conn()?;
 
-                let nrows = conn
-                    .query_row_as::<usize>(count_query(&cxq, &OracleDialect {})?.as_str(), &[])?;
+                let nrows = conn.query_row_as::<usize>(count_query(&cxq).as_str(), &[])?;
                 Some(nrows)
             }
             None => None,
@@ -305,7 +307,7 @@ impl SourcePartition for OracleSourcePartition {
     fn result_rows(&mut self) {
         self.nrows = self
             .conn
-            .query_row_as::<usize>(count_query(&self.query, &OracleDialect {})?.as_str(), &[])?;
+            .query_row_as::<usize>(count_query(&self.query).as_str(), &[])?;
     }
 
     #[throws(OracleSourceError)]
