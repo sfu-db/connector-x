@@ -54,6 +54,7 @@ macro_rules! impl_postgres_transport {
                 { Float4[f32]                        => Float32[f32]                           | conversion auto   }
                 { Float8[f64]                        => Float64[f64]                           | conversion auto   }
                 { Numeric[Decimal]                   => Decimal[Decimal]                       | conversion auto   }
+                { NumericPS[i128]                    => DecimalPS[i128]                        | conversion auto   }
                 { Int2[i16]                          => Int16[i16]                             | conversion auto   }
                 { Int4[i32]                          => Int32[i32]                             | conversion auto   }
                 { Int8[i64]                          => Int64[i64]                             | conversion auto   }

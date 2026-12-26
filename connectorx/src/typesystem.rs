@@ -57,6 +57,17 @@ pub trait ParameterizedOn<T>: ParameterizedFunc {
     fn parameterize() -> Self::Function;
 }
 
+/// Precision and scale that a source declared for a decimal column. Destinations that can
+/// represent `Decimal128(p, s)` exactly take them through
+/// [`set_decimal_params`](crate::destinations::Destination::set_decimal_params).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecimalParams {
+    /// Number of significant digits.
+    pub precision: u8,
+    /// Number of fractional digits.
+    pub scale: i8,
+}
+
 /// Defines a rule to convert a type `T` to a type `U`.
 pub trait TypeConversion<T, U> {
     /// Convert `val` from `T` to `U`.

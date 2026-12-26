@@ -65,6 +65,7 @@ where
         self.src.set_data_order(dorder)?;
         self.src.set_queries(self.queries.as_slice());
         self.src.set_origin_query(self.origin_query);
+        self.src.set_exact_decimals(self.dst.exact_decimals());
 
         debug!("Fetching metadata");
         self.src.fetch_metadata()?;
@@ -74,6 +75,7 @@ where
             .map(|&s| TP::convert_typesystem(s))
             .collect::<CXResult<Vec<_>>>()?;
         let names = self.src.names();
+        let decimal_params = self.src.decimal_params();
 
         let mut total_rows = if self.dst.needs_count() {
             // Count each partition's own query, in parallel, on the connection (and, on Postgres,
@@ -110,6 +112,7 @@ where
             total_rows,
             src_schema.len()
         );
+        self.dst.set_decimal_params(decimal_params);
         self.dst.allocate(total_rows, &names, &dst_schema, dorder)?;
 
         debug!("Create destination partition");
@@ -216,6 +219,7 @@ where
         self.src.set_data_order(dorder)?;
         self.src.set_queries(self.queries.as_slice());
         self.src.set_origin_query(self.origin_query.clone());
+        self.src.set_exact_decimals(self.dst.exact_decimals());
         self.src.fetch_metadata()?;
         let src_schema = self.src.schema();
         let dst_schema = src_schema
@@ -223,6 +227,8 @@ where
             .map(|&s| TP::convert_typesystem(s))
             .collect::<CXResult<Vec<_>>>()?;
         let names = self.src.names();
+        let decimal_params = self.src.decimal_params();
+        self.dst.set_decimal_params(decimal_params);
         self.dst.allocate(0, &names, &dst_schema, dorder)?;
         Ok(())
     }

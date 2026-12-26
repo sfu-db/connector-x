@@ -18,12 +18,12 @@ pub use self::typesystem::ArrowTypeSystem;
 use super::{Consume, Destination, DestinationPartition};
 use crate::constants::{ARROW_INITIAL_CAPACITY, RECORD_BATCH_SIZE};
 use crate::data_order::DataOrder;
-use crate::typesystem::{Realize, TypeAssoc, TypeSystem};
+use crate::typesystem::{DecimalParams, Realize, TypeAssoc, TypeSystem};
 use anyhow::anyhow;
 use arrow::{datatypes::Schema, record_batch::RecordBatch};
 use arrow_assoc::ArrowAssoc;
 use fehler::{throw, throws};
-use funcs::{FFinishBuilder, FNewBuilder, FNewField};
+use funcs::{new_builder, new_field, FFinishBuilder};
 use itertools::Itertools;
 use std::{
     any::Any,
@@ -48,6 +48,7 @@ pub struct ArrowDestination {
     data: Arc<Mutex<Vec<RecordBatch>>>,
     arrow_schema: Arc<Schema>,
     batch_size: usize,
+    decimal_params: Vec<Option<DecimalParams>>,
 }
 
 impl Default for ArrowDestination {
@@ -58,6 +59,7 @@ impl Default for ArrowDestination {
             data: Arc::new(Mutex::new(vec![])),
             arrow_schema: Arc::new(Schema::empty()),
             batch_size: RECORD_BATCH_SIZE,
+            decimal_params: vec![],
         }
     }
 }
@@ -76,6 +78,7 @@ impl ArrowDestination {
             data: Arc::new(Mutex::new(vec![])),
             arrow_schema: Arc::new(Schema::empty()),
             batch_size,
+            decimal_params: vec![],
         }
     }
 }
@@ -88,6 +91,14 @@ impl Destination for ArrowDestination {
 
     fn needs_count(&self) -> bool {
         false
+    }
+
+    fn exact_decimals(&self) -> bool {
+        true
+    }
+
+    fn set_decimal_params(&mut self, params: Vec<Option<DecimalParams>>) {
+        self.decimal_params = params;
     }
 
     #[throws(ArrowDestinationError)]
@@ -112,7 +123,14 @@ impl Destination for ArrowDestination {
             .schema
             .iter()
             .zip_eq(&self.names)
-            .map(|(&dt, h)| Ok(Realize::<FNewField>::realize(dt)?(h.as_str())))
+            .enumerate()
+            .map(|(col, (&dt, h))| {
+                new_field(
+                    dt,
+                    h.as_ref(),
+                    self.decimal_params.get(col).copied().flatten(),
+                )
+            })
             .collect::<Result<Vec<_>>>()?;
         self.arrow_schema = Arc::new(Schema::new(fields));
     }
@@ -126,6 +144,7 @@ impl Destination for ArrowDestination {
                 Arc::clone(&self.data),
                 Arc::clone(&self.arrow_schema),
                 self.batch_size,
+                self.decimal_params.clone(),
             )?);
         }
         partitions
@@ -238,6 +257,7 @@ pub struct ArrowPartitionWriter {
     batch_size: usize,
     /// Rows the next builders reserve; see [`ARROW_INITIAL_CAPACITY`].
     capacity: usize,
+    decimal_params: Vec<Option<DecimalParams>>,
 }
 
 // unsafe impl Sync for ArrowPartitionWriter {}
@@ -249,6 +269,7 @@ impl ArrowPartitionWriter {
         data: Arc<Mutex<Vec<RecordBatch>>>,
         arrow_schema: Arc<Schema>,
         batch_size: usize,
+        decimal_params: Vec<Option<DecimalParams>>,
     ) -> Self {
         let mut pw = ArrowPartitionWriter {
             schema,
@@ -259,6 +280,7 @@ impl ArrowPartitionWriter {
             arrow_schema,
             batch_size,
             capacity: batch_size.min(ARROW_INITIAL_CAPACITY),
+            decimal_params,
         };
         pw.allocate()?;
         pw
@@ -269,7 +291,8 @@ impl ArrowPartitionWriter {
         let builders = self
             .schema
             .iter()
-            .map(|dt| Ok(Realize::<FNewBuilder>::realize(*dt)?(self.capacity)))
+            .enumerate()
+            .map(|(col, &dt)| new_builder(dt, self.capacity, col, &self.decimal_params))
             .collect::<Result<Vec<_>>>()?;
         self.builders.replace(builders);
     }

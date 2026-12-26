@@ -19,6 +19,10 @@ pub enum PostgresTypeSystem {
     Float8(bool),
     /// Postgres `numeric`, read as a `Decimal`.
     Numeric(bool),
+    /// Postgres `numeric(p, s)` with a declared precision and scale, read as an `i128`
+    /// scaled by `10^s`. Unlike [`Decimal`], it holds up to 38 significant digits.
+    /// Only produced when the destination asks for exact decimals.
+    NumericPS(bool),
     /// Postgres `int2` (16-bit integer).
     Int2(bool),
     /// Postgres `int4` (32-bit integer).
@@ -133,6 +137,7 @@ impl_typesystem! {
         { Float4 => f32 }
         { Float8 => f64 }
         { Numeric => Decimal }
+        { NumericPS => i128 }
         { BoolArray => Vec<Option<bool>> }
         { Int2Array => Vec<Option<i16>> }
         { Int4Array => Vec<Option<i32>> }
@@ -244,6 +249,38 @@ impl<'a> From<&'a Type> for PostgresTypeSystem {
     }
 }
 
+/// Precision and scale declared by a Postgres `numeric(p, s)` typmod.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NumericParams {
+    /// Number of significant digits, `1..=38`.
+    pub precision: u8,
+    /// Number of fractional digits, `0..=precision`.
+    pub scale: u8,
+}
+
+/// Size of the header that Postgres adds to every typmod (`VARHDRSZ`).
+const VARHDRSZ: i32 = 4;
+
+/// Precision and scale of a `numeric` column's typmod. Returns `None` when the column is
+/// unconstrained (`-1`), or when the declaration is not an exact `Decimal128(p, s)`:
+/// a precision above 38, a scale above the precision or a negative scale.
+pub fn numeric_typmod(typmod: i32) -> Option<NumericParams> {
+    if typmod < VARHDRSZ {
+        return None;
+    }
+    let typmod = typmod - VARHDRSZ;
+    let precision = (typmod >> 16) as u16;
+    let scale = (typmod & 0xffff) as u16;
+    if (1..=38).contains(&precision) && scale <= precision {
+        Some(NumericParams {
+            precision: precision as u8,
+            scale: scale as u8,
+        })
+    } else {
+        None
+    }
+}
+
 /// A Postgres column type paired with the ConnectorX type chosen for it; converts back to the `Type` to request on the wire.
 pub struct PostgresTypePairs<'a>(pub &'a Type, pub &'a PostgresTypeSystem);
 
@@ -255,6 +292,10 @@ impl From<PostgresTypePairs<'_>> for Type {
             Enum(_) => Type::TEXT,
             HSTORE(_) => Type::TEXT, // hstore is not supported in binary protocol (since no corresponding inner TYPE)
             Range(_) | TsVector(_) => Type::TEXT,
+            // numeric(p, s) travels as text on the CSV, cursor and simple protocols, so the
+            // value never passes through a 28-digit Decimal; the binary protocol decodes it
+            // from the COPY stream instead and never asks for it through `FromSql`.
+            NumericPS(_) => Type::TEXT,
             _ => ty.0.clone(),
         }
     }
@@ -325,6 +366,7 @@ mod tests {
             (P::Float4, "f32"),
             (P::Float8, "f64"),
             (P::Numeric, "::Decimal"),
+            (P::NumericPS, "i128"),
             (P::BoolArray, "Vec<core::option::Option<bool>>"),
             (P::Int2Array, "Vec<core::option::Option<i16>>"),
             (P::Int4Array, "Vec<core::option::Option<i32>>"),
@@ -379,6 +421,40 @@ mod tests {
     }
 
     /// Built-in and extension types map by name; every column is nullable.
+    /// A typmod packs the precision in its high 16 bits and the scale in its low
+    /// 16 bits, on top of the 4-byte header.
+    #[test]
+    fn decodes_numeric_typmod() {
+        use super::numeric_typmod;
+        let cases = [
+            ((38 << 16) | (18 + 4), Some((38, 18))),
+            ((10 << 16) | (2 + 4), Some((10, 2))),
+            ((4 << 16) | 4, Some((4, 0))),
+            ((1 << 16) | (1 + 4), Some((1, 1))),
+        ];
+        for (typmod, expected) in cases {
+            let expected =
+                expected.map(|(precision, scale)| super::NumericParams { precision, scale });
+            assert_eq!(numeric_typmod(typmod), expected, "typmod {typmod}");
+        }
+    }
+
+    /// Unconstrained columns and declarations that `Decimal128(p, s)` cannot
+    /// express exactly stay on the unconstrained `numeric` path.
+    #[test]
+    fn rejects_numeric_typmod_without_an_exact_decimal128() {
+        use super::numeric_typmod;
+        for typmod in [
+            -1, // unconstrained
+            0,
+            (4 << 16) | (5 + 4),      // scale above precision
+            (1000 << 16) | (500 + 4), // precision above 38
+            (5 << 16) | 0xfffe,       // negative scale
+        ] {
+            assert_eq!(numeric_typmod(typmod), None, "typmod {typmod}");
+        }
+    }
+
     #[test]
     fn maps_postgres_types_by_name() {
         use postgres::types::Kind;
@@ -473,8 +549,8 @@ mod tests {
         assert!("\\x01".parse::<Wkb>().is_err());
     }
 
-    /// Enum, hstore, range and tsvector columns are requested as text on the
-    /// wire; every other type keeps its own.
+    /// Enum, hstore, range, tsvector and `numeric(p, s)` columns are requested as
+    /// text on the wire; every other type keeps its own.
     #[test]
     fn requests_text_for_types_without_a_binary_decoder() {
         use PostgresTypeSystem as P;
@@ -483,6 +559,8 @@ mod tests {
             P::HSTORE(false),
             P::Range(true),
             P::TsVector(false),
+            P::NumericPS(true),
+            P::NumericPS(false),
         ] {
             assert_eq!(
                 Type::from(PostgresTypePairs(&Type::INT4, &ts)),

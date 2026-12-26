@@ -8,7 +8,7 @@ pub mod arrowstream;
 
 use crate::data_order::DataOrder;
 use crate::errors::ConnectorXError;
-use crate::typesystem::{TypeAssoc, TypeSystem};
+use crate::typesystem::{DecimalParams, TypeAssoc, TypeSystem};
 
 /// A `Destination` is associated with a `TypeSystem` and a `PartitionDestination`.
 /// `PartitionDestination` allows multiple threads write data into the buffer owned by `Destination`.
@@ -32,6 +32,19 @@ pub trait Destination: Sized {
     /// Specify whether the destination needs total rows in advance
     /// in order to pre-allocate the buffer.
     fn needs_count(&self) -> bool;
+
+    /// Whether the destination represents decimals with the precision and scale the source
+    /// declared, as `Decimal128(p, s)`. The dispatcher tells the source through
+    /// [`set_exact_decimals`](crate::sources::Source::set_exact_decimals) and hands the
+    /// declarations over with [`set_decimal_params`](Destination::set_decimal_params).
+    fn exact_decimals(&self) -> bool {
+        false
+    }
+
+    /// The precision and scale declared for each decimal column of `schema`, in the same
+    /// order. Called before [`allocate`](Destination::allocate) when
+    /// [`exact_decimals`](Destination::exact_decimals) is `true`.
+    fn set_decimal_params(&mut self, _params: Vec<Option<DecimalParams>>) {}
 
     /// Construct the `Destination`.
     /// This allocates the memory based on the types of each columns

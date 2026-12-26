@@ -8,10 +8,12 @@
 //!
 //! Format: <https://www.postgresql.org/docs/current/sql-copy.html#id-1.9.3.55.9.4>
 
+use std::cmp::Ordering;
 use std::io::BufRead;
 
 use anyhow::anyhow;
 
+use super::typesystem::NumericParams;
 use super::PostgresSourceError;
 
 const MAGIC: &[u8] = b"PGCOPY\n\xff\r\n\0";
@@ -332,6 +334,26 @@ mod tests {
         let err = copy.next_batch(32).unwrap_err().to_string();
         assert!(err.contains("signature"), "{err}");
     }
+
+    /// A `numeric(p, s)` value and a NULL in one row: the field length of `-1` is what makes
+    /// the NULL, and the decoder only ever sees the bytes of a value.
+    #[test]
+    fn reads_a_scaled_numeric_next_to_a_null() {
+        // ndigits 2, weight 0, positive, dscale 2, digits 12 and 3400: the value 12.34.
+        let value = [0, 2, 0, 0, 0, 0, 0, 2, 0, 12, 0x0d, 0x48];
+        let data = stream(&[vec![Some(&value), None]]);
+        let mut copy = BinaryCopyReader::new(&data[..], 2);
+        assert_eq!(copy.next_batch(32).unwrap(), 1);
+        let params = NumericParams {
+            precision: 10,
+            scale: 2,
+        };
+        assert_eq!(
+            decode_numeric_ps(copy.value(0, 0).unwrap(), params),
+            Ok(1234)
+        );
+        assert!(copy.value(0, 1).is_none());
+    }
 }
 
 /// Decode a binary NUMERIC value with integer arithmetic.
@@ -379,6 +401,100 @@ pub(crate) fn decode_numeric(raw: &[u8]) -> Option<rust_decimal::Decimal> {
         mantissa = -mantissa;
     }
     Some(rust_decimal::Decimal::from_i128_with_scale(mantissa, scale))
+}
+
+/// Why a binary NUMERIC value is not a value of the declared `numeric(p, s)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScaledNumericError {
+    /// `NaN`, `Infinity` or `-Infinity`.
+    Special,
+    /// It has a digit below the declared scale (it would have to be rounded), or more
+    /// digits than the declared precision, or more than fit an `i128`.
+    OutOfRange,
+    /// Not the binary encoding of a NUMERIC value.
+    Malformed,
+}
+
+const FRACTION_DIVISOR: [i128; 4] = [10_000, 1_000, 100, 10];
+const RESIDUE_FACTOR: [i128; 4] = [1, 10, 100, 1_000];
+
+/// Decode a binary NUMERIC value into the unscaled `i128` of a `numeric(p, s)` column: the
+/// value times `10^s`. Nothing is rounded and there is no 28-digit limit, unlike
+/// [`decode_numeric`]; a value that is not exactly a `numeric(p, s)` is an error.
+///
+/// The digits are base-10000 groups, and the value is `Σ digit[i] · 10000^(weight - i)`. With
+/// `s = 4q + r`, group `i` holds `10000^(weight - i + q) · 10^r` after scaling, so the groups
+/// up to `weight + q` form the integer part, the next one keeps its top `r` digits, and every
+/// later group has to be zero. Postgres strips trailing zero groups, so the integer part can
+/// end before `weight + q`: the groups it left out are zeros. The display scale in the header
+/// plays no part: the digits alone give the value.
+#[inline]
+pub(crate) fn decode_numeric_ps(
+    raw: &[u8],
+    params: NumericParams,
+) -> Result<i128, ScaledNumericError> {
+    use ScaledNumericError::{Malformed, OutOfRange, Special};
+    const NEGATIVE: u16 = 0x4000;
+    const NAN: u16 = 0xC000;
+    const PINFINITY: u16 = 0xD000;
+    const NINFINITY: u16 = 0xF000;
+    if raw.len() < 8 {
+        return Err(Malformed);
+    }
+    let ndigits = u16::from_be_bytes([raw[0], raw[1]]) as usize;
+    let weight = i16::from_be_bytes([raw[2], raw[3]]) as i32;
+    let sign = u16::from_be_bytes([raw[4], raw[5]]);
+    if matches!(sign, NAN | PINFINITY | NINFINITY) {
+        return Err(Special);
+    }
+    if (sign != 0 && sign != NEGATIVE) || raw.len() != 8 + 2 * ndigits {
+        return Err(Malformed);
+    }
+
+    let q = params.scale as i32 / 4;
+    let r = usize::from(params.scale % 4);
+    // Digit groups before this one end up in the integer part.
+    let first_fractional = weight + q + 1;
+    let (mut integer, mut fraction) = (0_i128, 0_i128);
+    for i in 0..ndigits {
+        let digit = i128::from(u16::from_be_bytes([raw[8 + 2 * i], raw[9 + 2 * i]]));
+        if digit >= 10_000 {
+            return Err(Malformed);
+        }
+        match (i as i32).cmp(&first_fractional) {
+            Ordering::Less => {
+                integer = integer
+                    .checked_mul(10_000)
+                    .and_then(|v| v.checked_add(digit))
+                    .ok_or(OutOfRange)?;
+            }
+            Ordering::Equal => {
+                let divisor = FRACTION_DIVISOR[r];
+                if digit % divisor != 0 {
+                    return Err(OutOfRange);
+                }
+                fraction = digit / divisor;
+            }
+            // A zero group beyond the scale contributes nothing, whatever its weight.
+            Ordering::Greater if digit != 0 => return Err(OutOfRange),
+            Ordering::Greater => {}
+        }
+    }
+    for _ in ndigits as i32..first_fractional {
+        integer = integer.checked_mul(10_000).ok_or(OutOfRange)?;
+    }
+    let mut unscaled = integer
+        .checked_mul(RESIDUE_FACTOR[r])
+        .and_then(|v| v.checked_add(fraction))
+        .ok_or(OutOfRange)?;
+    if params.precision <= 38 && unscaled.unsigned_abs() >= 10_u128.pow(u32::from(params.precision))
+    {
+        return Err(OutOfRange);
+    }
+    if sign == NEGATIVE {
+        unscaled = unscaled.checked_neg().ok_or(OutOfRange)?;
+    }
+    Ok(unscaled)
 }
 
 #[cfg(test)]
@@ -482,5 +598,299 @@ mod numeric_tests {
             rest = &rest[..cut];
         }
         numeric(groups.len() as u16, groups.len() as i16 - 1, 0, 0, &groups)
+    }
+}
+
+#[cfg(test)]
+mod scaled_numeric_tests {
+    use super::{decode_numeric_ps, ScaledNumericError};
+    use crate::sources::postgres::typesystem::NumericParams;
+    use postgres::types::{ToSql, Type};
+    use rust_decimal::Decimal;
+    use std::str::FromStr;
+
+    fn ps(precision: u8, scale: u8) -> NumericParams {
+        NumericParams { precision, scale }
+    }
+
+    fn decode(raw: &[u8], params: NumericParams) -> i128 {
+        decode_numeric_ps(raw, params).unwrap_or_else(|e| {
+            panic!(
+                "not a numeric({},{}) value: {e:?}",
+                params.precision, params.scale
+            )
+        })
+    }
+
+    fn numeric(ndigits: u16, weight: i16, sign: u16, scale: u16, digits: &[u16]) -> Vec<u8> {
+        let mut out = vec![];
+        for v in [ndigits, weight as u16, sign, scale] {
+            out.extend(v.to_be_bytes());
+        }
+        for d in digits {
+            out.extend(d.to_be_bytes());
+        }
+        out
+    }
+
+    /// The binary NUMERIC encoding of `s`, as Postgres would send it.
+    fn encode(s: &str) -> Vec<u8> {
+        let mut buf = bytes::BytesMut::new();
+        Decimal::from_str(s)
+            .unwrap()
+            .to_sql(&Type::NUMERIC, &mut buf)
+            .unwrap();
+        buf.to_vec()
+    }
+
+    /// Sign, weight, digit groups and the declared scale give the unscaled value.
+    #[test]
+    fn decodes_digits_at_the_declared_scale() {
+        // 12.34 is the groups 12 and 3400; 0.1234 is one group of weight -1.
+        assert_eq!(decode(&numeric(2, 0, 0, 2, &[12, 3400]), ps(10, 2)), 1234);
+        assert_eq!(
+            decode(&numeric(2, 0, 0x4000, 2, &[12, 3400]), ps(10, 2)),
+            -1234
+        );
+        assert_eq!(decode(&numeric(1, -1, 0, 4, &[1234]), ps(10, 4)), 1234);
+        // 12345678.91
+        assert_eq!(
+            decode(&numeric(3, 1, 0, 2, &[1234, 5678, 9100]), ps(10, 2)),
+            1_234_567_891_i128
+        );
+        // A scale that is not a multiple of four keeps the top digits of the next group:
+        // 1.5 at scale 2 is 150.
+        assert_eq!(decode(&numeric(2, 0, 0, 2, &[1, 5000]), ps(10, 2)), 150);
+        // 1e-5 is 1000 · 10000^-2, at scale 5.
+        assert_eq!(decode(&numeric(1, -2, 0, 5, &[1000]), ps(10, 5)), 1);
+        // The largest value of a numeric(4, 2) column.
+        assert_eq!(decode(&numeric(2, 0, 0, 2, &[99, 9900]), ps(4, 2)), 9999);
+    }
+
+    #[test]
+    fn zero_and_its_sign() {
+        assert_eq!(decode(&numeric(0, 0, 0, 2, &[]), ps(10, 2)), 0);
+        assert_eq!(decode(&numeric(1, 0, 0x4000, 2, &[0]), ps(10, 2)), 0);
+        assert_eq!(decode(&numeric(0, 0, 0x4000, 2, &[]), ps(10, 2)), 0);
+    }
+
+    /// Leading and trailing zero groups change neither the value nor the range checks.
+    #[test]
+    fn zero_groups_are_ignored() {
+        assert_eq!(decode(&numeric(3, 2, 0, 0, &[0, 0, 1]), ps(10, 0)), 1);
+        assert_eq!(
+            decode(&numeric(3, 2, 0, 2, &[12, 0, 0]), ps(12, 2)),
+            120_000_000_000_i128
+        );
+        // A zero group with the largest and the smallest weight there is. Postgres never
+        // sends one (zero has no digits); `decode_numeric` leaves both to rust_decimal,
+        // which rejects the first and returns 0 for the second.
+        assert_eq!(decode(&numeric(1, i16::MAX, 0, 0, &[0]), ps(10, 0)), 0);
+        assert_eq!(decode(&numeric(1, i16::MIN, 0, 0, &[0]), ps(10, 0)), 0);
+        assert_eq!(
+            decode_numeric_ps(&numeric(1, i16::MIN, 0, 0, &[1]), ps(10, 0)),
+            Err(ScaledNumericError::OutOfRange)
+        );
+    }
+
+    /// The display scale in the header is not the value: the digits are. A header scale
+    /// above the declared one is fine as long as no digit falls below the declared scale.
+    #[test]
+    fn header_scale_may_differ_from_the_declared_scale() {
+        // 1.5000 sent with dscale 4, read as numeric(10, 2).
+        assert_eq!(decode(&numeric(2, 0, 0, 4, &[1, 5000]), ps(10, 2)), 150);
+        // 1.5 sent with dscale 1, read as numeric(10, 2): padded with a zero.
+        assert_eq!(decode(&numeric(2, 0, 0, 1, &[1, 5000]), ps(10, 2)), 150);
+        // 1.5001 does not fit scale 2.
+        assert_eq!(
+            decode_numeric_ps(&numeric(2, 0, 0, 4, &[1, 5001]), ps(10, 2)),
+            Err(ScaledNumericError::OutOfRange)
+        );
+    }
+
+    /// 38 significant digits fill an `i128` exactly, at any scale.
+    #[test]
+    fn keeps_38_significant_digits() {
+        let nines = [9999u16; 9];
+        let mut groups = vec![99];
+        groups.extend(nines);
+        assert_eq!(
+            decode(&numeric(10, 9, 0, 0, &groups), ps(38, 0)),
+            10_i128.pow(38) - 1
+        );
+        assert_eq!(
+            decode(
+                &numeric(
+                    8,
+                    7,
+                    0x4000,
+                    0,
+                    &[12, 3456, 7890, 1234, 5678, 9012, 3456, 7890]
+                ),
+                ps(38, 0)
+            ),
+            -123_456_789_012_345_678_901_234_567_890_i128
+        );
+        assert_eq!(
+            decode(
+                &numeric(
+                    10,
+                    4,
+                    0,
+                    18,
+                    &[12, 3456, 7890, 1234, 5678, 1234, 5678, 9012, 3456, 7800]
+                ),
+                ps(38, 18)
+            ),
+            123_456_789_012_345_678_123_456_789_012_345_678_i128
+        );
+        // 1e-38 is 100 · 10000^-10.
+        assert_eq!(decode(&numeric(1, -10, 0, 38, &[100]), ps(38, 38)), 1);
+    }
+
+    /// The digits are the same ones `decode_numeric` reads, so the two decoders agree on
+    /// every value that fits a `Decimal`.
+    #[test]
+    fn agrees_with_rust_decimal_on_wire_bytes() {
+        for s in [
+            "0",
+            "0.00",
+            "1",
+            "-1",
+            "12.34",
+            "-12.34",
+            "1234.5678",
+            "0.0001",
+            "-0.00000001",
+            "10000",
+            "100000000.5",
+            "99999999999999.99",
+            "123456789012345678901234567.8",
+            "0.1234567890123456789012345678",
+            "79228162514264337593543950335",
+            "-79228162514264337593543950335",
+            "1e-20",
+            "5000000000000",
+        ] {
+            let decimal = Decimal::from_str(s).unwrap();
+            let params = ps(38, decimal.scale() as u8);
+            assert_eq!(decode(&encode(s), params), decimal.mantissa(), "{s}");
+            // ... and at a larger declared scale, padded with zeros.
+            if decimal.scale() < 20 {
+                let padded = ps(38, decimal.scale() as u8 + 3);
+                assert_eq!(decode(&encode(s), padded), decimal.mantissa() * 1000, "{s}");
+            }
+        }
+    }
+
+    /// NaN and the infinities have no `Decimal128` counterpart.
+    #[test]
+    fn rejects_special_values() {
+        for sign in [0xC000, 0xD000, 0xF000] {
+            assert_eq!(
+                decode_numeric_ps(&numeric(0, 0, sign, 0, &[]), ps(10, 2)),
+                Err(ScaledNumericError::Special),
+                "{sign:#06x}"
+            );
+        }
+    }
+
+    /// A value that is not exactly a `numeric(p, s)` is an error, never a rounded one.
+    #[test]
+    fn rejects_values_outside_the_declaration() {
+        // 1234.56 has four integer digits; numeric(4, 2) has room for two.
+        assert_eq!(
+            decode_numeric_ps(&numeric(2, 0, 0, 2, &[1234, 5600]), ps(4, 2)),
+            Err(ScaledNumericError::OutOfRange)
+        );
+        // 10^38 fits an i128, but not 38 digits.
+        let mut groups = vec![0u16; 9];
+        groups.insert(0, 100);
+        assert_eq!(
+            decode_numeric_ps(&numeric(10, 9, 0, 0, &groups), ps(38, 0)),
+            Err(ScaledNumericError::OutOfRange)
+        );
+        // 39 nines do not fit an i128.
+        let mut groups = vec![9999u16; 9];
+        groups.insert(0, 999);
+        assert_eq!(
+            decode_numeric_ps(&numeric(10, 9, 0, 0, &groups), ps(38, 0)),
+            Err(ScaledNumericError::OutOfRange)
+        );
+        // 0.001 in a column with scale 2 would have to be rounded.
+        assert_eq!(
+            decode_numeric_ps(&numeric(1, -1, 0, 3, &[10]), ps(10, 2)),
+            Err(ScaledNumericError::OutOfRange)
+        );
+    }
+
+    /// Postgres strips trailing zero groups, so the units group can be missing from the
+    /// wire: the groups after the last one sent are zeros, not absent.
+    #[test]
+    fn pads_missing_zero_groups() {
+        // 10000 and -10000 are the single group 1 of weight 1.
+        assert_eq!(decode(&numeric(1, 1, 0, 0, &[1]), ps(10, 0)), 10_000);
+        assert_eq!(decode(&numeric(1, 1, 0x4000, 0, &[1]), ps(10, 0)), -10_000);
+        // 10000.00
+        assert_eq!(decode(&numeric(1, 1, 0, 2, &[1]), ps(10, 2)), 1_000_000);
+        // 12.0000
+        assert_eq!(decode(&numeric(1, 0, 0, 4, &[12]), ps(10, 4)), 120_000);
+        // 100000000: two groups missing. 100.000000 at scale 6.
+        assert_eq!(decode(&numeric(1, 2, 0, 0, &[1]), ps(10, 0)), 100_000_000);
+        assert_eq!(decode(&numeric(1, 0, 0, 6, &[100]), ps(10, 6)), 100_000_000);
+    }
+
+    /// A missing group is a factor of 10000 like any other: it goes through the range checks.
+    #[test]
+    fn missing_groups_cannot_hide_an_overflow() {
+        assert_eq!(
+            decode_numeric_ps(&numeric(1, i16::MAX, 0, 0, &[1]), ps(10, 0)),
+            Err(ScaledNumericError::OutOfRange)
+        );
+        // 1 · 10000^9 = 10^36 fits numeric(38, 0); 10 · 10000^9 = 10^37 fits too;
+        // 100 · 10000^9 = 10^38 does not.
+        assert_eq!(
+            decode(&numeric(1, 9, 0, 0, &[1]), ps(38, 0)),
+            10_i128.pow(36)
+        );
+        assert_eq!(
+            decode(&numeric(1, 9, 0, 0, &[10]), ps(38, 0)),
+            10_i128.pow(37)
+        );
+        assert_eq!(
+            decode_numeric_ps(&numeric(1, 9, 0, 0, &[100]), ps(38, 0)),
+            Err(ScaledNumericError::OutOfRange)
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_values() {
+        use ScaledNumericError::Malformed;
+        // A digit group is a base-10000 digit.
+        assert_eq!(
+            decode_numeric_ps(&numeric(1, 0, 0, 0, &[10_000]), ps(10, 0)),
+            Err(Malformed)
+        );
+        assert_eq!(
+            decode_numeric_ps(&numeric(2, 0, 0, 2, &[1, u16::MAX]), ps(10, 2)),
+            Err(Malformed)
+        );
+        assert_eq!(
+            decode_numeric_ps(&[0, 1], ps(10, 2)),
+            Err(Malformed),
+            "truncated header"
+        );
+        assert_eq!(decode_numeric_ps(&[], ps(10, 2)), Err(Malformed), "empty");
+        // Two digits announced, one sent.
+        assert_eq!(
+            decode_numeric_ps(&numeric(2, 0, 0, 2, &[1]), ps(10, 2)),
+            Err(Malformed)
+        );
+        assert_eq!(
+            decode_numeric_ps(&numeric(0, 0, 0x8000, 0, &[]), ps(10, 2)),
+            Err(Malformed)
+        );
+        // Text bytes where the binary format was expected.
+        assert_eq!(decode_numeric_ps(b"12.34", ps(10, 2)), Err(Malformed));
     }
 }

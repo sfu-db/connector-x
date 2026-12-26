@@ -834,20 +834,22 @@ pub fn verify_arrow_type_results(result: Vec<RecordBatch>, protocol: &str) {
             None,
         ])));
 
-    // test_numeric
+    // test_numeric: NUMERIC(5, 2) keeps its declared precision and scale
     col += 1;
     let actual = result[0]
         .column(col)
         .as_any()
         .downcast_ref::<Decimal128Array>()
         .unwrap();
-    let expected = build_decimal_array(vec![
-        Some(100000000),
-        Some(5213400000000),
-        Some(0),
-        Some(-1123000000000),
-        None,
-    ]);
+    assert_eq!(
+        actual.data_type(),
+        &arrow::datatypes::DataType::Decimal128(5, 2)
+    );
+    let expected = build_decimal_array(
+        5,
+        2,
+        vec![Some(1), Some(52134), Some(0), Some(-11230), None],
+    );
     assert_eq!(actual, &expected);
 
     // test_bpchar
@@ -1491,9 +1493,9 @@ fn test_postgres_partitioned_pre_execution_queries() {
     );
 }
 
-fn build_decimal_array(vals: Vec<Option<i128>>) -> Decimal128Array {
+fn build_decimal_array(precision: u8, scale: i8, vals: Vec<Option<i128>>) -> Decimal128Array {
     let mut builder = Decimal128Builder::new()
-        .with_precision_and_scale(38, 10)
+        .with_precision_and_scale(precision, scale)
         .unwrap();
 
     for val in vals {

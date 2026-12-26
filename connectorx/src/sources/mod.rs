@@ -31,7 +31,7 @@ pub mod trino;
 use crate::data_order::DataOrder;
 use crate::errors::ConnectorXError;
 use crate::sql::CXQuery;
-use crate::typesystem::{TypeAssoc, TypeSystem};
+use crate::typesystem::{DecimalParams, TypeAssoc, TypeSystem};
 use std::fmt::Debug;
 
 /// A `Source` connects to a database, fetches the metadata of a query and splits the work into
@@ -70,6 +70,14 @@ pub trait Source {
         unimplemented!("pre_execution_queries is not implemented in this source type");
     }
 
+    /// Tell the source whether the destination represents decimals with the precision and
+    /// scale they were declared with. Sources that support it then produce an exact decimal
+    /// type for constrained columns and report the declarations through
+    /// [`decimal_params`](Source::decimal_params). Called before
+    /// [`fetch_metadata`](Source::fetch_metadata); the default keeps the source's regular
+    /// decimal type.
+    fn set_exact_decimals(&mut self, _exact: bool) {}
+
     /// Fetch the result schema (column names and types) of the queries, e.g. by preparing the
     /// statement or running a `LIMIT 0` query. Called before [`names`](Source::names) and
     /// [`schema`](Source::schema).
@@ -85,6 +93,13 @@ pub trait Source {
 
     /// The column types of the result, available after [`fetch_metadata`](Source::fetch_metadata).
     fn schema(&self) -> Vec<Self::TypeSystem>;
+
+    /// The precision and scale declared for each decimal column of [`schema`](Source::schema),
+    /// in the same order, or `None` for a column without a declaration. Empty unless the source
+    /// was asked for exact decimals by [`set_exact_decimals`](Source::set_exact_decimals).
+    fn decimal_params(&self) -> Vec<Option<DecimalParams>> {
+        Vec::new()
+    }
 
     /// Consume the source and create one partition per query given to
     /// [`set_queries`](Source::set_queries), in the same order.

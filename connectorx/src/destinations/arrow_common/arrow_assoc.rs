@@ -120,6 +120,42 @@ impl ArrowAssoc for Option<Decimal> {
     }
 }
 
+/// The value is already scaled by `10^s`; the builder and the field carry the precision and
+/// scale of the column (see `funcs::new_field` and `funcs::new_builder`).
+impl ArrowAssoc for i128 {
+    type Builder = Decimal128Builder;
+
+    fn builder(nrows: usize) -> Self::Builder {
+        Decimal128Builder::with_capacity(nrows).with_data_type(DEFAULT_ARROW_DECIMAL)
+    }
+
+    fn append(builder: &mut Self::Builder, value: Self) -> Result<()> {
+        builder.append_value(value);
+        Ok(())
+    }
+
+    fn field(header: &str) -> Field {
+        Field::new(header, DEFAULT_ARROW_DECIMAL, false)
+    }
+}
+
+impl ArrowAssoc for Option<i128> {
+    type Builder = Decimal128Builder;
+
+    fn builder(nrows: usize) -> Self::Builder {
+        Decimal128Builder::with_capacity(nrows).with_data_type(DEFAULT_ARROW_DECIMAL)
+    }
+
+    fn append(builder: &mut Self::Builder, value: Self) -> Result<()> {
+        builder.append_option(value);
+        Ok(())
+    }
+
+    fn field(header: &str) -> Field {
+        Field::new(header, DEFAULT_ARROW_DECIMAL, true)
+    }
+}
+
 impl ArrowAssoc for &str {
     type Builder = StringBuilder;
 

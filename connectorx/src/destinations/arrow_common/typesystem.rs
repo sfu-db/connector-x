@@ -49,6 +49,10 @@ pub enum ArrowTypeSystem {
     Float64(bool),
     /// Arrow `Decimal128(38, 10)`.
     Decimal(bool),
+    /// Arrow `Decimal128(p, s)` with the precision and scale the source declared for the
+    /// column; the value is already scaled, see
+    /// [`Destination::set_decimal_params`](crate::destinations::Destination::set_decimal_params).
+    DecimalPS(bool),
     /// Arrow `Boolean`.
     Boolean(bool),
     /// String, written as Arrow `Utf8`.
@@ -111,6 +115,7 @@ impl_typesystem! {
         { Float32         => f32                       }
         { Float64         => f64                       }
         { Decimal         => Decimal                   }
+        { DecimalPS       => i128                      }
         { Boolean         => bool                      }
         { LargeUtf8       => String                    }
         { LargeBinary     => Vec<u8>                   }

@@ -9,8 +9,9 @@ use super::typesystem::{
 use super::{ArrowDestination, ArrowTypeSystem};
 use crate::data_order::DataOrder;
 use crate::destinations::{Consume, Destination, DestinationPartition};
+use crate::typesystem::DecimalParams;
 use arrow::array::{Array, AsArray, Int64Array};
-use arrow::datatypes::Int64Type;
+use arrow::datatypes::{DataType, Decimal128Type, Int64Type};
 use arrow::record_batch::RecordBatch;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use rust_decimal::Decimal;
@@ -43,6 +44,7 @@ macro_rules! for_each_variant {
         $m!(Float32, f32, 0.5f32);
         $m!(Float64, f64, 0.25f64);
         $m!(Decimal, Decimal, Decimal::new(12345, 2));
+        $m!(DecimalPS, i128, -12345i128);
         $m!(Boolean, bool, true);
         $m!(LargeUtf8, String, "s".to_string());
         $m!(LargeBinary, Vec<u8>, vec![1u8, 2]);
@@ -153,9 +155,24 @@ fn every_variant_is_listed() {
         | ArrowTypeSystem::Float32Array(_)
         | ArrowTypeSystem::Float64Array(_)
         | ArrowTypeSystem::DecimalArray(_)
+        | ArrowTypeSystem::DecimalPS(_)
         | ArrowTypeSystem::Date32Array(_) => covered(t),
     };
     assert!(all(ArrowTypeSystem::DecimalArray(true)));
+    assert!(all(ArrowTypeSystem::DecimalPS(false)));
+}
+
+/// Declared precision and scale for the `DecimalPS` columns of `schema`.
+fn decimal_params(schema: &[ArrowTypeSystem]) -> Vec<Option<DecimalParams>> {
+    schema
+        .iter()
+        .map(|t| {
+            matches!(t, ArrowTypeSystem::DecimalPS(_)).then_some(DecimalParams {
+                precision: 10,
+                scale: 2,
+            })
+        })
+        .collect()
 }
 
 /// One non-null and one nullable column per variant.
@@ -197,6 +214,7 @@ fn collect(dst: ArrowDestination) -> Vec<RecordBatch> {
 fn writes_every_type_and_schema_matches() {
     let (names, schema) = full_schema();
     let mut dst = ArrowDestination::new();
+    dst.set_decimal_params(decimal_params(&schema));
     dst.allocate(0, &names, &schema, DataOrder::RowMajor)
         .unwrap();
     assert!(!dst.needs_count());
@@ -242,6 +260,25 @@ fn writes_every_type_and_schema_matches() {
     let strs = rb.column_by_name("LargeUtf8_null").unwrap();
     assert_eq!(strs.as_string::<i32>().value(0), "s");
     assert!(strs.is_null(1));
+    // the unscaled value goes in as it is; the column carries the declared (p, s)
+    let decimals = rb
+        .column_by_name("DecimalPS_null")
+        .unwrap()
+        .as_primitive::<Decimal128Type>();
+    assert_eq!(decimals.data_type(), &DataType::Decimal128(10, 2));
+    assert_eq!(decimals.value(0), -12345);
+    assert!(decimals.is_null(1));
+}
+
+#[test]
+fn decimal_ps_without_declared_params_is_an_error() {
+    let names = ["a"];
+    let schema = [ArrowTypeSystem::DecimalPS(true)];
+    let mut dst = ArrowDestination::new();
+    let err = dst
+        .allocate(0, &names, &schema, DataOrder::RowMajor)
+        .unwrap_err();
+    assert!(err.to_string().contains("precision and scale"), "{err}");
 }
 
 #[test]

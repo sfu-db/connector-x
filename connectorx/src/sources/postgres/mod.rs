@@ -14,7 +14,7 @@ pub use cidr_02::IpInet;
 pub use connection::rewrite_tls_args;
 pub use interval::PgInterval;
 pub use pgvector::{Bit, HalfVector, SparseVector, Vector};
-pub use typesystem::{PostgresTypePairs, PostgresTypeSystem, Wkb};
+pub use typesystem::{numeric_typmod, NumericParams, PostgresTypePairs, PostgresTypeSystem, Wkb};
 
 use crate::constants::DB_BUFFER_SIZE;
 use crate::{
@@ -22,10 +22,11 @@ use crate::{
     errors::ConnectorXError,
     sources::{PartitionParser, Produce, Source, SourcePartition},
     sql::{count_query, CXQuery},
+    typesystem::DecimalParams,
 };
 use anyhow::anyhow;
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
-use copy_binary::BinaryCopyReader;
+use copy_binary::{decode_numeric_ps, BinaryCopyReader};
 use csv::{ReaderBuilder, StringRecord, StringRecordsIntoIter};
 use fehler::{throw, throws};
 use hex::decode;
@@ -58,6 +59,37 @@ pub enum CursorProtocol {}
 
 /// Protocol - use Simple Query
 pub enum SimpleProtocol {}
+
+/// How a protocol carries a `numeric(p, s)` column: as text, through a `::text` cast in the
+/// query, or in the binary format of `COPY ... (FORMAT binary)`, which ConnectorX decodes
+/// itself (see [`copy_binary`]).
+trait NumericPsWire {
+    const AS_TEXT: bool;
+}
+
+impl NumericPsWire for BinaryProtocol {
+    const AS_TEXT: bool = false;
+}
+
+impl NumericPsWire for CSVProtocol {
+    const AS_TEXT: bool = true;
+}
+
+impl NumericPsWire for CursorProtocol {
+    const AS_TEXT: bool = true;
+}
+
+impl NumericPsWire for SimpleProtocol {
+    const AS_TEXT: bool = true;
+}
+
+/// The declared scale of each `numeric(p, s)` column, for the parsers that read it as text.
+fn numeric_scales(params: &[Option<NumericParams>]) -> Vec<Option<u8>> {
+    params
+        .iter()
+        .map(|params| params.map(|params| params.scale))
+        .collect()
+}
 
 type PgManager<C> = PostgresConnectionManager<C>;
 type PgConn<C> = PooledConnection<PgManager<C>>;
@@ -103,26 +135,42 @@ impl_produce_unimplemented!(
 
 );
 
-/// Wrap queries containing range or tsvector columns to cast those columns
-/// to `::text`. For example:
+/// Wrap queries containing range or tsvector columns to cast those columns to `::text`,
+/// and `numeric(p, s)` columns too unless the protocol reads them in binary
+/// (`numeric_as_text`).
+/// For example:
 ///   SELECT * FROM orders WHERE id < 2
 /// becomes:
 ///   SELECT "id", "period"::text, "name" FROM (SELECT * FROM orders WHERE id < 2) AS _cx_sub
 ///
 /// This makes binary and cursor protocols work without type-specific FromSql
 /// implementations, and preserves the text representation for CSV and simple.
+/// On the protocols that read `numeric(p, s)` as text it travels this way, so values
+/// with more than 28 significant digits never pass through a `rust_decimal::Decimal`. The
+/// binary protocol leaves those columns alone and decodes them from the COPY stream.
+///
+/// The wrapper refers to the columns of the subquery by name, which is ambiguous as
+/// soon as an output name is repeated. Such a query gets a name for every column by
+/// position instead, and the select list gives the output columns their names back:
+///   SELECT "period", "period" FROM orders
+/// becomes:
+///   SELECT "_cx_col_0"::text AS "period", "_cx_col_1"::text AS "period"
+///     FROM (SELECT "period", "period" FROM orders) AS _cx_sub("_cx_col_0", "_cx_col_1")
 fn maybe_rewrite_text_query(
     query: &CXQuery<String>,
     names: &[String],
     schema: &[PostgresTypeSystem],
+    numeric_as_text: bool,
 ) -> CXQuery<String> {
     let text_mask: Vec<bool> = schema
         .iter()
         .map(|ts| {
             matches!(
                 ts,
-                PostgresTypeSystem::Range(_) | PostgresTypeSystem::TsVector(_)
-            )
+                PostgresTypeSystem::Range(_)
+                    | PostgresTypeSystem::TsVector(_)
+                    | PostgresTypeSystem::NumericPS(_)
+            ) && (numeric_as_text || !matches!(ts, PostgresTypeSystem::NumericPS(_)))
         })
         .collect();
 
@@ -130,22 +178,62 @@ fn maybe_rewrite_text_query(
         return query.clone();
     }
 
+    let by_position = repeated_names(names).into_iter().any(|repeated| repeated);
     let cols: String = names
         .iter()
         .zip(text_mask.iter())
-        .map(|(name, cast_to_text)| {
-            let quoted = quote_ident(name);
-            if *cast_to_text {
-                format!("{}::text", quoted)
+        .enumerate()
+        .map(|(col, (name, cast))| {
+            if by_position {
+                let source = quote_ident(&column_alias(col));
+                format!("{} AS {}", text_cast(source, *cast), quote_ident(name))
             } else {
-                quoted
+                text_cast(quote_ident(name), *cast)
             }
         })
         .collect::<Vec<_>>()
         .join(", ");
 
-    let rewritten = format!("SELECT {} FROM ({}) AS _cx_sub", cols, query.as_str());
+    let aliases = if by_position {
+        let aliases: Vec<String> = (0..names.len())
+            .map(|col| quote_ident(&column_alias(col)))
+            .collect();
+        format!("({})", aliases.join(", "))
+    } else {
+        String::new()
+    };
+
+    let rewritten = format!(
+        "SELECT {} FROM ({}) AS _cx_sub{}",
+        cols,
+        query.as_str(),
+        aliases
+    );
     CXQuery::Wrapped(rewritten)
+}
+
+/// `source`, with a `::text` cast when the column needs one.
+fn text_cast(source: String, cast: bool) -> String {
+    if cast {
+        format!("{source}::text")
+    } else {
+        source
+    }
+}
+
+/// The name the text rewrite gives to the subquery column `col` when output names
+/// are repeated, see [`maybe_rewrite_text_query`].
+fn column_alias(col: usize) -> String {
+    format!("_cx_col_{col}")
+}
+
+/// Whether the name of each column is also the name of another column.
+fn repeated_names(names: &[String]) -> Vec<bool> {
+    names
+        .iter()
+        .enumerate()
+        .map(|(col, name)| names[..col].contains(name) || names[col + 1..].contains(name))
+        .collect()
 }
 
 fn quote_ident(ident: &str) -> String {
@@ -216,7 +304,7 @@ mod bytea_text_tests {
 
 #[cfg(test)]
 mod text_rewrite_tests {
-    use super::{maybe_rewrite_text_query, quote_ident, PostgresTypeSystem};
+    use super::{maybe_rewrite_text_query, quote_ident, repeated_names, PostgresTypeSystem};
     use crate::sql::CXQuery;
 
     #[test]
@@ -232,7 +320,7 @@ mod text_rewrite_tests {
             PostgresTypeSystem::Int4(true),
             PostgresTypeSystem::Range(true),
         ];
-        let rewritten = maybe_rewrite_text_query(&q, &names, &schema);
+        let rewritten = maybe_rewrite_text_query(&q, &names, &schema, true);
         assert_eq!(
             rewritten.as_str(),
             "SELECT \"plain\", \"a\"\"b\"::text FROM (SELECT 1) AS _cx_sub"
@@ -250,7 +338,7 @@ mod text_rewrite_tests {
                 PostgresTypeSystem::Range(nullable),
             ];
             assert_eq!(
-                maybe_rewrite_text_query(&q, &names, &schema).as_str(),
+                maybe_rewrite_text_query(&q, &names, &schema, true).as_str(),
                 "SELECT \"id\", \"a\"\"b\"::text, \"period\"::text FROM (SELECT * FROM documents WHERE id < 2) AS _cx_sub"
             );
         }
@@ -266,6 +354,7 @@ mod text_rewrite_tests {
                 &q,
                 &["text".to_string()],
                 &[PostgresTypeSystem::Text(true)],
+                true,
             );
             assert_eq!(rewritten.as_str(), q.as_str());
             assert_eq!(
@@ -273,6 +362,246 @@ mod text_rewrite_tests {
                 std::mem::discriminant(&q)
             );
         }
+    }
+
+    /// Constrained numerics travel as text; unconstrained ones keep their own type.
+    #[test]
+    fn rewrite_casts_constrained_numerics_only() {
+        let q = CXQuery::Naked("SELECT * FROM t".to_string());
+        let names = vec!["plain".to_string(), "amount".to_string()];
+        let schema = vec![
+            PostgresTypeSystem::Numeric(true),
+            PostgresTypeSystem::NumericPS(true),
+        ];
+        assert_eq!(
+            maybe_rewrite_text_query(&q, &names, &schema, true).as_str(),
+            "SELECT \"plain\", \"amount\"::text FROM (SELECT * FROM t) AS _cx_sub"
+        );
+        assert_eq!(
+            maybe_rewrite_text_query(
+                &q,
+                &names,
+                &[
+                    PostgresTypeSystem::Numeric(true),
+                    PostgresTypeSystem::Numeric(true)
+                ],
+                true,
+            )
+            .as_str(),
+            q.as_str()
+        );
+    }
+
+    /// A repeated output name is ambiguous in the wrapper, so every column of the
+    /// subquery gets a name by position; the output columns keep their names.
+    #[test]
+    fn rewrite_refers_to_repeated_names_by_position() {
+        let q = CXQuery::Naked("SELECT id, period, period FROM orders".to_string());
+        let names = vec!["id".to_string(), "period".to_string(), "period".to_string()];
+        let schema = vec![
+            PostgresTypeSystem::Int4(true),
+            PostgresTypeSystem::Range(true),
+            PostgresTypeSystem::Range(true),
+        ];
+        assert_eq!(
+            maybe_rewrite_text_query(&q, &names, &schema, true).as_str(),
+            "SELECT \"_cx_col_0\" AS \"id\", \"_cx_col_1\"::text AS \"period\", \
+             \"_cx_col_2\"::text AS \"period\" FROM (SELECT id, period, period FROM orders) \
+             AS _cx_sub(\"_cx_col_0\", \"_cx_col_1\", \"_cx_col_2\")"
+        );
+    }
+
+    /// Only an exact repetition counts; names that differ in case do not.
+    #[test]
+    fn repeated_names_are_compared_exactly() {
+        let names = ["a", "A", "a", "a\"b", "a\"b"].map(String::from);
+        assert_eq!(repeated_names(&names), [true, false, true, true, true]);
+        assert_eq!(repeated_names(&["a".to_string()]), [false]);
+        assert!(repeated_names(&[]).is_empty());
+    }
+
+    /// The binary protocol decodes `numeric(p, s)` from the COPY stream, so those columns
+    /// are not cast: a query with nothing else to cast is left as it is.
+    #[test]
+    fn rewrite_leaves_constrained_numerics_to_the_binary_protocol() {
+        let q = CXQuery::Naked("SELECT * FROM t".to_string());
+        let names = vec!["plain".to_string(), "amount".to_string()];
+        let schema = vec![
+            PostgresTypeSystem::Numeric(true),
+            PostgresTypeSystem::NumericPS(false),
+        ];
+        let rewritten = maybe_rewrite_text_query(&q, &names, &schema, false);
+        assert_eq!(rewritten.as_str(), q.as_str());
+        assert_eq!(
+            std::mem::discriminant(&rewritten),
+            std::mem::discriminant(&q)
+        );
+
+        // Next to a range column, only the range is cast.
+        let names = vec!["amount".to_string(), "period".to_string()];
+        let schema = vec![
+            PostgresTypeSystem::NumericPS(true),
+            PostgresTypeSystem::Range(true),
+        ];
+        assert_eq!(
+            maybe_rewrite_text_query(&q, &names, &schema, false).as_str(),
+            "SELECT \"amount\", \"period\"::text FROM (SELECT * FROM t) AS _cx_sub"
+        );
+    }
+
+    /// A repeated output name only matters to the wrapper, so on the binary protocol it is
+    /// no reason to send a `numeric(p, s)` column through it.
+    #[test]
+    fn binary_protocol_wraps_nothing_for_a_repeated_name_and_a_numeric() {
+        let q = CXQuery::Naked("SELECT id, id, big FROM t".to_string());
+        let names = ["id", "id", "big"].map(String::from);
+        let schema = [
+            PostgresTypeSystem::Int4(true),
+            PostgresTypeSystem::Int4(true),
+            PostgresTypeSystem::NumericPS(true),
+        ];
+        assert_eq!(
+            maybe_rewrite_text_query(&q, &names, &schema, false).as_str(),
+            q.as_str()
+        );
+    }
+
+    #[test]
+    fn text_parsers_get_the_scale_of_each_constrained_numeric() {
+        use super::{numeric_scales, NumericParams};
+        let params = [
+            None,
+            Some(NumericParams {
+                precision: 38,
+                scale: 18,
+            }),
+            None,
+        ];
+        assert_eq!(numeric_scales(&params), [None, Some(18), None]);
+        assert!(numeric_scales(&[]).is_empty());
+    }
+}
+
+/// Multiply `acc` by ten and add `digit`, an ASCII byte; `None` when `digit` is not a
+/// digit or the result does not fit an `i128`.
+fn push_digit(acc: i128, digit: u8) -> Option<i128> {
+    if !digit.is_ascii_digit() {
+        return None;
+    }
+    acc.checked_mul(10)?.checked_add(i128::from(digit - b'0'))
+}
+
+/// Parse the text form of a `numeric(p, s)` value into the unscaled `i128` at `scale`.
+/// Postgres prints at most `s` fractional digits for such a column, so the digits are
+/// only padded with zeros, never rounded. `NaN` and (minus) `Infinity` have no
+/// `Decimal128` counterpart and are rejected.
+fn parse_scaled_decimal(s: &str, scale: u8) -> Result<i128, PostgresSourceError> {
+    let cannot_parse =
+        || PostgresSourceError::from(ConnectorXError::cannot_produce::<i128>(Some(s.to_string())));
+    let (negative, digits) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s),
+    };
+    let (integer, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    let padding = usize::from(scale).checked_sub(fraction.len());
+    let Some(padding) = padding.filter(|_| !integer.is_empty()) else {
+        return Err(cannot_parse());
+    };
+    let mut unscaled: i128 = 0;
+    for digit in integer
+        .bytes()
+        .chain(fraction.bytes())
+        .chain(std::iter::repeat_n(b'0', padding))
+    {
+        unscaled = push_digit(unscaled, digit).ok_or_else(cannot_parse)?;
+    }
+    Ok(if negative { -unscaled } else { unscaled })
+}
+
+/// Declared scale of the `numeric(p, s)` column `col`.
+fn numeric_scale(scales: &[Option<u8>], col: usize) -> Result<u8, PostgresSourceError> {
+    scales
+        .get(col)
+        .copied()
+        .flatten()
+        .ok_or_else(|| anyhow!("missing scale for numeric column {col}").into())
+}
+
+#[cfg(test)]
+mod scaled_decimal_tests {
+    use super::{numeric_scale, parse_scaled_decimal};
+
+    fn parse(s: &str, scale: u8) -> i128 {
+        parse_scaled_decimal(s, scale).unwrap()
+    }
+
+    /// Digits are padded with zeros up to the scale; the sign and zero are kept.
+    #[test]
+    fn parses_text_at_the_declared_scale() {
+        assert_eq!(parse("0.123456789012345678", 18), 123456789012345678);
+        assert_eq!(parse("-0.000000000000000001", 18), -1);
+        assert_eq!(parse("12345678.91", 2), 1234567891);
+        assert_eq!(parse("0.00", 2), 0);
+        assert_eq!(parse("-0.00", 2), 0);
+        assert_eq!(parse("0", 0), 0);
+        assert_eq!(parse("5.", 0), 5);
+        assert_eq!(parse("0000012.30", 2), 1230);
+    }
+
+    /// 38 significant digits fill an `i128` exactly, at any scale.
+    #[test]
+    fn keeps_38_significant_digits() {
+        assert_eq!(
+            parse("99999999999999999999999999999999999999", 0),
+            10_i128.pow(38) - 1
+        );
+        assert_eq!(
+            parse("-123456789012345678901234567890", 0),
+            -123_456_789_012_345_678_901_234_567_890_i128
+        );
+        assert_eq!(
+            parse("123456789012345678.123456789012345678", 18),
+            123_456_789_012_345_678_123_456_789_012_345_678_i128
+        );
+        assert_eq!(parse("0.00000000000000000000000000000000000001", 38), 1);
+    }
+
+    /// Anything Postgres does not print for a `numeric(p, s)` column is an error rather
+    /// than a rounded or made-up value.
+    #[test]
+    fn rejects_values_it_cannot_represent_exactly() {
+        for (s, scale) in [
+            ("NaN", 2),       // special value
+            ("Infinity", 2),  // special value
+            ("-Infinity", 2), // special value
+            ("1.234", 2),     // more fractional digits than the scale
+            ("1e3", 2),       // exponent notation
+            ("", 2),          // empty
+            (".5", 1),        // Postgres prints a leading zero
+            ("1..2", 2),      // not a number
+            ("--1", 2),       // not a number
+            (
+                "400000000000000000000000000000000000000", // beyond i128
+                0,
+            ),
+            (
+                "170141183460469231731687303715884105728", // i128::MAX + 1
+                0,
+            ),
+        ] {
+            assert!(
+                parse_scaled_decimal(s, scale).is_err(),
+                "{s:?} at scale {scale} should not parse"
+            );
+        }
+    }
+
+    #[test]
+    fn looks_up_the_scale_of_a_constrained_numeric_only() {
+        assert_eq!(numeric_scale(&[None, Some(2)], 1).unwrap(), 2);
+        assert!(numeric_scale(&[None, Some(2)], 0).is_err());
+        assert!(numeric_scale(&[None, Some(2)], 2).is_err());
+        assert!(numeric_scale(&[], 0).is_err());
     }
 }
 
@@ -320,6 +649,10 @@ where
     schema: Vec<PostgresTypeSystem>,
     pg_schema: Vec<postgres::types::Type>,
     pre_execution_queries: Option<Vec<String>>,
+    /// Whether the destination takes `numeric(p, s)` with its declared precision and scale.
+    exact_decimals: bool,
+    /// The `numeric(p, s)` declaration of each column, after [`Source::fetch_metadata`].
+    numeric_params: Vec<Option<NumericParams>>,
     snapshot: Option<Snapshot<C>>,
     config: Config,
     /// A raw connection, when the binary protocol can read through raw connections (#1247): the
@@ -442,6 +775,8 @@ where
             schema: vec![],
             pg_schema: vec![],
             pre_execution_queries: None,
+            exact_decimals: false,
+            numeric_params: vec![],
             snapshot: None,
             config,
             raw,
@@ -484,7 +819,7 @@ impl<P, C> Source for PostgresSource<P, C>
 where
     PostgresSourcePartition<P, C>:
         SourcePartition<TypeSystem = PostgresTypeSystem, Error = PostgresSourceError>,
-    P: Send,
+    P: NumericPsWire + Send,
     C: MakeTlsConnect<Socket> + Clone + 'static + Sync + Send,
     C::TlsConnect: Send,
     C::Stream: Send,
@@ -508,6 +843,10 @@ where
 
     fn set_origin_query(&mut self, query: Option<String>) {
         self.origin_query = query;
+    }
+
+    fn set_exact_decimals(&mut self, exact: bool) {
+        self.exact_decimals = exact;
     }
 
     fn set_pre_execution_queries(&mut self, pre_execution_queries: Option<&[String]>) {
@@ -543,6 +882,11 @@ where
             .iter()
             .map(|col| (col.name().to_string(), col.type_().clone()))
             .unzip();
+        let typmods: Vec<i32> = stmt
+            .columns()
+            .iter()
+            .map(|col| col.type_modifier())
+            .collect();
 
         self.schema = names
             .iter()
@@ -550,6 +894,33 @@ where
             .map(|(name, ty)| PostgresTypeSystem::for_column(name, ty))
             .collect::<Result<_, _>>()?;
         self.names = names;
+        // numeric(p, s) is only exact when the destination can take (p, s); anything
+        // else stays on the unconstrained numeric path. That also goes for a column
+        // whose output name is repeated: `SELECT amount, amount FROM t` ran before
+        // the fix and must keep returning the same Decimal128(38, 10) values. The
+        // other numeric(p, s) columns of such a query keep their precision and
+        // scale: the text rewrite addresses the columns of a query with a repeated
+        // name by position (see `maybe_rewrite_text_query`).
+        self.numeric_params = pg_types
+            .iter()
+            .zip(typmods)
+            .zip(repeated_names(&self.names))
+            .map(|((ty, typmod), repeated)| {
+                if self.exact_decimals && !repeated && ty == &postgres::types::Type::NUMERIC {
+                    numeric_typmod(typmod)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        self.schema = pg_types
+            .iter()
+            .zip(&self.numeric_params)
+            .map(|(ty, params)| match params {
+                Some(_) => PostgresTypeSystem::NumericPS(true),
+                None => PostgresTypeSystem::from(ty),
+            })
+            .collect();
         self.pg_schema = self
             .schema
             .iter()
@@ -584,6 +955,21 @@ where
         self.schema.clone()
     }
 
+    fn decimal_params(&self) -> Vec<Option<DecimalParams>> {
+        if !self.exact_decimals {
+            return Vec::new();
+        }
+        self.numeric_params
+            .iter()
+            .map(|params| {
+                params.map(|params| DecimalParams {
+                    precision: params.precision,
+                    scale: params.scale as i8,
+                })
+            })
+            .collect()
+    }
+
     #[throws(PostgresSourceError)]
     fn partition(self) -> Vec<Self::Partition> {
         let mut ret = vec![];
@@ -613,8 +999,9 @@ where
         };
         raws.reverse(); // so that `pop` hands them out in order
         for query in self.queries {
-            let rewritten = maybe_rewrite_text_query(&query, &self.names, &self.schema);
-            let partition = match raws.pop().flatten() {
+            let rewritten = maybe_rewrite_text_query(&query, &self.names, &self.schema, P::AS_TEXT);
+
+            let mut partition = match raws.pop().flatten() {
                 Some(mut conn) => {
                     if let Some(import) = &import {
                         // The exporting transaction is still open, so the import can't miss it.
@@ -640,6 +1027,7 @@ where
                     )
                 }
             };
+            partition.numeric_params = self.numeric_params.clone();
             ret.push(partition);
         }
         if let Some(mut snapshot) = snapshot {
@@ -666,6 +1054,8 @@ where
     pg_schema: Vec<postgres::types::Type>,
     nrows: usize,
     ncols: usize,
+    /// The declaration of each `numeric(p, s)` column, see [`PostgresTypeSystem::NumericPS`].
+    numeric_params: Vec<Option<NumericParams>>,
     _protocol: PhantomData<P>,
 }
 
@@ -691,6 +1081,7 @@ where
             pg_schema: pg_schema.to_vec(),
             nrows: 0,
             ncols: schema.len(),
+            numeric_params: vec![],
             _protocol: PhantomData,
         }
     }
@@ -710,6 +1101,7 @@ where
             pg_schema: pg_schema.to_vec(),
             nrows: 0,
             ncols: schema.len(),
+            numeric_params: vec![],
             _protocol: PhantomData,
         }
     }
@@ -772,7 +1164,10 @@ where
             ),
         };
 
-        PostgresBinarySourcePartitionParser::new(reader, &self.pg_schema, &self.schema)
+        let mut parser =
+            PostgresBinarySourcePartitionParser::new(reader, &self.pg_schema, &self.schema);
+        parser.numeric_params = self.numeric_params.clone();
+        parser
     }
 
     fn nrows(&self) -> usize {
@@ -813,7 +1208,9 @@ where
             .from_reader(reader)
             .into_records();
 
-        PostgresCSVSourceParser::new(iter, &self.schema)
+        let mut parser = PostgresCSVSourceParser::new(iter, &self.schema);
+        parser.numeric_scales = numeric_scales(&self.numeric_params);
+        parser
     }
 
     fn nrows(&self) -> usize {
@@ -849,7 +1246,9 @@ where
             .as_mut()
             .expect("a cursor partition has a pooled connection")
             .query_raw::<_, bool, _>(query.as_str(), vec![])?; // unless reading the data, it seems like issue the query is fast
-        PostgresRawSourceParser::new(iter, &self.schema)
+        let mut parser = PostgresRawSourceParser::new(iter, &self.schema);
+        parser.numeric_scales = numeric_scales(&self.numeric_params);
+        parser
     }
 
     fn nrows(&self) -> usize {
@@ -905,6 +1304,8 @@ pub struct PostgresBinarySourcePartitionParser<'a> {
     ncols: usize,
     current_col: usize,
     current_row: usize,
+    /// The declaration of each `numeric(p, s)` column, see `get_scaled_decimal`.
+    numeric_params: Vec<Option<NumericParams>>,
 }
 
 impl<'a> PostgresBinarySourcePartitionParser<'a> {
@@ -922,6 +1323,7 @@ impl<'a> PostgresBinarySourcePartitionParser<'a> {
             ncols: schema.len(),
             current_row: 0,
             current_col: 0,
+            numeric_params: vec![],
         }
     }
 
@@ -975,6 +1377,36 @@ impl<'a> PostgresBinarySourcePartitionParser<'a> {
             }
         }
         self.get(ridx, cidx)
+    }
+
+    /// Decode the `numeric(p, s)` value of the current batch into its unscaled `i128`;
+    /// `None` for NULL. The column arrives in the binary NUMERIC format, since the query is
+    /// not rewritten for it.
+    #[inline]
+    fn get_scaled_decimal(
+        &self,
+        ridx: usize,
+        cidx: usize,
+    ) -> Result<Option<i128>, PostgresSourceError> {
+        let params = self.numeric_params[cidx]
+            .ok_or_else(|| anyhow!("missing numeric(p, s) declaration for column {cidx}"))?;
+        let Some(raw) = self.copy.value(ridx, cidx) else {
+            return Ok(None);
+        };
+        use copy_binary::ScaledNumericError::{Malformed, OutOfRange, Special};
+        let cannot = |what: &str| {
+            ConnectorXError::cannot_produce::<i128>(Some(format!(
+                "{what} in a numeric({}, {}) column",
+                params.precision, params.scale
+            )))
+        };
+        Ok(Some(decode_numeric_ps(raw, params).map_err(
+            |e| match e {
+                Special => cannot("NaN or Infinity"),
+                OutOfRange => cannot("a value that does not fit"),
+                Malformed => cannot("malformed binary data"),
+            },
+        )?))
     }
 }
 
@@ -1202,6 +1634,8 @@ pub struct PostgresCSVSourceParser<'a> {
     current_col: usize,
     current_row: usize,
     is_finished: bool,
+    /// The scale of each `numeric(p, s)` column, see [`parse_scaled_decimal`].
+    numeric_scales: Vec<Option<u8>>,
 }
 
 impl<'a> PostgresCSVSourceParser<'a> {
@@ -1217,6 +1651,7 @@ impl<'a> PostgresCSVSourceParser<'a> {
             current_row: 0,
             current_col: 0,
             is_finished: false,
+            numeric_scales: vec![],
         }
     }
 
@@ -1678,6 +2113,8 @@ pub struct PostgresRawSourceParser<'a> {
     current_col: usize,
     current_row: usize,
     is_finished: bool,
+    /// The scale of each `numeric(p, s)` column, see [`parse_scaled_decimal`].
+    numeric_scales: Vec<Option<u8>>,
 }
 
 impl<'a> PostgresRawSourceParser<'a> {
@@ -1690,6 +2127,7 @@ impl<'a> PostgresRawSourceParser<'a> {
             current_row: 0,
             current_col: 0,
             is_finished: false,
+            numeric_scales: vec![],
         }
     }
 
@@ -1916,7 +2354,9 @@ where
     fn parser(&mut self) -> Self::Parser<'_> {
         let query = self.query.clone();
         let rows = self.pooled().simple_query(query.as_str())?; // unless reading the data, it seems like issue the query is fast
-        PostgresSimpleSourceParser::new(rows, &self.schema)
+        let mut parser = PostgresSimpleSourceParser::new(rows, &self.schema);
+        parser.numeric_scales = numeric_scales(&self.numeric_params);
+        parser
     }
 
     fn nrows(&self) -> usize {
@@ -1934,6 +2374,8 @@ pub struct PostgresSimpleSourceParser {
     ncols: usize,
     current_col: usize,
     current_row: usize,
+    /// The scale of each `numeric(p, s)` column, see [`parse_scaled_decimal`].
+    numeric_scales: Vec<Option<u8>>,
 }
 impl PostgresSimpleSourceParser {
     /// Wrap the messages returned by a simple query.
@@ -1943,6 +2385,7 @@ impl PostgresSimpleSourceParser {
             ncols: schema.len(),
             current_row: 0,
             current_col: 0,
+            numeric_scales: vec![],
         }
     }
 
@@ -2699,5 +3142,140 @@ impl<'r> Produce<'r, Option<DateTime<Utc>>> for PostgresSimpleSourceParser {
             }
         };
         val
+    }
+}
+
+/// `numeric(p, s)` values arrive as text on every protocol, see
+/// [`maybe_rewrite_text_query`]. They are parsed into the unscaled `i128` at the declared
+/// scale, so they never pass through a 28-digit `Decimal`.
+macro_rules! impl_produce_scaled_decimal {
+    ($($parser:ty),+ $(,)?) => {
+        $(
+            impl<'r, 'a> Produce<'r, i128> for $parser {
+                type Error = PostgresSourceError;
+
+                #[throws(PostgresSourceError)]
+                fn produce(&'r mut self) -> i128 {
+                    let (ridx, cidx) = self.next_loc()?;
+                    let scale = numeric_scale(&self.numeric_scales, cidx)?;
+                    match self.rowbuf[ridx].try_get(cidx)? {
+                        Some(val) => parse_scaled_decimal(val, scale)?,
+                        None => throw!(anyhow!("Cannot parse NULL in NOT NULL column.")),
+                    }
+                }
+            }
+
+            impl<'r, 'a> Produce<'r, Option<i128>> for $parser {
+                type Error = PostgresSourceError;
+
+                #[throws(PostgresSourceError)]
+                fn produce(&'r mut self) -> Option<i128> {
+                    let (ridx, cidx) = self.next_loc()?;
+                    let scale = numeric_scale(&self.numeric_scales, cidx)?;
+                    match self.rowbuf[ridx].try_get(cidx)? {
+                        Some(val) => Some(parse_scaled_decimal(val, scale)?),
+                        None => None,
+                    }
+                }
+            }
+        )+
+    };
+}
+
+impl_produce_scaled_decimal!(PostgresRawSourceParser<'a>,);
+
+impl<'r> Produce<'r, i128> for PostgresBinarySourcePartitionParser<'_> {
+    type Error = PostgresSourceError;
+
+    #[throws(PostgresSourceError)]
+    fn produce(&'r mut self) -> i128 {
+        let (ridx, cidx) = self.next_loc()?;
+        match self.get_scaled_decimal(ridx, cidx)? {
+            Some(val) => val,
+            None => throw!(anyhow!("Cannot parse NULL in NOT NULL column.")),
+        }
+    }
+}
+
+impl<'r> Produce<'r, Option<i128>> for PostgresBinarySourcePartitionParser<'_> {
+    type Error = PostgresSourceError;
+
+    #[throws(PostgresSourceError)]
+    fn produce(&'r mut self) -> Option<i128> {
+        let (ridx, cidx) = self.next_loc()?;
+        self.get_scaled_decimal(ridx, cidx)?
+    }
+}
+
+impl<'r> Produce<'r, i128> for PostgresCSVSourceParser<'_> {
+    type Error = PostgresSourceError;
+
+    #[throws(PostgresSourceError)]
+    fn produce(&'r mut self) -> i128 {
+        let (ridx, cidx) = self.next_loc()?;
+        let scale = numeric_scale(&self.numeric_scales, cidx)?;
+        let val = &self.rowbuf[ridx][cidx];
+        if val.is_empty() {
+            throw!(anyhow!("Cannot parse NULL in NOT NULL column."));
+        }
+        parse_scaled_decimal(val, scale)?
+    }
+}
+
+impl<'r> Produce<'r, Option<i128>> for PostgresCSVSourceParser<'_> {
+    type Error = PostgresSourceError;
+
+    #[throws(PostgresSourceError)]
+    fn produce(&'r mut self) -> Option<i128> {
+        let (ridx, cidx) = self.next_loc()?;
+        let scale = numeric_scale(&self.numeric_scales, cidx)?;
+        match &self.rowbuf[ridx][cidx][..] {
+            "" => None,
+            val => Some(parse_scaled_decimal(val, scale)?),
+        }
+    }
+}
+
+impl Produce<'_, i128> for PostgresSimpleSourceParser {
+    type Error = PostgresSourceError;
+
+    #[throws(PostgresSourceError)]
+    fn produce(&mut self) -> i128 {
+        let (ridx, cidx) = self.next_loc()?;
+        let scale = numeric_scale(&self.numeric_scales, cidx)?;
+        match &self.rows[ridx] {
+            SimpleQueryMessage::Row(row) => match row.try_get(cidx)? {
+                Some(val) => parse_scaled_decimal(val, scale)?,
+                None => throw!(anyhow!("Cannot parse NULL in NOT NULL column.")),
+            },
+            SimpleQueryMessage::CommandComplete(c) => {
+                panic!("get command: {}", c);
+            }
+            _ => {
+                panic!("what?");
+            }
+        }
+    }
+}
+
+impl Produce<'_, Option<i128>> for PostgresSimpleSourceParser {
+    type Error = PostgresSourceError;
+
+    #[throws(PostgresSourceError)]
+    fn produce(&mut self) -> Option<i128> {
+        let (ridx, cidx) = self.next_loc()?;
+        let scale = numeric_scale(&self.numeric_scales, cidx)?;
+        match &self.rows[ridx] {
+            SimpleQueryMessage::Row(row) => match row.try_get(cidx)? {
+                Some(val) => Some(parse_scaled_decimal(val, scale)?),
+                None => None,
+            },
+            SimpleQueryMessage::CommandComplete(c) => {
+                panic!("get command: {}", c);
+            }
+            _ => {
+                panic!("what?");
+            }
+        }
     }
 }

@@ -25,6 +25,7 @@ test-ci:
     cargo test --lib --features all
     cargo test --lib --features src_mssql_tiberius,src_mssql_tds -- sources::mssql
     cargo test --features src_postgres --features dst_arrow --test test_postgres
+    cargo test --features src_postgres --features dst_arrow --test test_postgres_numeric
     cargo test --features src_postgres --features src_dummy --features dst_polars --test test_polars
     cargo test --features src_mssql_tiberius --features dst_arrow --test test_mssql
     cargo test --features src_mssql_tiberius --features dst_arrow --test test_mssql_types
@@ -63,6 +64,7 @@ _reap-test-containers:
 coverage-integration:
     cargo llvm-cov clean --workspace --profraw-only
     cargo llvm-cov --no-report --features src_postgres --features dst_arrow --test test_postgres
+    cargo llvm-cov --no-report --features src_postgres --features dst_arrow --test test_postgres_numeric
     just _reap-test-containers
     cargo llvm-cov --no-report --features src_postgres --features src_dummy --features dst_polars --test test_polars
     just _reap-test-containers
