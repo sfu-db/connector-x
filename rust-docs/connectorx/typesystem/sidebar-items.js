@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"trait":["Transport","TypeConversion"]};
+window.SIDEBAR_ITEMS = {"struct":["DecimalParams"],"trait":["Transport","TypeConversion"]};
