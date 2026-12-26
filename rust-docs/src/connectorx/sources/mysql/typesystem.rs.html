@@ -207,7 +207,7 @@
 <a href=#207 id=207 data-nosnippet>207</a><span class="attr">#[cfg(test)]
 <a href=#208 id=208 data-nosnippet>208</a></span><span class="kw">mod </span>tests {
 <a href=#209 id=209 data-nosnippet>209</a>    <span class="kw">use </span><span class="kw">super</span>::MySQLTypeSystem;
-<a href=#210 id=210 data-nosnippet>210</a>    <span class="kw">use </span>mysql_common::constants::{ColumnFlags, ColumnType};
+<a href=#210 id=210 data-nosnippet>210</a>    <span class="kw">use </span>r2d2_mysql::mysql::consts::{ColumnFlags, ColumnType};
 <a href=#211 id=211 data-nosnippet>211</a>
 <a href=#212 id=212 data-nosnippet>212</a>    <span class="kw">fn </span>map(ty: ColumnType, flags: ColumnFlags, charset: u16) -&gt; MySQLTypeSystem {
 <a href=#213 id=213 data-nosnippet>213</a>        MySQLTypeSystem::from((<span class="kw-2">&amp;</span>ty, <span class="kw-2">&amp;</span>flags, charset))
