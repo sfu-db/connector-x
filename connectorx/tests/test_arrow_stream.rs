@@ -3,7 +3,8 @@
 #![allow(clippy::result_large_err)]
 
 use anyhow::anyhow;
-use connectorx::arrow_batch_iter::ArrowBatchIter;
+use connectorx::arrow_batch_iter::{ArrowBatchIter, GenericArrowBatchIter};
+use connectorx::destinations::arrowstream::{ArrowDestinationError, GenericArrowDestination};
 use connectorx::impl_transport;
 use connectorx::prelude::*;
 use connectorx::sources::dummy::DummyTypeSystem;
@@ -309,4 +310,64 @@ fn other_partitions_stop_after_an_error() {
         .recv_timeout(Duration::from_secs(10))
         .expect("partition 1 kept running after the error");
     assert!(ended, "the stream must end after an error");
+}
+
+/// An error that knows nothing about the sources ConnectorX was built with (#1294).
+#[derive(Debug)]
+pub enum OwnError {
+    ConnectorX(ConnectorXError),
+    Destination(ArrowDestinationError),
+}
+
+impl From<ConnectorXError> for OwnError {
+    fn from(e: ConnectorXError) -> Self {
+        OwnError::ConnectorX(e)
+    }
+}
+
+impl From<ArrowDestinationError> for OwnError {
+    fn from(e: ArrowDestinationError) -> Self {
+        OwnError::Destination(e)
+    }
+}
+
+pub struct OwnErrorTransport;
+
+impl_transport!(
+    name = OwnErrorTransport,
+    error = OwnError,
+    systems = DummyTypeSystem => ArrowStreamTypeSystem,
+    route = FailingSource => GenericArrowDestination<OwnError>,
+    mappings = {
+        { I64[i64] => Int64[i64] | conversion auto }
+    }
+);
+
+#[test]
+fn the_stream_can_carry_another_error_type() {
+    let src = FailingSource::with_partitions(vec![FailingSourcePartition::new(
+        10,
+        Some(3),
+        None,
+        Arc::new(AtomicBool::new(false)),
+    )]);
+    let mut iter = GenericArrowBatchIter::<_, OwnErrorTransport, OwnError>::new(
+        src,
+        GenericArrowDestination::new_with_batch_size(2),
+        None,
+        &[CXQuery::naked("")],
+    )
+    .unwrap();
+    assert_eq!(iter.get_schema().1, ["a".to_string()]);
+    iter.prepare();
+
+    assert_eq!(iter.next().unwrap().unwrap().num_rows(), 2);
+    match iter.next().unwrap().unwrap_err() {
+        OwnError::ConnectorX(e) => assert!(
+            e.to_string().contains("intentional error at value 3"),
+            "unexpected error: {e}"
+        ),
+        e => panic!("unexpected error: {e:?}"),
+    }
+    assert!(iter.next().is_none());
 }

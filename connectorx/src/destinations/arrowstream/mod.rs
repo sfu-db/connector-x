@@ -18,7 +18,7 @@ pub use self::typesystem::ArrowTypeSystem;
 use super::{Consume, Destination, DestinationPartition};
 use crate::constants::{ARROW_INITIAL_CAPACITY, RECORD_BATCH_SIZE};
 use crate::data_order::DataOrder;
-use crate::errors::{ConnectorXOutError, OutResult};
+use crate::errors::ConnectorXOutError;
 use crate::typesystem::{DecimalParams, Realize, TypeAssoc, TypeSystem};
 use anyhow::anyhow;
 use arrow::{datatypes::Schema, record_batch::RecordBatch};
@@ -38,20 +38,29 @@ type Builder = Box<dyn Any + Send>;
 type Builders = Vec<Builder>;
 
 /// A finished batch, or the error that stopped a partition.
-type Message = OutResult<RecordBatch>;
+type Message<E> = std::result::Result<RecordBatch, E>;
 
 /// The sending side of the batch channel: unbounded, or bounded so that partition writers
 /// wait while the consumer is behind (#854).
-#[derive(Clone)]
-enum BatchSender {
-    Unbounded(Sender<Message>),
-    Bounded(SyncSender<Message>),
+enum BatchSender<E> {
+    Unbounded(Sender<Message<E>>),
+    Bounded(SyncSender<Message<E>>),
 }
 
-impl BatchSender {
+// Not derived: that would require `E: Clone`.
+impl<E> Clone for BatchSender<E> {
+    fn clone(&self) -> Self {
+        match self {
+            BatchSender::Unbounded(s) => BatchSender::Unbounded(s.clone()),
+            BatchSender::Bounded(s) => BatchSender::Bounded(s.clone()),
+        }
+    }
+}
+
+impl<E> BatchSender<E> {
     /// Send `msg`, waiting for room if the channel is bounded and full. Fails once the
     /// receiver is gone, also while waiting.
-    fn send(&self, msg: Message) -> std::result::Result<(), SendError<Message>> {
+    fn send(&self, msg: Message<E>) -> std::result::Result<(), SendError<Message<E>>> {
         match self {
             BatchSender::Unbounded(s) => s.send(msg),
             BatchSender::Bounded(s) => s.send(msg),
@@ -59,23 +68,33 @@ impl BatchSender {
     }
 }
 
+/// [`GenericArrowDestination`] with [`ConnectorXOutError`] as the error a partition reports.
+pub type ArrowDestination = GenericArrowDestination<ConnectorXOutError>;
+
+/// [`GenericArrowPartitionWriter`] with [`ConnectorXOutError`] as the error a partition reports.
+pub type ArrowPartitionWriter = GenericArrowPartitionWriter<ConnectorXOutError>;
+
 /// Destination that sends Arrow record batches over a channel as partitions produce them.
-pub struct ArrowDestination {
+///
+/// `E` is the error a failed partition sends through that channel. [`ArrowDestination`] uses
+/// [`ConnectorXOutError`], which has a variant for every enabled source; another `E` keeps the
+/// stream independent of them.
+pub struct GenericArrowDestination<E> {
     schema: Vec<ArrowTypeSystem>,
     names: Vec<String>,
     arrow_schema: Arc<Schema>,
     batch_size: usize,
-    sender: Option<BatchSender>,
+    sender: Option<BatchSender<E>>,
     /// `None` once an error has been received: the partition writers then fail
     /// on their next send instead of buffering batches nobody will read.
-    receiver: Option<Receiver<Message>>,
+    receiver: Option<Receiver<Message<E>>>,
     decimal_params: Vec<Option<DecimalParams>>,
 }
 
-impl Default for ArrowDestination {
+impl<E> Default for GenericArrowDestination<E> {
     fn default() -> Self {
         let (tx, rx) = channel();
-        ArrowDestination {
+        GenericArrowDestination {
             schema: vec![],
             names: vec![],
             arrow_schema: Arc::new(Schema::empty()),
@@ -87,7 +106,7 @@ impl Default for ArrowDestination {
     }
 }
 
-impl ArrowDestination {
+impl<E> GenericArrowDestination<E> {
     /// Create an empty destination with the default batch size ([`RECORD_BATCH_SIZE`]).
     pub fn new() -> Self {
         Self::default()
@@ -96,7 +115,7 @@ impl ArrowDestination {
     /// Create an empty destination that sends batches of at most `batch_size` rows.
     pub fn new_with_batch_size(batch_size: usize) -> Self {
         let (tx, rx) = channel();
-        ArrowDestination {
+        GenericArrowDestination {
             schema: vec![],
             names: vec![],
             arrow_schema: Arc::new(Schema::empty()),
@@ -139,10 +158,10 @@ impl ArrowDestination {
     }
 }
 
-impl Destination for ArrowDestination {
+impl<E: Send + 'static> Destination for GenericArrowDestination<E> {
     const DATA_ORDERS: &'static [DataOrder] = &[DataOrder::ColumnMajor, DataOrder::RowMajor];
     type TypeSystem = ArrowTypeSystem;
-    type Partition<'a> = ArrowPartitionWriter;
+    type Partition<'a> = GenericArrowPartitionWriter<E>;
     type Error = ArrowDestinationError;
 
     fn needs_count(&self) -> bool {
@@ -196,7 +215,7 @@ impl Destination for ArrowDestination {
         let mut partitions = vec![];
         let sender = self.sender.take().unwrap();
         for _ in 0..counts {
-            partitions.push(ArrowPartitionWriter::new(
+            partitions.push(GenericArrowPartitionWriter::new(
                 self.schema.clone(),
                 Arc::clone(&self.arrow_schema),
                 self.batch_size,
@@ -213,9 +232,9 @@ impl Destination for ArrowDestination {
     }
 }
 
-impl ArrowDestination {
+impl<E> GenericArrowDestination<E> {
     /// Consume the destination and collect every remaining record batch, returning the first error.
-    #[throws(ConnectorXOutError)]
+    #[throws(E)]
     pub fn arrow(self) -> Vec<RecordBatch> {
         if self.sender.is_some() {
             // should not happen since it is dropped after partition
@@ -237,7 +256,7 @@ impl ArrowDestination {
     /// as soon as a partition fails. After an error the channel is closed, so
     /// later calls return `None` and the other partitions stop at their next
     /// batch boundary.
-    pub fn record_batch(&mut self) -> Option<Message> {
+    pub fn record_batch(&mut self) -> Option<Message<E>> {
         let msg = self.receiver.as_ref()?.recv().ok()?;
         if msg.is_err() {
             self.receiver = None;
@@ -261,8 +280,8 @@ impl ArrowDestination {
     }
 }
 
-/// Writer for one partition of an [`ArrowDestination`].
-pub struct ArrowPartitionWriter {
+/// Writer for one partition of a [`GenericArrowDestination`].
+pub struct GenericArrowPartitionWriter<E> {
     schema: Vec<ArrowTypeSystem>,
     builders: Option<Builders>,
     current_row: usize,
@@ -271,22 +290,22 @@ pub struct ArrowPartitionWriter {
     batch_size: usize,
     /// Rows the next builders reserve; see [`ARROW_INITIAL_CAPACITY`].
     capacity: usize,
-    sender: Option<BatchSender>,
+    sender: Option<BatchSender<E>>,
     decimal_params: Vec<Option<DecimalParams>>,
 }
 
 // unsafe impl Sync for ArrowPartitionWriter {}
 
-impl ArrowPartitionWriter {
+impl<E> GenericArrowPartitionWriter<E> {
     #[throws(ArrowDestinationError)]
     fn new(
         schema: Vec<ArrowTypeSystem>,
         arrow_schema: Arc<Schema>,
         batch_size: usize,
-        sender: BatchSender,
+        sender: BatchSender<E>,
         decimal_params: Vec<Option<DecimalParams>>,
     ) -> Self {
-        let mut pw = ArrowPartitionWriter {
+        let mut pw = GenericArrowPartitionWriter {
             schema,
             builders: None,
             current_row: 0,
@@ -342,7 +361,7 @@ impl ArrowPartitionWriter {
     /// Call this while the source's query is still alive: some drivers drain
     /// the remaining result set when the query is dropped (MySQL does), and
     /// the consumer should not have to wait for that.
-    pub fn send_error(&mut self, err: ConnectorXOutError) {
+    pub fn send_error(&mut self, err: E) {
         self.builders = None;
         if let Some(sender) = self.sender.take() {
             // The consumer may already be gone; nothing else to do then.
@@ -351,7 +370,7 @@ impl ArrowPartitionWriter {
     }
 }
 
-impl<'a> DestinationPartition<'a> for ArrowPartitionWriter {
+impl<'a, E: Send> DestinationPartition<'a> for GenericArrowPartitionWriter<E> {
     type TypeSystem = ArrowTypeSystem;
     type Error = ArrowDestinationError;
 
@@ -374,8 +393,9 @@ impl<'a> DestinationPartition<'a> for ArrowPartitionWriter {
     }
 }
 
-impl<'a, T> Consume<T> for ArrowPartitionWriter
+impl<'a, T, E> Consume<T> for GenericArrowPartitionWriter<E>
 where
+    E: Send,
     T: TypeAssoc<<Self as DestinationPartition<'a>>::TypeSystem> + ArrowAssoc,
 {
     type Error = ArrowDestinationError;

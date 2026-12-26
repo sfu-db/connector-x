@@ -1,3 +1,4 @@
+use crate::destinations::arrowstream::{GenericArrowDestination, GenericArrowPartitionWriter};
 use crate::errors::OutResult;
 use crate::prelude::*;
 use arrow::record_batch::RecordBatch;
@@ -14,22 +15,29 @@ pub fn set_global_num_thread(num: usize) {
     crate::thread_pool::set_num_threads(num);
 }
 
+/// [`GenericArrowBatchIter`] with [`ConnectorXOutError`] as the error.
+pub type ArrowBatchIter<S, TP> = GenericArrowBatchIter<S, TP, ConnectorXOutError>;
+
 /// The iterator that returns arrow in `RecordBatch`
-pub struct ArrowBatchIter<S, TP>
+///
+/// `E` is the error it yields when a partition fails. It needs `From<TP::Error>`, and must be the
+/// error type of the transport's [`GenericArrowDestination`].
+pub struct GenericArrowBatchIter<S, TP, E>
 where
     S: Source,
     TP: Transport<
         TSS = S::TypeSystem,
         TSD = ArrowStreamTypeSystem,
         S = S,
-        D = ArrowStreamDestination,
+        D = GenericArrowDestination<E>,
     >,
+    E: Send + 'static,
     <S as Source>::Partition: 'static,
     <S as Source>::TypeSystem: 'static,
     <TP as Transport>::Error: 'static,
 {
-    dst: ArrowStreamDestination,
-    dst_parts: Option<Vec<ArrowStreamPartitionWriter>>,
+    dst: GenericArrowDestination<E>,
+    dst_parts: Option<Vec<GenericArrowPartitionWriter<E>>>,
     src_parts: Option<Vec<S::Partition>>,
     dorder: DataOrder,
     src_schema: Vec<S::TypeSystem>,
@@ -38,25 +46,26 @@ where
     _phantom: PhantomData<TP>,
 }
 
-impl<S, TP> ArrowBatchIter<S, TP>
+impl<S, TP, E> GenericArrowBatchIter<S, TP, E>
 where
+    E: Send + 'static,
     S: Source,
     TP: Transport<
         TSS = S::TypeSystem,
         TSD = ArrowStreamTypeSystem,
         S = S,
-        D = ArrowStreamDestination,
+        D = GenericArrowDestination<E>,
     >,
 {
     /// Prepare the dispatcher for `queries` and return an iterator that has not started fetching yet.
     ///
     /// Unless `dst` was given a bound with
-    /// [`with_max_buffered_batches`](ArrowStreamDestination::with_max_buffered_batches), at most
+    /// [`with_max_buffered_batches`](GenericArrowDestination::with_max_buffered_batches), at most
     /// one finished batch per query waits for the consumer; the partitions pause until it
     /// catches up.
     pub fn new(
         src: S,
-        mut dst: ArrowStreamDestination,
+        mut dst: GenericArrowDestination<E>,
         origin_query: Option<String>,
         queries: &[CXQuery<String>],
     ) -> Result<Self, TP::Error> {
@@ -80,9 +89,16 @@ where
         })
     }
 
-    fn run(&mut self)
+    /// Return an empty record batch carrying the result schema, together with the column names.
+    pub fn get_schema(&self) -> (RecordBatch, &[String]) {
+        (self.dst.empty_batch(), self.dst.names())
+    }
+
+    /// Start fetching and writing the partitions in the background. Call this once, before
+    /// the first [`next`](Iterator::next).
+    pub fn prepare(&mut self)
     where
-        ConnectorXOutError: From<TP::Error>,
+        E: From<TP::Error>,
     {
         let src_schema = self.src_schema.clone();
         let dst_schema = self.dst_schema.clone();
@@ -178,18 +194,18 @@ where
     }
 }
 
-impl<S, TP> Iterator for ArrowBatchIter<S, TP>
+impl<S, TP, E> Iterator for GenericArrowBatchIter<S, TP, E>
 where
     S: Source,
     TP: Transport<
         TSS = S::TypeSystem,
         TSD = ArrowStreamTypeSystem,
         S = S,
-        D = ArrowStreamDestination,
+        D = GenericArrowDestination<E>,
     >,
-    ConnectorXOutError: From<TP::Error>,
+    E: From<TP::Error> + Send + 'static,
 {
-    type Item = OutResult<RecordBatch>;
+    type Item = Result<RecordBatch, E>;
 
     /// Yields the next batch, or the first error raised by a partition.
     ///
@@ -240,11 +256,13 @@ where
     ConnectorXOutError: From<TP::Error>,
 {
     fn get_schema(&self) -> (RecordBatch, &[String]) {
-        (self.dst.empty_batch(), self.dst.names())
+        // The inherent method, not this one.
+        Self::get_schema(self)
     }
 
     fn prepare(&mut self) {
-        self.run();
+        // The inherent method, not this one.
+        Self::prepare(self);
     }
 
     fn next_batch(&mut self) -> Option<OutResult<RecordBatch>> {
