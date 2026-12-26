@@ -307,6 +307,53 @@ fn text_column_with_blob_values() {
     assert_eq!(rb.column(1).as_binary::<i64>().value(1), &[0xff, 0x00]);
 }
 
+/// SQLite stores 5.00 in a DECIMAL column as the INTEGER 5, so the first value doesn't tell
+/// whether a DECIMAL or NUMERIC column has fractions.
+#[test]
+fn decimal_columns_with_fractions_are_floats() {
+    let db = TempDb::new(
+        "decimal",
+        "CREATE TABLE items (
+             id NUMERIC, price DECIMAL(10, 2), rate numeric, units DECIMAL(10, 2), day NUMERIC
+         );
+         INSERT INTO items VALUES
+             (9007199254740993, 5.00, NULL, 3, '2020-01-02'),
+             (2, 6.00, 1, NULL, '2020-01-03'),
+             (3, NULL, 2, 4.00, NULL),
+             (4, 5.50, 0.25, 5, 5);",
+    );
+    let floats = |rb: &RecordBatch, col: usize| -> Vec<Option<f64>> {
+        rb.column(col)
+            .as_primitive::<Float64Type>()
+            .iter()
+            .collect()
+    };
+
+    // The fraction is in the last row, or in the last partition.
+    for queries in [
+        vec!["SELECT * FROM items"],
+        vec![
+            "SELECT * FROM items WHERE rowid < 3",
+            "SELECT * FROM items WHERE rowid > 100",
+            "SELECT * FROM items WHERE rowid >= 3",
+        ],
+    ] {
+        let rb = read(&db, &queries);
+        assert_eq!(floats(&rb, 1), [Some(5.0), Some(6.0), None, Some(5.5)]);
+        assert_eq!(floats(&rb, 2), [None, Some(1.0), Some(2.0), Some(0.25)]);
+        // Only whole numbers: an integer column, with all its digits.
+        let ids = rb.column(0).as_primitive::<Int64Type>();
+        assert_eq!(ids.values(), &[9007199254740993, 2, 3, 4]);
+        let units = rb.column(3).as_primitive::<Int64Type>();
+        assert_eq!(
+            units.iter().collect::<Vec<_>>(),
+            [Some(3), None, Some(4), Some(5)]
+        );
+        // The first value is text.
+        assert_eq!(rb.column(4).as_string::<i32>().value(0), "2020-01-02");
+    }
+}
+
 /// A JSON column is read as text, even when every value is NULL (#488), and
 /// numbers stored in it come back as their text.
 #[test]

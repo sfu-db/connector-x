@@ -1,6 +1,7 @@
 # SQLite
 Since SQLite adopts a [dynamic type system](https://www.sqlite.org/datatype3.html), we infer type as follow:
 * If there is a declared type of the column, we derive the type using [column affinity rules](https://www.sqlite.org/datatype3.html#affname), code can be found [here](https://github.com/sfu-db/connector-x/blob/main/connectorx/src/sources/sqlite/typesystem.rs#L47).
+* If the declared type starts with `DECIMAL` or `NUMERIC`, we read the column as REAL if one of its values has a fraction and as INTEGER if all of them are whole numbers, because SQLite stores each number in such a column as one or the other. This reads the rows of the query up to the first fraction.
 * Otherwise we directly adopt the value's type in the first row of the result (in each partition), which results in INTEGER, REAL, TEXT and BLOB.
 * If the first row of the result is NULL in the partition, try next partition. Throw an error if first rows of all partitions are NULL for a column.
 

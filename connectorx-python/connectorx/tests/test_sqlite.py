@@ -456,3 +456,28 @@ def test_sqlite_partition_skips_null_keys(
         result = result.to_pandas()
     df = result.sort_values("v").reset_index(drop=True)
     assert df.values.tolist() == [[1, 10], [2, 20], [4, 40]]
+
+
+@pytest.mark.parametrize("return_type", ["pandas", "arrow", "polars"])
+def test_sqlite_decimal_column_starting_with_whole_number(
+    tmp_path, return_type: str
+) -> None:
+    # SQLite stores 5.00 in a DECIMAL column as the integer 5. The column used to be read as int64
+    # and the read failed at the first price with a fraction.
+    import sqlite3
+
+    db = tmp_path / "decimal.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE items (price DECIMAL(10, 2), discount NUMERIC)")
+        conn.executemany(
+            "INSERT INTO items VALUES (?, ?)", [(5.0, 1), (5.5, None), (12.99, 0.25)]
+        )
+    df = read_sql(
+        f"sqlite://{db}", "SELECT price, discount FROM items", return_type=return_type
+    )
+    if return_type != "pandas":
+        df = df.to_pandas()
+    expected = pd.DataFrame(
+        {"price": [5.0, 5.5, 12.99], "discount": [1.0, np.nan, 0.25]}
+    )
+    assert_frame_equal(df, expected)
