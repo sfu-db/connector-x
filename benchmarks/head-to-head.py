@@ -7,6 +7,9 @@ Usage:
   python head-to-head.py bench --url URL --table SCHEMA.TABLE [--repeat 5] [--json out.json]
   python head-to-head.py run --url URL --table SCHEMA.TABLE --tool TOOL --ret RET [--partitions N]
 
+ConnectorX partitions on l_orderkey by default; --partition-on ctid splits a Postgres table by
+pages instead, with no index or MIN/MAX query.
+
 The database comes from the URL scheme: postgresql:// or mysql://.
 
 Workloads: scan (SELECT * FROM table, the default) and join (lineitem JOIN orders, run by the
@@ -31,7 +34,7 @@ import sys
 import time
 from urllib.parse import urlsplit
 
-PARTITION_COL = "l_orderkey"
+PARTITION_COL = "l_orderkey"  # default for --partition-on; "ctid" splits Postgres tables by pages
 CHECK_COL = "l_extendedprice"
 
 # "join" workload: a join the server executes, returning a large result (about 57% of lineitem).
@@ -84,14 +87,22 @@ def adbc_connect(url: str):
     return adbc_driver_postgresql.dbapi.connect(url)
 
 
-def read(tool: str, ret: str, url: str, table: str, partitions: int, workload: str = "scan"):
+def read(
+    tool: str,
+    ret: str,
+    url: str,
+    table: str,
+    partitions: int,
+    workload: str = "scan",
+    partition_on: str = PARTITION_COL,
+):
     query, duck_query = queries(workload, table)
     if tool == "cx":
         import connectorx as cx
 
         kwargs = {}
         if partitions > 1:
-            kwargs = dict(partition_on=PARTITION_COL, partition_num=partitions)
+            kwargs = dict(partition_on=partition_on, partition_num=partitions)
         if ret == "stream":
             reader = cx.read_sql(url, query, return_type="arrow_stream", **kwargs)
             return consume(reader)
@@ -189,7 +200,9 @@ def cmd_run(args) -> None:
 
     base = peak_rss_mb()
     start = time.perf_counter()
-    result = read(args.tool, args.ret, args.url, args.table, args.partitions, args.workload)
+    result = read(
+        args.tool, args.ret, args.url, args.table, args.partitions, args.workload, args.partition_on
+    )
     seconds = time.perf_counter() - start
     peak = peak_rss_mb()
     out = summarize(result)
@@ -221,7 +234,7 @@ def cmd_bench(args) -> None:
                 proc = subprocess.run(
                     [sys.executable, __file__, "run", "--url", args.url, "--table", args.table,
                      "--tool", tool, "--ret", ret, "--partitions", str(parts),
-                     "--workload", args.workload],
+                     "--workload", args.workload, "--partition-on", args.partition_on],
                     capture_output=True, text=True,
                 )
                 if proc.returncode != 0:
@@ -265,6 +278,8 @@ def main() -> None:
         p = sub.add_parser(name)
         p.add_argument("--url", required=True)
         p.add_argument("--table", required=True)
+        p.add_argument("--partition-on", default=PARTITION_COL,
+                       help=f"ConnectorX partition column (default {PARTITION_COL}; 'ctid' for Postgres pages)")
         p.add_argument("--workload", choices=["scan", "join"], default="scan",
                        help="scan: SELECT * FROM table; join: lineitem JOIN orders on the server")
     run = sub.choices["run"]
