@@ -2,6 +2,7 @@
 
 mod connection;
 mod copy_binary;
+mod csv_rows;
 mod errors;
 mod interval;
 mod pgpass;
@@ -12,6 +13,7 @@ mod typesystem;
 pub use self::errors::PostgresSourceError;
 pub use cidr_02::IpInet;
 pub use connection::rewrite_tls_args;
+pub use csv_rows::CsvRows;
 pub use interval::PgInterval;
 pub use pgvector::{Bit, HalfVector, SparseVector, Vector};
 pub use typesystem::{PostgresTypePairs, PostgresTypeSystem, Wkb};
@@ -810,7 +812,7 @@ where
             .copy_out(&*query)?; // unless reading the data, it seems like issue the query is fast
         let iter = ReaderBuilder::new()
             .has_headers(false)
-            .from_reader(reader)
+            .from_reader(CsvRows::new(reader, self.schema.len()))
             .into_records();
 
         PostgresCSVSourceParser::new(iter, &self.schema)
@@ -1196,7 +1198,7 @@ impl Produce<'_, Option<HashMap<String, Option<String>>>>
 
 /// Parser for `COPY ... TO STDOUT (FORMAT csv)` output.
 pub struct PostgresCSVSourceParser<'a> {
-    iter: StringRecordsIntoIter<CopyOutReader<'a>>,
+    iter: StringRecordsIntoIter<CsvRows<CopyOutReader<'a>>>,
     rowbuf: Vec<StringRecord>,
     ncols: usize,
     current_col: usize,
@@ -1207,7 +1209,7 @@ pub struct PostgresCSVSourceParser<'a> {
 impl<'a> PostgresCSVSourceParser<'a> {
     /// Wrap a CSV copy stream.
     pub fn new(
-        iter: StringRecordsIntoIter<CopyOutReader<'a>>,
+        iter: StringRecordsIntoIter<CsvRows<CopyOutReader<'a>>>,
         schema: &[PostgresTypeSystem],
     ) -> Self {
         Self {

@@ -1567,6 +1567,26 @@ def test_postgres_json_operators(postgres_url: str, return_type: str) -> None:
     assert list(get_meta(postgres_url, query).columns) == ["test_int4", "product", "qty"]
 
 
+@pytest.mark.parametrize("protocol", ["binary", "csv", "cursor", "simple"])
+def test_postgres_one_column_keeps_null_rows(postgres_url: str, protocol: str) -> None:
+    def read(query: str, **kwargs) -> list:
+        df = read_sql(postgres_url, query, protocol=protocol, **kwargs)
+        table = read_sql(postgres_url, query, protocol=protocol, return_type="arrow", **kwargs)
+        values = [None if pd.isna(v) else v for v in df.iloc[:, 0]]
+        assert table.column(0).to_pylist() == values
+        return values
+
+    assert read("SELECT * FROM (VALUES (NULL), (1), (NULL), (2), (NULL)) AS t (x)") == [
+        None, 1, None, 2, None
+    ]
+    assert read("SELECT NULL::int AS x") == [None]
+    text = "SELECT * FROM (VALUES ('a'), (NULL), (E'\\n\\n\"\\n\\n'), (NULL)) AS t (x)"
+    assert read(text) == ["a", None, '\n\n"\n\n', None]
+    # more rows than one buffer of the parser or the connection holds
+    many = read("SELECT CASE WHEN i % 3 = 0 THEN i END AS x FROM generate_series(1, 100000) AS i")
+    assert many == [i if i % 3 == 0 else None for i in range(1, 100001)]
+
+
 INTERVALS = [
     "1 year 2 mons 3 days 04:05:06.789",
     "-1 years -2 mons +3 days -04:05:06",
