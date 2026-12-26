@@ -102,6 +102,18 @@ pub struct BigQuerySource {
     schema: Vec<BigQueryTypeSystem>,
 }
 
+/// The file named by a URL path: percent-decoded and, on Windows, without the
+/// slash in front of a drive letter (`/C:/key.json`).
+fn key_file_path(path: &str, windows: bool) -> Result<String, std::string::FromUtf8Error> {
+    let path = urlencoding::decode(path)?.into_owned();
+    let drive = matches!(path.as_bytes(), [b'/', letter, b':', ..] if letter.is_ascii_alphabetic());
+    Ok(if windows && drive {
+        path[1..].to_string()
+    } else {
+        path
+    })
+}
+
 impl BigQuerySource {
     /// Connect to BigQuery.
     ///
@@ -114,7 +126,8 @@ impl BigQuerySource {
     #[throws(BigQuerySourceError)]
     pub fn new(rt: Arc<Runtime>, conn: &str) -> Self {
         let url = Url::parse(conn)?;
-        let sa_key_path = url.path();
+        let sa_key_path = key_file_path(url.path(), cfg!(windows)).map_err(anyhow::Error::from)?;
+        let sa_key_path = sa_key_path.as_str();
         let (client, project_id) = if sa_key_path.is_empty() {
             let project_id = adc_project_id(&url, std::env::var("GOOGLE_CLOUD_PROJECT").ok())?;
             let client =
@@ -1624,6 +1637,25 @@ mod tests {
                 .unwrap();
         assert_eq!(routed.conn.path(), "");
         assert_eq!(adc_project_id(&routed.conn, None).unwrap(), "p");
+    }
+
+    #[test]
+    fn a_key_file_path_is_decoded_and_keeps_its_drive_letter() {
+        let path =
+            |conn: &str, windows| key_file_path(Url::parse(conn).unwrap().path(), windows).unwrap();
+        for conn in [
+            "bigquery:///C:/keys/key.json",
+            "bigquery:///C%3A%2Fkeys%2Fkey.json",
+        ] {
+            assert_eq!(path(conn, true), "C:/keys/key.json", "{conn}");
+        }
+        assert_eq!(
+            path("bigquery:///tmp/my keys/k.json", true),
+            "/tmp/my keys/k.json"
+        );
+        assert_eq!(path("bigquery:///C:/k.json", false), "/C:/k.json");
+        assert_eq!(path("bigquery:///tmp/k.json", false), "/tmp/k.json");
+        assert_eq!(path("bigquery://?project_id=p", true), "");
     }
 
     /// `jobs.query` gave up waiting: no schema yet, only the job to poll.
