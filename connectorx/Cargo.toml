@@ -71,7 +71,7 @@ rusqlite = { version = "0.37", features = [
   "chrono",
   "bundled",
 ], optional = true }
-rust_decimal = { version = "1", features = ["db-postgres"], optional = true }
+rust_decimal = { version = "1", optional = true }
 rust_decimal_macros = { version = "1", optional = true }
 tiberius = { version = "0.7", features = [
   "rust_decimal",
@@ -182,6 +182,7 @@ src_postgres = [
   "hex",
   "uuid",
   "rust_decimal",
+  "rust_decimal/db-postgres",
   "rust_decimal_macros",
   "num-traits",
   "r2d2",
