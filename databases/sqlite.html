@@ -446,6 +446,7 @@
 <p>Since SQLite adopts a <a class="reference external" href="https://www.sqlite.org/datatype3.html">dynamic type system</a>, we infer type as follow:</p>
 <ul class="simple">
 <li><p>If there is a declared type of the column, we derive the type using <a class="reference external" href="https://www.sqlite.org/datatype3.html#affname">column affinity rules</a>, code can be found <a class="reference external" href="https://github.com/sfu-db/connector-x/blob/main/connectorx/src/sources/sqlite/typesystem.rs#L47">here</a>.</p></li>
+<li><p>If the declared type starts with <code class="docutils literal notranslate"><span class="pre">DECIMAL</span></code> or <code class="docutils literal notranslate"><span class="pre">NUMERIC</span></code>, we read the column as REAL if one of its values has a fraction and as INTEGER if all of them are whole numbers, because SQLite stores each number in such a column as one or the other. This reads the rows of the query up to the first fraction.</p></li>
 <li><p>Otherwise we directly adopt the value’s type in the first row of the result (in each partition), which results in INTEGER, REAL, TEXT and BLOB.</p></li>
 <li><p>If the first row of the result is NULL in the partition, try next partition. Throw an error if first rows of all partitions are NULL for a column.</p></li>
 </ul>
