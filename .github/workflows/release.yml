@@ -35,7 +35,7 @@ jobs:
       - name: Install tools
         run: |
           yum install -y epel-release
-          yum install -y mysql-devel postgresql-devel freetds-devel krb5-libs clang-devel libffi-devel
+          yum install -y krb5-libs clang-devel
           yum install -y openssl3-devel bison libverto-libev
 
       - name: Build portable Kerberos libraries
@@ -94,10 +94,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ankane/setup-mysql@v1
-        with:
-          mysql-version: 8
-
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
@@ -138,10 +134,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ankane/setup-mysql@v1
-        with:
-          mysql-version: 8
-
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
@@ -173,6 +165,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libkrb5-dev libclang-dev
 
       - uses: PyO3/maturin-action@v1
         with:
