@@ -81,6 +81,8 @@ macro_rules! impl_postgres_transport {
                 { BoolArray[Vec<Option<bool>>]       => BoolArray[Vec<Option<bool>>]           | conversion auto   }
                 { VarcharArray[Vec<Option<String>>]  => Utf8Array[Vec<Option<String>>]         | conversion auto   }
                 { TextArray[Vec<Option<String>>]     => Utf8Array[Vec<Option<String>>]         | conversion none   }
+                { JSONArray[Vec<Option<Value>>]      => Utf8Array[Vec<Option<String>>]         | conversion option }
+                { JSONBArray[Vec<Option<Value>>]     => Utf8Array[Vec<Option<String>>]         | conversion none   }
                 { DateArray[Vec<Option<NaiveDate>>] => Date32Array[Vec<Option<NaiveDate>>]     | conversion auto   }
                 { Int2Array[Vec<Option<i16>>]        => Int16Array[Vec<Option<i16>>]           | conversion auto   }
                 { Int4Array[Vec<Option<i32>>]        => Int32Array[Vec<Option<i32>>]           | conversion auto   }
@@ -165,6 +167,14 @@ impl<P, C> TypeConversion<Decimal, f64> for PostgresArrowTransport<P, C> {
 impl<P, C> TypeConversion<Value, String> for PostgresArrowTransport<P, C> {
     fn convert(val: Value) -> String {
         val.to_string()
+    }
+}
+
+impl<P, C> TypeConversion<Vec<Option<Value>>, Vec<Option<String>>>
+    for PostgresArrowTransport<P, C>
+{
+    fn convert(val: Vec<Option<Value>>) -> Vec<Option<String>> {
+        val.into_iter().map(|v| v.map(Self::convert)).collect()
     }
 }
 

@@ -1303,6 +1303,50 @@ pub fn verify_arrow_type_results(result: Vec<RecordBatch>, protocol: &str) {
         ])));
 }
 
+#[test]
+fn test_postgres_json_arrays_arrow() {
+    let dburl = test_db::postgres_url();
+    let rows = r#"
+        (VALUES
+            (1, ARRAY['{ "a": 1 }', NULL, 'null', '"null"', '"ünï,{x},\"q\",\\"', '[1, true]']::json[]),
+            (2, ARRAY[]::json[]),
+            (3, NULL::json[]),
+            (4, ARRAY[NULL]::json[])
+        ) AS t(id, v) ORDER BY id
+    "#;
+    let mut builder = LargeListBuilder::new(StringBuilder::new());
+    builder.append_value([
+        Some(r#"{"a":1}"#),
+        None,
+        Some("null"),
+        Some(r#""null""#),
+        Some(r#""ünï,{x},\"q\",\\""#),
+        Some("[1,true]"),
+    ]);
+    builder.append_value::<[Option<&str>; 0], &str>([]);
+    builder.append_null();
+    builder.append_value([None::<&str>]);
+    let expected = builder.finish();
+
+    for protocol in ["binary", "csv", "cursor", "simple"] {
+        let conn = parse_source(&dburl, Some(protocol)).unwrap();
+        for pg_type in ["json", "jsonb"] {
+            let query = format!("SELECT id, v::{pg_type}[] AS arr FROM {rows}");
+            let result = get_arrow(&conn, None, &[CXQuery::naked(query)], None)
+                .unwrap_or_else(|e| panic!("{protocol}, {pg_type}: {e}"))
+                .arrow()
+                .unwrap();
+            assert_eq!(result.len(), 1, "{protocol}, {pg_type}");
+            let array = result[0]
+                .column(1)
+                .as_any()
+                .downcast_ref::<LargeListArray>()
+                .unwrap();
+            assert_eq!(array, &expected, "{protocol}, {pg_type}");
+        }
+    }
+}
+
 fn verfiy_pgvector_results(result: Vec<RecordBatch>, _protocol: &str) {
     let rb = &result[0];
     let mut col = 0;

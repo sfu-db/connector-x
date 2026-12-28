@@ -1550,6 +1550,44 @@ def test_postgres_text_array_columns_pandas(postgres_url: str, protocol: str) ->
     assert df["test_textarray"].tolist() == values
 
 
+@pytest.mark.parametrize("protocol", ["binary", "csv", "cursor", "simple"])
+@pytest.mark.parametrize("return_type", ["pandas", "arrow"])
+def test_postgres_json_arrays(
+    postgres_url: str, protocol: str, return_type: str
+) -> None:
+    columns = "id, v AS json_array, v::jsonb[] AS jsonb_array"
+    if protocol != "simple":
+        columns += ", v[1] AS json_scalar, (v::jsonb[])[1] AS jsonb_scalar"
+    query = "SELECT " + columns + r"""
+    FROM (VALUES
+        (1, ARRAY['{ "a": 1 }', NULL, 'null', '"null"', '"ünï,{x},\"q\",\\"', '[1, true]']::json[]),
+        (2, ARRAY[]::json[]),
+        (3, NULL::json[]),
+        (4, ARRAY[NULL]::json[])
+    ) AS t(id, v) ORDER BY id
+    """
+    expected = [
+        ['{"a":1}', None, "null", '"null"', r'"ünï,{x},\"q\",\\"', "[1,true]"],
+        [],
+        None,
+        [None],
+    ]
+    result = read_sql(postgres_url, query, protocol=protocol, return_type=return_type)
+    for name in ("json", "jsonb"):
+        array = result[f"{name}_array"]
+        if return_type == "arrow":
+            import pyarrow as pa
+
+            assert array.type == pa.large_list(pa.string())
+            assert array.to_pylist() == expected
+        else:
+            assert array.dtype == "object"
+            assert array.tolist() == expected
+        if protocol != "simple":
+            scalar = result[f"{name}_scalar"][0]
+            assert expected[0][0] == (scalar.as_py() if return_type == "arrow" else scalar)
+
+
 # JSON operators used to break the query rewrites (#121).
 @pytest.mark.parametrize("return_type", ["pandas", "arrow"])
 def test_postgres_json_operators(postgres_url: str, return_type: str) -> None:
