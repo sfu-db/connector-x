@@ -503,3 +503,80 @@ fn test_postgres_intarray_arrow() {
             .eq(&val));
     }
 }
+
+/// A small result must not pin builder buffers sized for a full `RECORD_BATCH_SIZE` batch (#196).
+#[test]
+fn small_result_does_not_pin_full_batch_buffers() {
+    let schema = [DummyTypeSystem::I64(true), DummyTypeSystem::String(true)];
+    let queries = [CXQuery::naked(format!("1,{}", schema.len()))];
+    let mut destination = ArrowDestination::new();
+    let dispatcher = Dispatcher::<_, _, DummyArrowTransport>::new(
+        DummySource::new(&["a", "b"], &schema),
+        &mut destination,
+        &queries,
+        None,
+    );
+    dispatcher.run().expect("run dispatcher");
+
+    let records: Vec<RecordBatch> = destination.arrow().unwrap();
+    let rows: usize = records.iter().map(|r| r.num_rows()).sum();
+    assert_eq!(rows, 1);
+    let bytes: usize = records.iter().map(|r| r.get_array_memory_size()).sum();
+    // A full batch of i64 alone is RECORD_BATCH_SIZE * 8 bytes.
+    assert!(
+        bytes < RECORD_BATCH_SIZE,
+        "a 1-row result holds {bytes} bytes of Arrow buffers"
+    );
+}
+
+/// `date[]` columns become `LargeList<Date32>` with every protocol (#547).
+#[test]
+fn test_postgres_datearray_arrow() {
+    use arrow::array::{Array, Date32Array};
+
+    let _ = env_logger::builder().is_test(true).try_init();
+    let query = "SELECT * FROM (VALUES \
+        (1, ARRAY['2024-02-29', '1970-01-01', NULL]::date[]), \
+        (2, ARRAY[]::date[]), \
+        (3, NULL::date[]), \
+        (4, ARRAY['1969-12-31']::date[])) AS t(id, d) ORDER BY id";
+    let days = |y, m, d| {
+        (chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap()
+            - chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap())
+        .num_days() as i32
+    };
+    let expected: Vec<Option<Vec<Option<i32>>>> = vec![
+        Some(vec![Some(days(2024, 2, 29)), Some(0), None]),
+        Some(vec![]),
+        None,
+        Some(vec![Some(-1)]),
+    ];
+
+    for protocol in ["binary", "csv", "cursor", "simple"] {
+        let mut source_conn = SourceConn::try_from(test_db::postgres_url().as_str()).unwrap();
+        source_conn.set_protocol(protocol);
+        let destination =
+            get_arrow(&source_conn, None, &[CXQuery::naked(query)], None).expect(protocol);
+        let records = destination.arrow().unwrap();
+        let got: Vec<Option<Vec<Option<i32>>>> = records
+            .iter()
+            .flat_map(|rb| {
+                let list = rb
+                    .column(1)
+                    .as_any()
+                    .downcast_ref::<LargeListArray>()
+                    .unwrap();
+                (0..list.len())
+                    .map(|i| {
+                        (!list.is_null(i)).then(|| {
+                            let items = list.value(i);
+                            let items = items.as_any().downcast_ref::<Date32Array>().unwrap();
+                            items.iter().collect()
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(got, expected, "protocol {protocol}");
+    }
+}

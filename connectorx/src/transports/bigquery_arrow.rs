@@ -13,14 +13,18 @@ use crate::{
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use thiserror::Error;
 
+/// Errors raised while moving data from the BigQuery source to the Arrow destination.
 #[derive(Error, Debug)]
 pub enum BigQueryArrowTransportError {
+    /// Error from the BigQuery source.
     #[error(transparent)]
     Source(#[from] BigQuerySourceError),
 
+    /// Error from the Arrow destination.
     #[error(transparent)]
     Destination(#[from] ArrowDestinationError),
 
+    /// Generic ConnectorX error.
     #[error(transparent)]
     ConnectorX(#[from] crate::errors::ConnectorXError),
 }
@@ -48,6 +52,10 @@ impl_transport!(
         { Datetime[NaiveDateTime]    => Date64Micro[NaiveDateTimeWrapperMicro] | conversion option }
         { Time[NaiveTime]            => Time64Micro[NaiveTimeWrapperMicro]     | conversion option }
         { Timestamp[DateTime<Utc>]   => DateTimeTzMicro[DateTimeWrapperMicro]  | conversion option }
+        { BoolArray[Vec<Option<bool>>]     => BoolArray[Vec<Option<bool>>]     | conversion auto }
+        { Int64Array[Vec<Option<i64>>]     => Int64Array[Vec<Option<i64>>]     | conversion auto }
+        { Float64Array[Vec<Option<f64>>]   => Float64Array[Vec<Option<f64>>]   | conversion auto }
+        { StringArray[Vec<Option<String>>] => Utf8Array[Vec<Option<String>>]   | conversion auto }
     }
 );
 

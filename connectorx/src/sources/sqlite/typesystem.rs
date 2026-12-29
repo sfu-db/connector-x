@@ -4,17 +4,28 @@ use fehler::{throw, throws};
 use rusqlite::types::Type;
 use std::convert::TryFrom;
 
+/// Column types of the SQLite source. The `bool` is `true` when the column is nullable.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum SQLiteTypeSystem {
+    /// Declared `BOOLEAN` or `BOOL`, read as `bool`.
     Bool(bool),
+    /// Integer column (declared type contains `INT`, or `INTEGER` storage class), read as `i64`.
     Int8(bool),
+    /// Declared `INT4`, read as `i32`.
     Int4(bool),
+    /// Declared `INT2`, read as `i16`.
     Int2(bool),
+    /// Floating-point column (`REAL` affinity), read as `f64`.
     Real(bool),
+    /// Text column (`TEXT` affinity), read as `Box<str>`.
     Text(bool),
+    /// Declared `DATE`, read as `NaiveDate`.
     Date(bool),
+    /// Declared `TIME`, read as `NaiveTime`.
     Time(bool),
+    /// Declared `DATETIME` or `TIMESTAMP`, read as `NaiveDateTime`.
     Timestamp(bool),
+    /// Blob column (`BLOB` affinity), read as `Vec<u8>`.
     Blob(bool),
 }
 
@@ -68,6 +79,9 @@ impl TryFrom<(Option<&str>, Type)> for SQLiteTypeSystem {
                     "date" => Date(true),
                     "time" => Time(true),
                     "datetime" | "timestamp" => Timestamp(true),
+                    // JSON is stored as text, but its NUMERIC affinity matches none of the
+                    // rules below, so an all-NULL JSON column had no type to infer (#488).
+                    "json" => Text(true),
                     _ if decl_type.contains("int") => Int8(true),
                     _ if decl_type.contains("char")
                         || decl_type.contains("clob")

@@ -11,12 +11,17 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use connectorx::{
+    arrow_batch_iter::ArrowBatchIter,
     destinations::arrow::ArrowDestination,
+    errors::OutResult,
+    partition::{get_col_range, partition, PartitionQuery},
     prelude::*,
+    source_router::parse_source,
     sources::mysql::{BinaryProtocol, MySQLSource, TextProtocol},
     sql::CXQuery,
-    transports::MySQLArrowTransport,
+    transports::{MySQLArrowStreamTransport, MySQLArrowTransport, MySQLArrowTransportError},
 };
+use r2d2_mysql::mysql::{prelude::Queryable, Conn, Opts};
 
 #[test]
 fn test_mysql() {
@@ -166,6 +171,157 @@ fn test_mysql_partitioned_pre_execution_queries() {
 
     assert_eq!(result_map.get("max_execution_time"), Some(&2151u64));
     assert_eq!(result_map.get("wait_timeout"), Some(&2252u64));
+}
+
+const MYSQL_READ_UNCOMMITTED: &str = "SET SESSION TRANSACTION ISOLATION LEVEL READ UNCOMMITTED";
+
+/// Connects directly, retrying while the test container restarts.
+fn mysql_conn(dburl: &str) -> Conn {
+    let opts = Opts::from_url(dburl).unwrap();
+    let mut attempts = 0;
+    loop {
+        match Conn::new(opts.clone()) {
+            Ok(conn) => return conn,
+            Err(e) if attempts < 60 => {
+                attempts += 1;
+                eprintln!("mysql not ready yet: {e}");
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            Err(e) => panic!("cannot connect to mysql: {e}"),
+        }
+    }
+}
+
+/// Creates `table` with ids 1..=10 and returns a connection holding an uncommitted row 100.
+fn mysql_table_with_uncommitted_row(dburl: &str, table: &str) -> Conn {
+    let mut conn = mysql_conn(dburl);
+    conn.query_drop(format!("DROP TABLE IF EXISTS {table}"))
+        .unwrap();
+    conn.query_drop(format!("CREATE TABLE {table} (id INT PRIMARY KEY)"))
+        .unwrap();
+    conn.query_drop(format!(
+        "INSERT INTO {table} VALUES (1), (2), (3), (4), (5), (6), (7), (8), (9), (10)"
+    ))
+    .unwrap();
+    conn.query_drop("START TRANSACTION").unwrap();
+    conn.query_drop(format!("INSERT INTO {table} VALUES (100)"))
+        .unwrap();
+    conn
+}
+
+#[test]
+fn test_mysql_pre_execution_queries_partition_range() {
+    let _ = env_logger::builder().is_test(true).try_init();
+
+    let dburl = test_db::mysql_url();
+    let table = "cx_pre_exec_range";
+    let mut writer = mysql_table_with_uncommitted_row(&dburl, table);
+
+    let source_conn = parse_source(&dburl, None).unwrap();
+    let query = format!("select * from {table}");
+    let pre_execution_queries = [String::from(MYSQL_READ_UNCOMMITTED)];
+
+    assert_eq!(get_col_range(&source_conn, &query, "id").unwrap(), (1, 10));
+
+    let part = PartitionQuery::new(&query, "id", None, None, 2)
+        .with_pre_execution_queries(Some(&pre_execution_queries));
+    let queries = partition(&part, &source_conn).unwrap();
+    assert_eq!(queries.len(), 2);
+    // The last partition is open-ended (#1237), so the range shows in the split point: halfway
+    // to the uncommitted id 100 is 51, where the committed ids alone would give 6.
+    assert!(
+        queries[0].as_str().ends_with("CXTMPTAB_PART.id < 51")
+            && queries[1]
+                .as_str()
+                .ends_with("WHERE 51 <= CXTMPTAB_PART.id"),
+        "the range should extend to the uncommitted id 100: {queries:?}"
+    );
+
+    writer.query_drop("ROLLBACK").unwrap();
+}
+
+#[test]
+fn test_mysql_pre_execution_queries_all_connections() {
+    let _ = env_logger::builder().is_test(true).try_init();
+
+    let dburl = test_db::mysql_url();
+    let table = "cx_pre_exec_all";
+    let mut writer = mysql_table_with_uncommitted_row(&dburl, table);
+
+    let source_conn = parse_source(&dburl, None).unwrap();
+    let origin_query = format!("select * from {table}");
+    let pre_execution_queries = [String::from(MYSQL_READ_UNCOMMITTED)];
+    let part = PartitionQuery::new(&origin_query, "id", None, None, 2)
+        .with_pre_execution_queries(Some(&pre_execution_queries));
+    let queries = partition(&part, &source_conn).unwrap();
+
+    let builder = MySQLSource::<BinaryProtocol>::new(&dburl, 2).unwrap();
+    let mut destination = ArrowDestination::new();
+    let mut dispatcher = Dispatcher::<_, _, MySQLArrowTransport<BinaryProtocol>>::new(
+        builder,
+        &mut destination,
+        &queries,
+        Some(origin_query),
+    );
+    dispatcher.set_pre_execution_queries(Some(&pre_execution_queries));
+    dispatcher.run().unwrap();
+
+    let nrows: usize = destination
+        .arrow()
+        .unwrap()
+        .iter()
+        .map(|batch| batch.num_rows())
+        .sum();
+    assert_eq!(nrows, 11);
+
+    writer.query_drop("ROLLBACK").unwrap();
+}
+
+#[test]
+fn test_mysql_pre_execution_queries_metadata() {
+    let _ = env_logger::builder().is_test(true).try_init();
+
+    let dburl = test_db::mysql_url();
+    let mut conn = mysql_conn(&dburl);
+    conn.query_drop("CREATE DATABASE IF NOT EXISTS cx_pre_exec_db")
+        .unwrap();
+    conn.query_drop("DROP TABLE IF EXISTS cx_pre_exec_db.only_here")
+        .unwrap();
+    conn.query_drop("CREATE TABLE cx_pre_exec_db.only_here (id INT)")
+        .unwrap();
+    conn.query_drop("INSERT INTO cx_pre_exec_db.only_here VALUES (1), (2), (3)")
+        .unwrap();
+
+    // The metadata connection must run the pre-execution query too.
+    let pre_execution_queries = [String::from("USE cx_pre_exec_db")];
+    let mut source = MySQLSource::<BinaryProtocol>::new(&dburl, 2).unwrap();
+    source.set_queries(&[CXQuery::naked("select * from only_here")]);
+    source.set_pre_execution_queries(Some(&pre_execution_queries));
+    source.fetch_metadata().unwrap();
+    assert_eq!(source.names(), vec![String::from("id")]);
+}
+
+#[test]
+fn test_mysql_pre_execution_queries_result_rows() {
+    let _ = env_logger::builder().is_test(true).try_init();
+
+    let dburl = test_db::mysql_url();
+    let mut conn = mysql_conn(&dburl);
+    conn.query_drop("CREATE DATABASE IF NOT EXISTS cx_pre_exec_rows_db")
+        .unwrap();
+    conn.query_drop("DROP TABLE IF EXISTS cx_pre_exec_rows_db.only_here")
+        .unwrap();
+    conn.query_drop("CREATE TABLE cx_pre_exec_rows_db.only_here (id INT)")
+        .unwrap();
+    conn.query_drop("INSERT INTO cx_pre_exec_rows_db.only_here VALUES (1), (2), (3)")
+        .unwrap();
+
+    // The row count connection must run the pre-execution queries too.
+    let pre_execution_queries = [String::from("USE cx_pre_exec_rows_db")];
+    let mut source = MySQLSource::<BinaryProtocol>::new(&dburl, 2).unwrap();
+    source.set_origin_query(Some(String::from("select * from only_here")));
+    source.set_pre_execution_queries(Some(&pre_execution_queries));
+    assert_eq!(source.result_rows().unwrap(), Some(3));
 }
 
 pub fn verify_arrow_results(result: Vec<RecordBatch>) {
@@ -428,7 +584,10 @@ fn assert_str_collation_schema(result: &[RecordBatch]) {
 
 /// Run a single naked query through the Arrow transport using either the
 /// binary or text protocol.
-fn run_mysql_query(query: &str, binary: bool) -> Vec<RecordBatch> {
+fn try_run_mysql_query(
+    query: &str,
+    binary: bool,
+) -> Result<Vec<RecordBatch>, MySQLArrowTransportError> {
     let _ = env_logger::builder().is_test(true).try_init();
     let dburl = test_db::mysql_url();
     let queries = [CXQuery::naked(query)];
@@ -442,8 +601,7 @@ fn run_mysql_query(query: &str, binary: bool) -> Vec<RecordBatch> {
             &queries,
             None,
         )
-        .run()
-        .unwrap();
+        .run()?;
     } else {
         let builder = MySQLSource::<TextProtocol>::new(&dburl, 1).unwrap();
         Dispatcher::<_, _, MySQLArrowTransport<TextProtocol>>::new(
@@ -452,11 +610,14 @@ fn run_mysql_query(query: &str, binary: bool) -> Vec<RecordBatch> {
             &queries,
             None,
         )
-        .run()
-        .unwrap();
+        .run()?;
     }
 
-    destination.arrow().unwrap()
+    Ok(destination.arrow()?)
+}
+
+fn run_mysql_query(query: &str, binary: bool) -> Vec<RecordBatch> {
+    try_run_mysql_query(query, binary).unwrap()
 }
 
 #[test]
@@ -696,5 +857,91 @@ fn test_mysql_long_unsigned() {
             .downcast_ref::<UInt32Array>()
             .unwrap()
             .eq(&UInt32Array::from(vec![0u32, 4294967295])));
+    }
+}
+
+/// Values in `test_unconvertible` are valid in MySQL but cannot be represented
+/// by the Rust type the column maps to (see `scripts/mysql.sql`). The
+/// conversion must surface as an error, not as a panic inside the driver
+/// (#476, #268).
+const UNCONVERTIBLE_COLUMNS: [&str; 5] = [
+    "test_date",
+    "test_datetime",
+    "test_time_negative",
+    "test_time_over_24h",
+    "test_decimal_wide",
+];
+
+#[test]
+fn test_mysql_unconvertible_value_is_error() {
+    for binary in [true, false] {
+        for col in UNCONVERTIBLE_COLUMNS {
+            let query = format!("select {} from test_unconvertible", col);
+            let msg = try_run_mysql_query(&query, binary).unwrap_err().to_string();
+            assert!(
+                msg.contains("Cannot produce a")
+                    && msg.contains(&format!("column `{}`", col))
+                    && !msg.contains("Option<"),
+                "{} (binary={}): unexpected error message: {}",
+                query,
+                binary,
+                msg
+            );
+        }
+    }
+}
+
+/// With the streaming destination the conversion failure must show up as an
+/// `Err` item of the iterator, after the batches that preceded it.
+fn assert_unconvertible_value_fails_stream(binary: bool) {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let dburl = test_db::mysql_url();
+    // Row 1 is fine, row 2 holds the zero date.
+    let queries = [CXQuery::naked(
+        "select test_int, test_date from test_unconvertible order by test_int",
+    )];
+    let destination = ArrowStreamDestination::new_with_batch_size(1);
+
+    let mut iter: Box<dyn Iterator<Item = OutResult<RecordBatch>>> = if binary {
+        let source = MySQLSource::<BinaryProtocol>::new(&dburl, 1).unwrap();
+        let mut iter = ArrowBatchIter::<_, MySQLArrowStreamTransport<BinaryProtocol>>::new(
+            source,
+            destination,
+            None,
+            &queries,
+        )
+        .unwrap();
+        iter.prepare();
+        Box::new(iter)
+    } else {
+        let source = MySQLSource::<TextProtocol>::new(&dburl, 1).unwrap();
+        let mut iter = ArrowBatchIter::<_, MySQLArrowStreamTransport<TextProtocol>>::new(
+            source,
+            destination,
+            None,
+            &queries,
+        )
+        .unwrap();
+        iter.prepare();
+        Box::new(iter)
+    };
+
+    let first = iter.next().unwrap().unwrap();
+    assert_eq!(first.num_rows(), 1);
+
+    let msg = iter.next().unwrap().unwrap_err().to_string();
+    assert!(
+        msg.contains("Cannot produce a") && msg.contains("column `test_date`"),
+        "unexpected error message: {}",
+        msg
+    );
+
+    assert!(iter.next().is_none());
+}
+
+#[test]
+fn test_mysql_unconvertible_value_fails_stream() {
+    for binary in [true, false] {
+        assert_unconvertible_value_fails_stream(binary);
     }
 }

@@ -7,6 +7,11 @@
 //! avoid encoding assumptions that don't match actual driver behavior (e.g. `FLOAT(18)` is
 //! stored by SQL Server as a 4-byte `real` because 18 <= 24, so it round-trips with float32
 //! precision even though the destination column is `Float64`).
+
+// The timestamp constants write `<seconds>_<microseconds>`, so the underscore
+// marks the unit boundary rather than grouping thousands.
+#![allow(clippy::inconsistent_digit_grouping)]
+
 use arrow::array::{
     Array, Date32Array, Decimal128Array, Float64Array, Int64Array, LargeBinaryArray, StringArray,
     Time64MicrosecondArray, TimestampMicrosecondArray,
@@ -78,7 +83,10 @@ fn test_mssql_types_matrix() {
     // float(18) (test_floatn) -> Float64, but SQL Server implements FLOAT(n<=24) as `real`,
     // so the value comes back with float32 precision loss (123.1234567 -> 123.12345886230469).
     let floatn = col!(6, Float64Array);
-    assert_eq!(floatn.value(0), 123.1234567_f32 as f64);
+    // The literal scripts/mssql.sql inserts, rounded to f32 by the cast.
+    #[allow(clippy::excessive_precision)]
+    let expected = 123.1234567_f32 as f64;
+    assert_eq!(floatn.value(0), expected);
     assert!(floatn.is_null(1));
     assert_eq!(floatn.value(2), 0.0_f64);
 
@@ -179,7 +187,7 @@ fn test_mssql_types_matrix() {
 // Timestamp constants (microseconds since Unix epoch), computed with chrono from the same
 // wall-clock values in scripts/mssql.sql so the intent (which wall-clock time we expect) stays
 // readable, rather than hand-computed epoch arithmetic which is easy to get subtly wrong.
-const DTO_ROW0: i64 = 1611829830_000_000; // 2021-01-28T12:30:30+01:00 -> 2021-01-28T11:30:30Z
+const DTO_ROW0: i64 = 1611833430_000_000; // 2021-01-28T12:30:30+01:00 -> 2021-01-28T11:30:30Z
 const DTO_ROW2: i64 = 1609459199_000_000; // 2020-12-31T23:59:59+00:00
 const SMALLDT_ROW0: i64 = 3453231600_000_000; // 2079-06-05T23:00:00
 const SMALLDT_ROW1: i64 = 631188000_000_000; // 1990-01-01T10:00:00

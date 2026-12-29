@@ -27,11 +27,13 @@ use std::io::{Cursor, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use tokio::runtime::Runtime;
+use urlencoding::decode;
 use uuid::Uuid;
 
 /// ClickHouse source that uses the HTTP protocol.
 pub struct ClickHouseSource {
     rt: Arc<Runtime>,
+    /// HTTP client connected to the server.
     pub client: Client,
     origin_query: Option<String>,
     queries: Vec<CXQuery<String>>,
@@ -41,6 +43,7 @@ pub struct ClickHouseSource {
 }
 
 impl ClickHouseSource {
+    /// Connect to the server given by a `clickhouse://` URL (`protocol=https` selects HTTPS).
     #[throws(ClickHouseSourceError)]
     pub fn new(rt: Arc<Runtime>, conn: &str) -> Self {
         let url = url::Url::parse(conn)?;
@@ -57,22 +60,22 @@ impl ClickHouseSource {
             url.port().unwrap_or(8123)
         );
 
-        // clickhouse 0.13 decodes LZ4 only; newer servers default to ZSTD.
+        // Only the client's `lz4` feature is enabled, so it decodes LZ4 only;
+        // newer servers default to ZSTD.
         let mut client = Client::default()
             .with_url(&base_url)
-            .with_option("network_compression_method", "lz4");
+            .with_setting("network_compression_method", "lz4");
 
         let database = url.path().trim_start_matches('/');
         if !database.is_empty() {
             client = client.with_database(database);
         }
 
-        let username = url.username();
+        let (username, password) = credentials_from_url(&url)?;
         if !username.is_empty() {
             client = client.with_user(username);
         }
 
-        let password = url.password().unwrap_or("");
         if !password.is_empty() {
             client = client.with_password(password);
         }
@@ -87,6 +90,16 @@ impl ClickHouseSource {
             metadata: vec![],
         }
     }
+}
+
+/// Username and password from the connection URL. `Url` returns both still
+/// percent-encoded, so decode them before they are sent to the server.
+#[throws(ClickHouseSourceError)]
+fn credentials_from_url(url: &url::Url) -> (String, String) {
+    (
+        decode(url.username())?.into_owned(),
+        decode(url.password().unwrap_or(""))?.into_owned(),
+    )
 }
 
 impl Source for ClickHouseSource
@@ -232,6 +245,7 @@ where
     }
 }
 
+/// One partition of a [`ClickHouseSource`].
 pub struct ClickHouseSourcePartition {
     rt: Arc<Runtime>,
     client: Client,
@@ -243,6 +257,7 @@ pub struct ClickHouseSourcePartition {
 }
 
 impl ClickHouseSourcePartition {
+    /// Create a partition that runs `query`.
     pub fn new(
         rt: Arc<Runtime>,
         client: Client,
@@ -557,6 +572,7 @@ impl<'a> BinaryReader<'a> {
     }
 }
 
+/// Row parser for a ClickHouse partition.
 pub struct ClickHouseSourceParser<'a> {
     rt: Arc<Runtime>,
     client: Client,
@@ -572,6 +588,7 @@ pub struct ClickHouseSourceParser<'a> {
 }
 
 impl<'a> ClickHouseSourceParser<'a> {
+    /// Run `query` and prepare to parse its rows.
     #[throws(ClickHouseSourceError)]
     pub fn new(
         rt: Arc<Runtime>,
@@ -921,3 +938,27 @@ impl_produce_vec!(u64, [ArrayUInt64]);
 impl_produce_vec!(f32, [ArrayFloat32]);
 impl_produce_vec!(f64, [ArrayFloat64]);
 impl_produce_vec!(Decimal, [ArrayDecimal]);
+
+#[cfg(test)]
+mod tests {
+    use super::credentials_from_url;
+
+    #[test]
+    fn credentials_are_percent_decoded() {
+        for (url, username, password) in [
+            (
+                "clickhouse://us%40r:p%23ss%2Fw%3Frd%21@h/db",
+                "us@r",
+                "p#ss/w?rd!",
+            ),
+            ("clickhouse://user:a!b+c@h/db", "user", "a!b+c"),
+            ("clickhouse://h/db", "", ""),
+        ] {
+            let url = url::Url::parse(url).unwrap();
+            assert_eq!(
+                credentials_from_url(&url).unwrap(),
+                (username.to_string(), password.to_string())
+            );
+        }
+    }
+}

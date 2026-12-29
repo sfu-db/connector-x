@@ -2,44 +2,67 @@ use crate::constants::CONNECTORX_PROTOCOL;
 use crate::errors::{ConnectorXError, Result};
 use crate::utils::remove_query_params;
 use anyhow::anyhow;
-use fehler::throws;
-#[cfg(feature = "src_postgres")]
+use fehler::{throw, throws};
+#[cfg(feature = "src_redshift")]
 use redshift_iam::redshift_to_postgres;
 use std::convert::TryFrom;
+use std::str::FromStr;
 use url::Url;
 
+/// Database kind, derived from the connection string scheme.
 #[derive(Debug, Clone)]
 pub enum SourceType {
+    /// `postgres://`, `postgresql://`, `redshift-iam://` or `vertica://`.
     Postgres,
+    /// `sqlite://`.
     SQLite,
+    /// `mysql://`.
     MySQL,
+    /// `mssql://` (SQL Server).
     MsSQL,
+    /// `oracle://`.
     Oracle,
+    /// `bigquery://`.
     BigQuery,
+    /// `duckdb://`.
     DuckDB,
+    /// `trino://`.
     Trino,
+    /// `clickhouse://`.
     ClickHouse,
+    /// `taos://`, `taosws://` or `taoswss://` (TDengine through taosAdapter).
+    TDengine,
+    /// Any other scheme.
     Unknown,
 }
 
+/// Parsed connection string.
 #[derive(Debug, Clone)]
 pub struct SourceConn {
+    /// Database kind.
     pub ty: SourceType,
+    /// Connection URL without the `cxprotocol` parameter.
     pub conn: Url,
+    /// ConnectorX protocol to use, `binary` by default.
     pub proto: String,
 }
 
-impl TryFrom<&str> for SourceConn {
-    type Error = ConnectorXError;
+impl FromStr for SourceConn {
+    type Err = ConnectorXError;
 
-    fn try_from(conn: &str) -> Result<SourceConn> {
-        let old_url = Url::parse(conn).map_err(|e| anyhow!("parse error: {}", e))?;
+    fn from_str(conn: &str) -> Result<SourceConn> {
+        let conn = protect_sqlite_dot_segments(conn);
+        let conn = lift_postgres_empty_host(&conn);
+        let old_url = Url::parse(&conn).map_err(|e| anyhow!("parse error: {}", e))?;
 
         // parse connectorx protocol
-        let proto = match old_url.query_pairs().find(|p| p.0 == CONNECTORX_PROTOCOL) {
-            Some((_, proto)) => proto.to_string(),
-            None => "binary".to_string(),
-        };
+        let explicit_proto = old_url
+            .query_pairs()
+            .find(|p| p.0 == CONNECTORX_PROTOCOL)
+            .map(|(_, proto)| proto.to_string());
+        let proto = explicit_proto
+            .clone()
+            .unwrap_or_else(|| "binary".to_string());
 
         // create url by removing connectorx protocol
         let url = remove_query_params(&old_url, &[CONNECTORX_PROTOCOL]);
@@ -48,12 +71,21 @@ impl TryFrom<&str> for SourceConn {
         // only for compatablility, we don't use the same engine
         match url.scheme().split('+').collect::<Vec<&str>>()[0] {
             "postgres" | "postgresql" => Ok(SourceConn::new(SourceType::Postgres, url, proto)),
-            #[cfg(feature = "src_postgres")]
+            #[cfg(feature = "src_redshift")]
             "redshift-iam" => Ok(SourceConn::new(
                 SourceType::Postgres,
                 redshift_to_postgres(url),
                 "cursor".to_string(),
             )),
+            "vertica" => {
+                let proto = explicit_proto.unwrap_or_else(|| VERTICA_PROTOCOL.to_string());
+                check_vertica_protocol(&proto)?;
+                Ok(SourceConn::new(
+                    SourceType::Postgres,
+                    vertica_to_postgres(url)?,
+                    proto,
+                ))
+            }
             "sqlite" => Ok(SourceConn::new(SourceType::SQLite, url, proto)),
             "mysql" => Ok(SourceConn::new(SourceType::MySQL, url, proto)),
             "mssql" => Ok(SourceConn::new(SourceType::MsSQL, url, proto)),
@@ -62,33 +94,193 @@ impl TryFrom<&str> for SourceConn {
             "duckdb" => Ok(SourceConn::new(SourceType::DuckDB, url, proto)),
             "trino" => Ok(SourceConn::new(SourceType::Trino, url, proto)),
             "clickhouse" => Ok(SourceConn::new(SourceType::ClickHouse, url, proto)),
+            "taos" | "taosws" | "taoswss" => Ok(SourceConn::new(SourceType::TDengine, url, proto)),
             _ => Ok(SourceConn::new(SourceType::Unknown, url, proto)),
         }
     }
 }
 
+impl TryFrom<&str> for SourceConn {
+    type Error = ConnectorXError;
+
+    fn try_from(conn: &str) -> Result<SourceConn> {
+        conn.parse()
+    }
+}
+
 impl SourceConn {
+    /// Create a connection from its parts.
     pub fn new(ty: SourceType, conn: Url, proto: String) -> Self {
         Self { ty, conn, proto }
     }
+    /// Override the protocol.
     pub fn set_protocol(&mut self, protocol: &str) {
         self.proto = protocol.to_string();
     }
 }
 
+/// Parse a connection string, overriding the protocol when `protocol` is given.
 #[throws(ConnectorXError)]
 pub fn parse_source(conn: &str, protocol: Option<&str>) -> SourceConn {
     let mut source_conn = SourceConn::try_from(conn)?;
     if let Some(p) = protocol {
+        if is_vertica(conn) {
+            check_vertica_protocol(p)?;
+        }
         source_conn.set_protocol(p)
     }
     source_conn
+}
+
+/// The only protocol Vertica can serve. Vertica speaks the PostgreSQL wire protocol (25.2+), but
+/// has no `COPY ... TO STDOUT` (needed by `binary` and `csv`), and in binary results it sends
+/// NUMERIC as text and DATE as an 8-byte Julian day, which `cursor` cannot decode. The text
+/// results that `simple` reads are standard.
+const VERTICA_PROTOCOL: &str = "simple";
+
+fn is_vertica(conn: &str) -> bool {
+    conn.split(':').next().and_then(|s| s.split('+').next()) == Some("vertica")
+}
+
+#[throws(ConnectorXError)]
+fn check_vertica_protocol(protocol: &str) {
+    if protocol != VERTICA_PROTOCOL {
+        throw!(anyhow!(
+            "Protocol {protocol:?} is not supported for Vertica; supported protocols: {VERTICA_PROTOCOL}."
+        ));
+    }
+}
+
+/// Vertica is read through the Postgres source: `vertica://` becomes `postgresql://`.
+#[throws(ConnectorXError)]
+fn vertica_to_postgres(mut url: Url) -> Url {
+    url.set_scheme("postgresql")
+        .map_err(|_| anyhow!("cannot rewrite the vertica:// URL as postgresql://"))?;
+    url
+}
+
+/// A SQLite URL holds a file path, but parsing it as a URL removes `.` and `..` path segments
+/// together with the segment before them: `sqlite://../../app/db.sqlite` became
+/// `sqlite://../app/db.sqlite` (#671). Encoding the `/` after such a segment as `%2F` leaves no dot
+/// segment for the parser to remove. The SQLite source percent-decodes the path before opening
+/// it, so the file name is unchanged.
+fn protect_sqlite_dot_segments(conn: &str) -> std::borrow::Cow<'_, str> {
+    const PREFIX: &str = "sqlite://";
+    if !conn.starts_with(PREFIX) {
+        return conn.into();
+    }
+    let rest = &conn[PREFIX.len()..];
+    // The query string and fragment are not part of the path.
+    let end = rest.find(['?', '#']).unwrap_or(rest.len());
+    let (path, tail) = rest.split_at(end);
+    let mut out = String::with_capacity(conn.len() + 8);
+    out.push_str(PREFIX);
+    let mut segments = path.split('/').peekable();
+    while let Some(segment) = segments.next() {
+        out.push_str(segment);
+        if segments.peek().is_some() {
+            out.push_str(if segment == "." || segment == ".." {
+                "%2F"
+            } else {
+                "/"
+            });
+        }
+    }
+    out.push_str(tail);
+    out.into()
+}
+
+/// libpq names a Unix-socket directory with an empty host and a `host` parameter:
+/// `postgresql://user:pass@/db?host=/var/run/postgresql` (#820). The URL standard rejects user
+/// info or a port without a host ("empty host"), so move them into the `user`, `password` and
+/// `port` parameters, which libpq and `tokio_postgres` read the same way:
+/// `postgresql:///db?user=user&password=pass&host=/var/run/postgresql`. They go first, so a
+/// parameter the caller also wrote in the query still wins, as in libpq. Values stay
+/// percent-encoded; only a literal `&`, which would end the parameter, is escaped.
+fn lift_postgres_empty_host(conn: &str) -> std::borrow::Cow<'_, str> {
+    let Some((scheme, rest)) = conn.split_once("://") else {
+        return conn.into();
+    };
+    if !matches!(scheme.split('+').next(), Some("postgres" | "postgresql")) {
+        return conn.into();
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let Some((userinfo, hostport)) = authority.rsplit_once('@') else {
+        return conn.into();
+    };
+    let port = match hostport.strip_prefix(':') {
+        Some(port) => port,
+        None if hostport.is_empty() => "",
+        None => return conn.into(), // there is a host
+    };
+    let (user, password) = userinfo.split_once(':').unwrap_or((userinfo, ""));
+
+    let (tail, fragment) = match tail.find('#') {
+        Some(i) => tail.split_at(i),
+        None => (tail, ""),
+    };
+    let (path, query) = tail.split_once('?').unwrap_or((tail, ""));
+    let params: Vec<String> = [("user", user), ("password", password), ("port", port)]
+        .into_iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(key, value)| format!("{key}={}", value.replace('&', "%26")))
+        .chain((!query.is_empty()).then(|| query.to_string()))
+        .collect();
+    format!("{scheme}://{path}?{}{fragment}", params.join("&")).into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::SourceConn;
     use std::convert::TryFrom;
+
+    /// The path the SQLite source opens: everything after `sqlite://`, percent-decoded.
+    ///
+    /// `urlencoding` is an optional dependency that only some sources enable, so
+    /// this helper and the tests that use it need the SQLite feature (#1258).
+    #[cfg(feature = "src_sqlite")]
+    fn sqlite_path(conn: &str) -> String {
+        let source_conn = SourceConn::try_from(conn).unwrap();
+        urlencoding::decode(&source_conn.conn.as_str()[9..])
+            .unwrap()
+            .into_owned()
+    }
+
+    /// Relative paths keep every `..` (#671), and other paths are unchanged.
+    #[test]
+    #[cfg(feature = "src_sqlite")]
+    fn sqlite_paths_keep_dot_segments() {
+        for path in [
+            "../../app/db.sqlite",
+            "../app/db.sqlite",
+            "./db.sqlite",
+            "./../a/./b/../db.sqlite",
+            "db.sqlite",
+            "dir/db.sqlite",
+            "/abs/dir/db.sqlite",
+            "/abs/../dir/db.sqlite",
+        ] {
+            assert_eq!(sqlite_path(&format!("sqlite://{path}")), path);
+        }
+        // A percent-encoded path, as the Python `ConnectionUrl` helper writes it, still decodes.
+        assert_eq!(
+            sqlite_path("sqlite://C%3A%5Cdata%5Cdb.sqlite"),
+            "C:\\data\\db.sqlite"
+        );
+    }
+
+    /// The protocol parameter is still found and removed after the path is protected.
+    #[test]
+    #[cfg(feature = "src_sqlite")]
+    fn sqlite_relative_path_with_protocol() {
+        let source_conn = SourceConn::try_from("sqlite://../../db.sqlite?cxprotocol=text").unwrap();
+        assert_eq!(source_conn.proto, "text");
+        assert_eq!(
+            sqlite_path("sqlite://../../db.sqlite?cxprotocol=text"),
+            "../../db.sqlite"
+        );
+    }
 
     /// Removing the connectorx protocol must not re-encode the remaining parameters:
     /// sources that percent-decode the query would otherwise receive a literal `+`
@@ -114,5 +306,136 @@ mod tests {
 
         assert_eq!(source_conn.conn.query(), Some("a=x%20y&b=%2Fz"));
         assert_eq!(source_conn.proto, "binary");
+    }
+
+    /// Without `src_redshift`, `redshift-iam://` is an unknown scheme: `src_postgres` alone does not build the AWS SDK.
+    #[test]
+    #[cfg(not(feature = "src_redshift"))]
+    fn redshift_iam_needs_its_feature() {
+        let conn = SourceConn::try_from("redshift-iam://u:p@h:5439/db").unwrap();
+        assert_eq!(format!("{:?}", conn.ty), "Unknown");
+    }
+
+    /// The scheme picks the source type; a `+driver` suffix (as SQLAlchemy
+    /// writes it) is ignored, and an unknown scheme is kept as `Unknown`.
+    #[test]
+    fn maps_schemes_to_source_types() {
+        use super::SourceType::*;
+        for (url, ty) in [
+            ("postgres://h/db", Postgres),
+            ("postgresql+psycopg2://h/db", Postgres),
+            ("sqlite:///tmp/x.db", SQLite),
+            ("mysql+pymysql://h/db", MySQL),
+            ("mssql+pymssql://h/db", MsSQL),
+            ("oracle://h/db", Oracle),
+            ("bigquery:///tmp/key.json", BigQuery),
+            ("duckdb:///tmp/x.duckdb", DuckDB),
+            ("trino://h/catalog", Trino),
+            ("clickhouse://h/db", ClickHouse),
+            ("taos://h:6041/db", TDengine),
+            ("taosws://h/db", TDengine),
+            ("taoswss://h/db", TDengine),
+            ("taos+https://h/db", TDengine),
+            ("nosuchdb://h/db", Unknown),
+        ] {
+            let conn = SourceConn::try_from(url).unwrap();
+            assert_eq!(format!("{:?}", conn.ty), format!("{ty:?}"), "{url}");
+            assert_eq!(conn.proto, "binary", "{url}");
+        }
+    }
+
+    /// `vertica://` reads through the Postgres source with the `simple` protocol (#137).
+    #[test]
+    fn vertica_is_read_as_postgres_with_the_simple_protocol() {
+        for url in [
+            "vertica://u:p@h:5433/db?sslmode=require",
+            "vertica://u:p@h:5433/db?sslmode=require&cxprotocol=simple",
+        ] {
+            let conn = SourceConn::try_from(url).unwrap();
+            assert_eq!(format!("{:?}", conn.ty), "Postgres", "{url}");
+            assert_eq!(conn.proto, "simple", "{url}");
+            assert_eq!(
+                conn.conn.as_str(),
+                "postgresql://u:p@h:5433/db?sslmode=require",
+                "{url}"
+            );
+        }
+        let conn = super::parse_source("vertica://u:p@h:5433/db", Some("simple")).unwrap();
+        assert_eq!(conn.proto, "simple");
+    }
+
+    /// The protocols Vertica cannot serve fail up front, with a message that says why.
+    #[test]
+    fn vertica_rejects_other_protocols() {
+        let expected = |p: &str| {
+            format!("Protocol \"{p}\" is not supported for Vertica; supported protocols: simple.")
+        };
+        for p in ["binary", "csv", "cursor"] {
+            let err = SourceConn::try_from(format!("vertica://h/db?cxprotocol={p}").as_str())
+                .unwrap_err();
+            assert_eq!(err.to_string(), expected(p));
+            let err = super::parse_source("vertica://h/db", Some(p)).unwrap_err();
+            assert_eq!(err.to_string(), expected(p));
+        }
+    }
+
+    #[test]
+    fn parse_source_overrides_the_protocol_only_when_given() {
+        let conn = super::parse_source("mysql://h/db?cxprotocol=text", None).unwrap();
+        assert_eq!(conn.proto, "text");
+        let conn = super::parse_source("mysql://h/db?cxprotocol=text", Some("binary")).unwrap();
+        assert_eq!(conn.proto, "binary");
+        assert_eq!(conn.conn.as_str(), "mysql://h/db");
+    }
+
+    /// libpq's form for a Unix socket leaves the host empty and names the socket directory in
+    /// `host` (#820). The URL standard rejects user info or a port without a host, so they move
+    /// into the `user`, `password` and `port` parameters, ahead of the caller's own.
+    #[test]
+    fn postgres_urls_with_an_empty_host_parse() {
+        for (url, expected) in [
+            (
+                "postgresql://user:pass@/db?host=/var/run/postgresql",
+                "postgresql:///db?user=user&password=pass&host=/var/run/postgresql",
+            ),
+            (
+                "postgres://user@:5433/db?host=/tmp&cxprotocol=cursor",
+                "postgres:///db?user=user&port=5433&host=/tmp",
+            ),
+            (
+                "postgresql://u%40x:p%26w&d@?host=/tmp",
+                "postgresql://?user=u%40x&password=p%26w%26d&host=/tmp",
+            ),
+            (
+                "postgresql://:pw@/db#frag",
+                "postgresql:///db?password=pw#frag",
+            ),
+            // Already valid: left alone.
+            ("postgresql:///db?host=/tmp", "postgresql:///db?host=/tmp"),
+            ("postgresql://user@%2Ftmp/db", "postgresql://user@%2Ftmp/db"),
+            (
+                "postgresql://u:p@[::1]:5432/db",
+                "postgresql://u:p@[::1]:5432/db",
+            ),
+        ] {
+            let conn = SourceConn::try_from(url).unwrap();
+            assert_eq!(format!("{:?}", conn.ty), "Postgres", "{url}");
+            assert_eq!(conn.conn.as_str(), expected, "{url}");
+        }
+        assert_eq!(
+            SourceConn::try_from("postgres://user@:5433/db?host=/tmp&cxprotocol=cursor")
+                .unwrap()
+                .proto,
+            "cursor"
+        );
+        // Other schemes keep rejecting an empty host.
+        assert!(SourceConn::try_from("mysql://user@/db").is_err());
+    }
+
+    #[test]
+    fn rejects_strings_that_are_not_urls() {
+        let err = SourceConn::try_from("not a url").unwrap_err();
+        assert!(err.to_string().contains("parse error"), "{err}");
+        assert!(super::parse_source("", None).is_err());
     }
 }

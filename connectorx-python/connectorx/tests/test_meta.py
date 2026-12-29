@@ -2,6 +2,7 @@ import pandas as pd
 from pandas.testing import assert_frame_equal
 
 from .. import get_meta
+from . import STR_DTYPE
 
 def test_get_meta(postgres_url: str) -> None:
     query = "SELECT * FROM test_table limit 10"
@@ -14,7 +15,7 @@ def test_get_meta(postgres_url: str) -> None:
             "test_int": pd.Series([], dtype="Int64"),
             "test_nullint": pd.Series([], dtype="Int64"),
             "test_str": pd.Series(
-                [], dtype="object"
+                [], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([], dtype="float64"),
             "test_bool": pd.Series(

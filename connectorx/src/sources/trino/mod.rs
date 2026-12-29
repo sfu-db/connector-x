@@ -2,11 +2,11 @@ use std::{collections::HashMap, marker::PhantomData, sync::Arc};
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use fehler::{throw, throws};
-use prusto::{auth::Auth, Client, ClientBuilder, DataSet, Presto, Row};
 use serde_json::Value;
 use sqlparser::dialect::{Dialect, GenericDialect};
 use std::convert::TryFrom;
 use tokio::runtime::Runtime;
+use trino_rust_client::{auth::Auth, Client, ClientBuilder, DataSet, Row, TlsVerification, Trino};
 
 use crate::{
     data_order::DataOrder,
@@ -22,7 +22,9 @@ use super::{PartitionParser, Source, SourcePartition};
 
 use anyhow::anyhow;
 
+/// Errors raised by the Trino source.
 pub mod errors;
+/// Column types of the Trino source.
 pub mod typesystem;
 
 #[throws(TrinoSourceError)]
@@ -46,12 +48,25 @@ fn get_total_rows(rt: Arc<Runtime>, client: Arc<Client>, query: &CXQuery<String>
         .ok_or_else(|| anyhow!("Trino cannot parse i64"))? as usize
 }
 
-#[derive(Presto, Debug)]
-pub struct TrinoPartitionQueryResult {
-    pub _col0: i64,
-    pub _col1: i64,
+pub use self::partition_query::TrinoPartitionQueryResult;
+
+// The `Presto` derive emits an undocumented public helper struct next to the
+// type, so the lint is silenced for this module only.
+#[allow(missing_docs)]
+mod partition_query {
+    use trino_rust_client::Trino;
+
+    /// Result row of the `MIN`/`MAX` query used for partitioning.
+    #[derive(Trino, Debug, serde::Deserialize, serde::Serialize)]
+    pub struct TrinoPartitionQueryResult {
+        /// Minimum of the partition column; `None` when the query has no rows.
+        pub _col0: Option<i64>,
+        /// Maximum of the partition column; `None` when the query has no rows.
+        pub _col1: Option<i64>,
+    }
 }
 
+/// SQL dialect for Trino.
 #[derive(Debug)]
 pub struct TrinoDialect {}
 
@@ -66,6 +81,7 @@ impl Dialect for TrinoDialect {
     }
 }
 
+/// Source that reads from Trino.
 pub struct TrinoSource {
     client: Arc<Client>,
     rt: Arc<Runtime>,
@@ -108,11 +124,11 @@ fn host_from_url(url: &url::Url) -> &str {
     url.host_str().unwrap_or("localhost")
 }
 
-/// Build a prusto Client from a Trino connection URL, parsing all supported query parameters.
+/// Build a Trino Client from a Trino connection URL, parsing all supported query parameters.
 ///
 /// Supported URL params:
 ///   source, schema, client_tags (comma-separated), client_info, trace_token,
-///   session.<key>=<value>, extra_credential.<key>=<value>, verify=false
+///   `session.<key>=<value>`, `extra_credential.<key>=<value>`, `verify=false`
 #[throws(TrinoSourceError)]
 pub fn build_client_from_url(url: &url::Url) -> Client {
     let (username, password) = credentials_from_url(url)?;
@@ -125,8 +141,11 @@ pub fn build_client_from_url(url: &url::Url) -> Client {
 
     let mut builder = ClientBuilder::new(&username, host_from_url(url).to_owned())
         .port(url.port().unwrap_or(8080))
-        .ssl(prusto::ssl::Ssl { root_cert: None })
-        .no_verify(no_verify)
+        .tls_verification(if no_verify {
+            TlsVerification::None
+        } else {
+            TlsVerification::Full
+        })
         .secure(url.scheme() == "trino+https")
         .catalog(&catalog);
 
@@ -180,6 +199,7 @@ pub fn build_client_from_url(url: &url::Url) -> Client {
 }
 
 impl TrinoSource {
+    /// Connect to the server given by a `trino://` URL.
     #[throws(TrinoSourceError)]
     pub fn new(rt: Arc<Runtime>, conn: &str) -> Self {
         // The connection string must be parsed as-is: percent-decoding it first
@@ -283,6 +303,7 @@ where
     }
 }
 
+/// One partition of a [`TrinoSource`].
 pub struct TrinoSourcePartition {
     client: Arc<Client>,
     query: CXQuery<String>,
@@ -292,6 +313,7 @@ pub struct TrinoSourcePartition {
 }
 
 impl TrinoSourcePartition {
+    /// Create a partition that runs `query`.
     #[throws(TrinoSourceError)]
     pub fn new(
         client: Arc<Client>,
@@ -338,6 +360,7 @@ impl SourcePartition for TrinoSourcePartition {
     }
 }
 
+/// Row parser for a Trino partition.
 pub struct TrinoSourcePartitionParser<'a> {
     rt: Arc<Runtime>,
     client: Arc<Client>,
@@ -350,6 +373,7 @@ pub struct TrinoSourcePartitionParser<'a> {
 }
 
 impl<'a> TrinoSourcePartitionParser<'a> {
+    /// Run `query` and prepare to parse its rows.
     #[throws(TrinoSourceError)]
     pub fn new(
         rt: Arc<Runtime>,
@@ -361,9 +385,9 @@ impl<'a> TrinoSourcePartitionParser<'a> {
             .block_on(client.get::<Row>(query.to_string()))
             .map_err(TrinoSourceError::PrustoError)?;
 
-        let rows = match results.data_set {
-            Some(x) => x.into_vec(),
-            _ => vec![],
+        let rows = match results.data {
+            Some(x) => x.into_vec().map_err(TrinoSourceError::PrustoError)?,
+            None => vec![],
         };
 
         Self {
@@ -402,9 +426,9 @@ impl<'a> PartitionParser<'a> for TrinoSourcePartitionParser<'a> {
                     .block_on(self.client.get_next::<Row>(&uri))
                     .map_err(TrinoSourceError::PrustoError)?;
 
-                self.rows = match results.data_set {
-                    Some(x) => x.into_vec(),
-                    _ => vec![],
+                self.rows = match results.data {
+                    Some(x) => x.into_vec().map_err(TrinoSourceError::PrustoError)?,
+                    None => vec![],
                 };
 
                 self.current_row = 0;
@@ -562,7 +586,6 @@ macro_rules! impl_produce_text {
                                 .parse()
                                 .map_err(|_| anyhow!("Trino cannot convert complex value at ({}, {}): {:?}", ridx, cidx, value))?)
                         }
-                        _ => throw!(anyhow!("Trino unknown value at position: ({}, {}): {:?}", ridx, cidx, value))
                     }
                 }
             }
@@ -761,6 +784,12 @@ impl<'r, 'a> Produce<'r, Option<NaiveDate>> for TrinoSourcePartitionParser<'a> {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) mod fake_server;
+
+#[cfg(all(test, feature = "dst_arrow"))]
+mod fake_server_tests;
 
 #[cfg(test)]
 mod tests {

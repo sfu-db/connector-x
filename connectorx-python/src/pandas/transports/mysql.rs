@@ -31,7 +31,7 @@ impl_transport!(
         { UShort[u16]                => I64[i64]                | conversion auto }
         { ULong[u32]                 => I64[i64]                | conversion auto }
         { UInt24[u32]                => I64[i64]                | conversion none }
-        { ULongLong[u64]             => F64[f64]                | conversion auto }
+        { ULongLong[u64]             => U64[u64]                | conversion auto }
         { Date[NaiveDate]            => DateTimeMicro[DateTimeWrapperMicro] | conversion option }
         { Time[NaiveTime]            => String[String]          | conversion option }
         { Year[i16]                  => I64[i64]                | conversion none}
@@ -67,7 +67,7 @@ impl_transport!(
         { UShort[u16]                => I64[i64]                | conversion auto }
         { ULong[u32]                 => I64[i64]                | conversion auto }
         { UInt24[u32]                => I64[i64]                | conversion none }
-        { ULongLong[u64]             => F64[f64]                | conversion auto }
+        { ULongLong[u64]             => U64[u64]                | conversion auto }
         { Date[NaiveDate]            => DateTimeMicro[DateTimeWrapperMicro] | conversion option }
         { Time[NaiveTime]            => String[String]          | conversion option }
         { Datetime[NaiveDateTime]    => DateTimeMicro[DateTimeWrapperMicro] | conversion option }

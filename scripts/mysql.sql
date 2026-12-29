@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS test_types(
 );
 
 INSERT INTO test_types VALUES ('1970-01-01 00:00:01', NULL, '00:00:00', '1970-01-01 00:00:01', 1.1, 1, NULL, 'char1', -128, -32768, -8388608, -2147483648, -9223372036854775808, NULL, NULL, NULL, NULL, NULL, 1, 1, NULL, -2.2E-308, 1.2345, 1901, NULL, NULL, NULL, NULL, NULL, NULL, 'apple', '{"name": "piggy", "age": 1}', NULL, b'10111');
-INSERT INTO test_types VALUES ('2038-01-19 00:00:00', '1970-01-01', NULL, '9999-12-31 14:30:00', NULL, 2, 'varchar2', NULL, 127, 32767, 8388607, 2147483647, 9223372036854775807, 255, 65535, 16777215, 4294967295, 1.844674407E19, 2147483647, 65535, -1.1E-38, NULL, -1.1E-3, 2155, 0x4D7953514C42696E6172, 0x4442, 'tinyblob2', 'blobblobblobblob2', 'mediumblob2', 'longblob2', NULL, '{"name": "kitty", "age": 2}', '', b'11000');
+INSERT INTO test_types VALUES ('2038-01-19 00:00:00', '1970-01-01', NULL, '9999-12-31 14:30:00', NULL, 2, 'varchar2', NULL, 127, 32767, 8388607, 2147483647, 9223372036854775807, 255, 65535, 16777215, 4294967295, 18446744073709551615, 2147483647, 65535, -1.1E-38, NULL, -1.1E-3, 2155, 0x4D7953514C42696E6172, 0x4442, 'tinyblob2', 'blobblobblobblob2', 'mediumblob2', 'longblob2', NULL, '{"name": "kitty", "age": 2}', '', b'11000');
 INSERT INTO test_types VALUES (NULL, '9999-12-31', '23:59:59', NULL, 3.3, NULL, 'varchar3', 'char3', NULL, NULL, NULL, NULL, NULL, 0, 0, 0, 0, 0, -2147483648, 0, 3.4E38, 1.7E308, 1.7E30, NULL, 0x00010203, 0x00, 'tinyblob3', 'blobblobblobblob3', 'mediumblob3', 'longblob3', 'mango', NULL, 'medium text!!!!', NULL);
 
 DROP TABLE IF EXISTS test_str_collation;
@@ -90,3 +90,29 @@ CREATE TABLE IF NOT EXISTS test_str_collation (
 );
 
 INSERT INTO test_str_collation VALUES (1, 'general', 'bin', 'ascii', 'text', 'textbin', 0x4442, 0x00010203, 'blob'), (2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+DROP TABLE IF EXISTS test_unconvertible;
+
+-- Values that are valid in MySQL but cannot be represented by the Rust types
+-- connector-x maps the columns to (#476, #268): zero dates, negative or
+-- over-24h TIME values (chrono NaiveTime), and DECIMALs beyond the 28-digit
+-- precision of rust_decimal. Row 1 holds ordinary values, row 2 the bad ones.
+-- MySQL 8 refuses '0000-00-00' under its default sql_mode (NO_ZERO_DATE,
+-- NO_ZERO_IN_DATE), so relax it around the insert and restore it afterwards.
+SET @cx_saved_sql_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = '';
+
+CREATE TABLE IF NOT EXISTS test_unconvertible (
+    test_int INT,
+    test_date DATE,
+    test_datetime DATETIME,
+    test_time_negative TIME,
+    test_time_over_24h TIME,
+    test_decimal_wide DECIMAL(65, 0)
+);
+
+INSERT INTO test_unconvertible VALUES
+    (1, '2020-01-01', '2020-01-01 00:00:00', '01:00:00', '01:00:00', 1),
+    (2, '0000-00-00', '0000-00-00 00:00:00', '-01:00:00', '838:59:59', 12345678901234567890123456789012345678901234567890);
+
+SET SESSION sql_mode = @cx_saved_sql_mode;

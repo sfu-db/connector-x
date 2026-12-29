@@ -15,7 +15,7 @@ jobs:
       matrix:
         platform: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '[{"arch":"x86_64","runs-on":"ubuntu-latest"}]' || '[{"arch":"x86_64","runs-on":"ubuntu-latest"},{"arch":"aarch64","runs-on":"ubuntu-22.04-arm"}]') }}
         python-version:
-          ${{ fromJSON(github.event_name == 'workflow_dispatch' && '[["cp312-cp312","3.12"]]' || '[["cp310-cp310","3.10"],["cp311-cp311","3.11"],["cp312-cp312","3.12"],["cp313-cp313","3.13"],["cp314-cp314","3.14"],["cp314-cp314t","3.14t"]]') }}
+          ${{ fromJSON(github.event_name == 'workflow_dispatch' && '[["cp312-cp312","3.12"]]' || '[["cp311-cp311","3.11"],["cp312-cp312","3.12"],["cp313-cp313","3.13"],["cp314-cp314","3.14"],["cp314-cp314t","3.14t"],["cp315-cp315","3.15"],["cp315-cp315t","3.15t"]]') }}
     steps:
       - uses: actions/checkout@v7
 
@@ -32,14 +32,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: Gr1N/setup-poetry@v9
-        with:
-          poetry-version: "2.4.1"
-
       - name: Install tools
         run: |
           yum install -y epel-release
-          yum install -y mysql-devel postgresql-devel freetds-devel krb5-libs clang-devel libffi-devel
+          yum install -y krb5-libs clang-devel
           yum install -y openssl3-devel bison libverto-libev
 
       - name: Build portable Kerberos libraries
@@ -47,10 +43,6 @@ jobs:
           bash scripts/build-krb5.sh
           mkdir -p connectorx-python/connectorx/dependencies/licenses
           cp /opt/connectorx-krb5/share/licenses/* connectorx-python/connectorx/dependencies/licenses/
-
-      - name: Setup project
-        run: |
-          just bootstrap-python-release
 
       - uses: PyO3/maturin-action@v1
         with:
@@ -95,18 +87,14 @@ jobs:
     strategy:
       matrix:
         os: ["windows-latest", "macos-15-intel"]
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.14t"]
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"]
         include:
           - os: "macos-15-intel"
             features: "--features integrated-auth-gssapi"
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ankane/setup-mysql@v1
-        with:
-          mysql-version: 8
-
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           architecture: x64
@@ -119,14 +107,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: Gr1N/setup-poetry@v9
-        with:
-          poetry-version: "2.4.1"
-
-      - name: Setup project
-        run: |
-          just bootstrap-python-release
-
       - uses: PyO3/maturin-action@v1
         with:
           rust-toolchain: stable
@@ -135,6 +115,10 @@ jobs:
           args: -m connectorx-python/Cargo.toml -i python --release ${{ matrix.features }}
         env:
           SQLITE3_STATIC: 1
+          # mssql-tds needs macOS 10.15 (see .cargo/config.toml). maturin sets its
+          # own default (10.12 on Intel) before calling cargo, so set it here too;
+          # it also gives the wheel the matching macosx_10_15 tag. Ignored on Windows.
+          MACOSX_DEPLOYMENT_TARGET: "10.15"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -146,15 +130,11 @@ jobs:
     runs-on: macos-latest
     strategy:
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.14t"]
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"]
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ankane/setup-mysql@v1
-        with:
-          mysql-version: 8
-
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -166,14 +146,6 @@ jobs:
       - uses: extractions/setup-just@v4
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: Gr1N/setup-poetry@v9
-        with:
-          poetry-version: "2.4.1"
-
-      - name: Setup project
-        run: |
-          just bootstrap-python-release
 
       - uses: PyO3/maturin-action@v1
         with:
@@ -189,13 +161,46 @@ jobs:
           name: "macos-arm-${{ matrix.python-version }}"
           path: connectorx-python/target/wheels/*.whl
 
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libkrb5-dev libclang-dev
+
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: -m connectorx-python/Cargo.toml --out dist
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # Build and install from the sdist, as pip does on a platform without a wheel.
+      - name: Install from the sdist
+        run: |
+          pip install dist/*.tar.gz
+          cd "$RUNNER_TEMP"
+          python -c "import connectorx"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+
   verify:
     if: github.event_name == 'push'
     runs-on: ${{ matrix.os }}
     needs: [win-and-mac, linux]
     strategy:
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.14t"]
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"]
         os:
           [
             macos-15-intel,
@@ -215,7 +220,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -233,7 +238,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -253,7 +258,7 @@ jobs:
   upload:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    needs: [verify, verify-databricks]
+    needs: [verify, verify-databricks, sdist]
     steps:
       - name: Download all artifacts
         uses: actions/download-artifact@v8

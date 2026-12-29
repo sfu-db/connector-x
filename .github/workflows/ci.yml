@@ -9,8 +9,34 @@ on:
     branches:
       - main
 
+# A newer push to the same PR makes the running checks obsolete; main pushes
+# always run to completion.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Debug info is most of target/'s size and nothing in CI reads it (coverage
+  # uses -C instrument-coverage, not debuginfo). Smaller targets mean smaller
+  # caches, which keeps the repo under the 10 GB Actions cache limit.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  # connectorx-python's release profile uses fat LTO; the Python tests only
+  # need a working extension, not a fully optimised one.
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  # Caches are saved only from pushes to main. PRs restore main's caches but
+  # never write their own, so they can't evict main's entries.
+  SAVE_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+# Cache keys deliberately use no secrets: fork and Dependabot PRs get no
+# secrets, so a secret in the key gave them a different key from main and
+# they never got a cache hit. Bump the "v1" prefix to invalidate the caches.
+
 jobs:
-  rust:
+  # Formatting, lints, docs, feature gates and doctests: everything that needs
+  # no instrumented build. Runs in parallel with the coverage jobs.
+  rust-lint:
     runs-on: ubuntu-latest
 
     steps:
@@ -18,9 +44,11 @@ jobs:
 
       - name: Install tools
         run: |
+          # None of these packages come from packages.microsoft.com, and that repository
+          # sometimes answers 403 on the runner, which fails the whole step.
+          grep -rl packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f || true
           sudo apt-get update
           sudo apt-get install -y curl postgresql-client build-essential pkg-config libssl-dev git sqlite3 libsqlite3-dev mysql-client python3 python3-pip libkrb5-dev libclang-dev
-          echo "Cache Version ${{ secrets.CACHE_VERSION }}"
         env:
           DEBIAN_FRONTEND: noninteractive
 
@@ -29,48 +57,80 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - uses: actions/cache@v6
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-cargo-${{ secrets.CACHE_VERSION }}-${{ hashFiles('**/Cargo.lock') }}
+          prefix-key: v1-rust
+          shared-key: linux-lint
+          save-if: ${{ env.SAVE_CACHE }}
 
-      - uses: extractions/setup-just@v4
+      - uses: taiki-e/install-action@just
 
       - name: Is the code formatted?
         run: cargo fmt --all -- --check -q
 
+      # --all also covers connectorx-cpp (not a default member). -D warnings
+      # fails the build on any new warning, including missing_docs, which both
+      # crates enable in lib.rs. --all-targets lints unit and integration tests too.
       - name: Clippy linting
-        run: cargo clippy --features all
+        run: cargo clippy --features all --all --all-targets -- -D warnings
+
+      - name: Test build docs
+        run: cargo doc --no-deps --features all
+        env:
+          # Fail on broken doc links and malformed HTML in doc comments.
+          # Missing docs are caught by the clippy step above.
+          RUSTDOCFLAGS: "-D rustdoc::broken_intra_doc_links -D rustdoc::invalid_html_tags"
 
       - name: Check each feature gate
         run: just test-feature-gate
 
+      # Coverage runs --lib and --test only, so doctests were never built.
+      # --locked also fails the job if Cargo.lock is out of date.
+      - name: Run doctests
+        run: cargo test --locked --doc --features all
+
+  # Unit and integration coverage run as two parallel jobs. They share one
+  # cache (both are llvm-cov instrumented builds of the same dependency tree);
+  # only the unit job saves it.
+  rust-coverage:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [unit, integration]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install tools
+        run: |
+          # None of these packages come from packages.microsoft.com, and that repository
+          # sometimes answers 403 on the runner, which fails the whole step.
+          grep -rl packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f || true
+          sudo apt-get update
+          sudo apt-get install -y curl postgresql-client build-essential pkg-config libssl-dev git sqlite3 libsqlite3-dev mysql-client python3 python3-pip libkrb5-dev libclang-dev
+        env:
+          DEBIAN_FRONTEND: noninteractive
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-rust
+          shared-key: linux-coverage
+          save-if: ${{ env.SAVE_CACHE == 'true' && matrix.suite == 'unit' }}
+
+      - uses: taiki-e/install-action@just
+
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
 
-      - name: Run unit tests and generate coverage
-        # Both this and the integration step below run under cargo-llvm-cov's
-        # instrumented build the whole time (RUSTFLAGS never changes between
-        # them), so despite two `just` invocations this is still one compile.
+      - name: Run ${{ matrix.suite }} tests and generate coverage
         run: |
-          just coverage-unit
+          just coverage-${{ matrix.suite }}
           {
-            echo "### Rust unit test coverage"
-            echo '```text'
-            cargo llvm-cov report --summary-only
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Run integration tests and generate coverage
-        run: |
-          just coverage-integration
-          {
-            echo "### Rust integration test coverage"
+            echo "### Rust ${{ matrix.suite }} test coverage"
             echo '```text'
             cargo llvm-cov report --summary-only
             echo '```'
@@ -78,54 +138,77 @@ jobs:
 
       # test_db.rs leaks each testcontainers::Container (std::mem::forget), and
       # every pulled image (postgres, mysql, mssql, ...) stays on the runner's
-      # disk too, so the images accumulate across coverage-unit +
-      # coverage-integration within this same job. Stop/remove the leaked
-      # containers (label filter matches only containers testcontainers
-      # started), then prune now-unreferenced images to reclaim that space.
+      # disk too. Stop/remove the leaked containers (label filter matches only
+      # containers testcontainers started), then prune now-unreferenced images
+      # to reclaim that space before the cache is saved.
       - name: Clean up test containers and images
         if: always()
         run: |
           docker rm -f $(docker ps -aq --filter "label=org.testcontainers.managed-by=testcontainers") 2>/dev/null || true
           docker image prune -af
 
-      - name: Upload unit coverage to Codecov
+      - name: Upload ${{ matrix.suite }} coverage to Codecov
         uses: codecov/codecov-action@v7
         with:
-          files: lcov-unit.info
-          flags: unit-tests
+          files: lcov-${{ matrix.suite }}.info
+          flags: ${{ matrix.suite }}-tests
           fail_ci_if_error: false
           token: ${{ secrets.CODECOV_TOKEN }}
 
-      - name: Upload integration coverage to Codecov
-        uses: codecov/codecov-action@v7
-        with:
-          files: lcov-integration.info
-          flags: integration-tests
-          fail_ci_if_error: false
-          token: ${{ secrets.CODECOV_TOKEN }}
+  # release.yml ships wheels for Windows and macOS too, but the jobs above only
+  # run on Linux. Run the unit tests (no databases needed) on those platforms
+  # so a platform-specific break is caught before a release. The Intel macOS
+  # runner is by far the slowest, so it only runs on pushes to main.
+  rust-cross-platform:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # macos-latest (arm64) is disabled: GitHub is short of these runners and
+        # fails jobs that wait 15 minutes for one. To re-enable, restore:
+        # os: ${{ fromJSON(github.event_name == 'push' && '["windows-latest", "macos-latest", "macos-15-intel"]' || '["windows-latest", "macos-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'push' && '["windows-latest", "macos-15-intel"]' || '["windows-latest"]') }}
 
-      - name: Test build docs
-        run: cargo doc --no-deps --features all
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-rust
+          shared-key: ${{ matrix.os }}
+          save-if: ${{ env.SAVE_CACHE }}
+
+      - name: Run unit tests
+        run: cargo test --lib --features all
 
   python:
     runs-on: ubuntu-latest
     env:
       # Force disable the GIL on free-threading because of https://github.com/sqlalchemy/sqlalchemy/discussions/13256
-      PYTHON_GIL: ${{ matrix.python-version == '3.14t' && '0' || '1' }}
+      PYTHON_GIL: ${{ matrix.python-version == '3.15t' && '0' || '1' }}
+      # Points uv at the interpreter from setup-python (works for 3.15t too).
+      UV_PYTHON: ${{ matrix.python-version }}
     # Note: No 'container' - we run directly on the VM to access Docker for Testcontainers
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ["3.14", "3.14t"]
+        python-version: ["3.15", "3.15t"]
 
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
             python-version: ${{ matrix.python-version }}
 
       - name: Install system dependencies
         run: |
+          # None of these packages come from packages.microsoft.com, and that repository
+          # sometimes answers 403 on the runner, which fails the whole step.
+          grep -rl packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f || true
           sudo apt-get update
           sudo apt-get install -y wget curl postgresql-client build-essential pkg-config libssl-dev openssl git sqlite3 libsqlite3-dev mysql-client libmysqlclient-dev libkrb5-dev libclang-dev libffi-dev libaio1t64
 
@@ -137,59 +220,113 @@ jobs:
           # Download Oracle Instant Client
           mkdir -p /opt/oracle
           cd /opt/oracle
-          wget https://download.oracle.com/otn_software/linux/instantclient/2340000/instantclient-basic-linux.x64-23.4.0.24.05.zip
-          wget https://download.oracle.com/otn_software/linux/instantclient/2340000/instantclient-sdk-linux.x64-23.4.0.24.05.zip
+          wget https://download.oracle.com/otn_software/linux/instantclient/2326300/instantclient-basic-linux.x64-23.26.3.0.0.zip
+          wget https://download.oracle.com/otn_software/linux/instantclient/2326300/instantclient-sdk-linux.x64-23.26.3.0.0.zip
 
           # Unzip
-          sudo unzip -o instantclient-basic-linux.x64-23.4.0.24.05.zip -d /opt/oracle
-          sudo unzip -o instantclient-sdk-linux.x64-23.4.0.24.05.zip -d /opt/oracle
+          sudo unzip -o instantclient-basic-linux.x64-23.26.3.0.0.zip -d /opt/oracle
+          sudo unzip -o instantclient-sdk-linux.x64-23.26.3.0.0.zip -d /opt/oracle
 
           # Set environment variables
-          echo "LD_LIBRARY_PATH=/opt/oracle/instantclient_23_4:$LD_LIBRARY_PATH" >> $GITHUB_ENV
-          echo "/opt/oracle/instantclient_23_4" >> $GITHUB_PATH
+          echo "LD_LIBRARY_PATH=/opt/oracle/instantclient_23_26:$LD_LIBRARY_PATH" >> $GITHUB_ENV
+          echo "/opt/oracle/instantclient_23_26" >> $GITHUB_PATH
 
       - name: Verify Docker access for Testcontainers
         run: |
           docker --version
           docker ps
 
-      - uses: Gr1N/setup-poetry@v9
+      # On 3.15t, packages without free-threaded wheels are built from
+      # source, which can take a long time. The uv cache keeps those built
+      # wheels. setup-uv's own cache
+      # is keyed on the exact uv.lock hash with no fallback, so any lock
+      # change rebuilt everything; actions/cache with restore-keys falls back
+      # to the last cache for this Python, and uv rebuilds only what changed.
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
-          poetry-version: "2.4.1"
+          enable-cache: false
 
-      - uses: extractions/setup-just@v4
+      # ImageOS (e.g. ubuntu24) is a runner shell variable, which `${{ env.* }}`
+      # can't see; copy it into the job env so the cache key can use it.
+      - name: Point uv at a cacheable directory
+        run: |
+          echo "UV_CACHE_DIR=${{ runner.temp }}/uv-cache" >> "$GITHUB_ENV"
+          echo "UV_CACHE_IMAGE=$ImageOS" >> "$GITHUB_ENV"
+
+      - name: Restore uv cache
+        id: uv-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-${{ runner.os }}-${{ env.UV_CACHE_IMAGE }}-${{ matrix.python-version }}-${{ hashFiles('connectorx-python/uv.lock') }}
+          restore-keys: |
+            uv-${{ runner.os }}-${{ env.UV_CACHE_IMAGE }}-${{ matrix.python-version }}-
+
+      - uses: taiki-e/install-action@just
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: clippy
 
       - uses: actions/setup-java@v6
         with:
           distribution: "temurin"
           java-version: "17"
 
-      - uses: actions/cache@v6
+      # connectorx-python is its own cargo workspace with its own target/.
+      # 3.15 builds with coverage instrumentation, so it needs its own cache.
+      # 3.15t builds uninstrumented and saves the "python" cache, which the
+      # federation job also restores (only pyo3 differs per ABI).
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-cargo-python-${{ matrix.python-version }}-${{ secrets.CACHE_VERSION }}-${{ hashFiles('**/Cargo.lock') }}
+          prefix-key: v1-rust
+          shared-key: ${{ matrix.python-version == '3.15' && 'python-coverage' || 'python' }}
+          workspaces: connectorx-python -> target
+          save-if: ${{ env.SAVE_CACHE }}
 
-      - name: Clippy linting
-        run: cargo clippy --features all --all
-
-      - name: Cache venv
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/pypoetry/virtualenvs
-          key: ${{ runner.os }}-${{ matrix.python-version }}-venv-${{ secrets.CACHE_VERSION }}-${{ hashFiles('connectorx-python/poetry.lock') }}
-
+      # [tool.uv] package = false keeps uv sync from building the extension;
+      # `just test-python` builds it once via maturin develop.
       - name: Install python dependencies
         run: just bootstrap-python
+
+      # Saved right after the install, so a failing test run still keeps the
+      # built wheels. `prune --ci` drops wheels downloaded from PyPI (quick to
+      # fetch again) and keeps the ones built from source. Only main saves.
+      - name: Prune uv cache
+        if: env.SAVE_CACHE == 'true' && steps.uv-cache.outputs.cache-hit != 'true'
+        run: uv cache prune --ci
+
+      - name: Save uv cache
+        if: env.SAVE_CACHE == 'true' && steps.uv-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/uv-cache
+          key: ${{ steps.uv-cache.outputs.cache-primary-key }}
+
+      # connectorx-python is its own Cargo workspace, so rust-lint's clippy
+      # never sees it. --all-targets builds its benches/examples too, and
+      # --locked fails on a stale connectorx-python/Cargo.lock. The lints don't
+      # depend on the Python version, so one matrix entry is enough.
+      - name: Clippy linting (connectorx-python)
+        if: matrix.python-version == '3.15'
+        working-directory: connectorx-python
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      # Measure the Rust code the Python tests exercise (connectorx and the
+      # connectorx-python bindings). Only on 3.15: one instrumented build is
+      # enough, and 3.15t would just report the same lines again.
+      - name: Install cargo-llvm-cov
+        if: matrix.python-version == '3.15'
+        uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Instrument the extension build for coverage
+        if: matrix.python-version == '3.15'
+        working-directory: connectorx-python
+        run: |
+          # show-env single-quotes its values; $GITHUB_ENV wants them bare.
+          cargo llvm-cov show-env | tr -d "'" >> "$GITHUB_ENV"
+          cargo llvm-cov clean --workspace --profraw-only
 
       - name: Test python (mssql-tds)
         run: just test-python --mssql-driver=mssql-tds --deselect=connectorx/tests/test_mssql.py::test_mssql_driver_switch
@@ -197,8 +334,165 @@ jobs:
 
       - name: Test python MSSQL (Tiberius)
         working-directory: connectorx-python
-        run: poetry run pytest connectorx/tests/test_mssql.py --mssql-driver=tiberius --deselect=connectorx/tests/test_mssql.py::test_mssql_driver_switch -v -s
+        run: uv run pytest connectorx/tests/test_mssql.py --mssql-driver=tiberius --deselect=connectorx/tests/test_mssql.py::test_mssql_driver_switch -v -s
 
       - name: Test python MSSQL runtime switch
         working-directory: connectorx-python
-        run: poetry run pytest connectorx/tests/test_mssql.py::test_mssql_driver_switch -v -s
+        run: uv run pytest connectorx/tests/test_mssql.py::test_mssql_driver_switch -v -s
+
+      - name: Generate python coverage
+        if: matrix.python-version == '3.15'
+        working-directory: connectorx-python
+        run: |
+          # `just setup-python` builds with maturin develop --release.
+          cargo llvm-cov report --release --lcov --output-path lcov-python.info
+          {
+            echo "### Rust coverage from the Python tests"
+            echo '```text'
+            cargo llvm-cov report --release --summary-only
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload python coverage to Codecov
+        if: matrix.python-version == '3.15'
+        uses: codecov/codecov-action@v7
+        with:
+          files: connectorx-python/lcov-python.info
+          flags: python-tests
+          fail_ci_if_error: false
+          token: ${{ secrets.CODECOV_TOKEN }}
+
+  # Federated queries (connectorx-python/connectorx/tests/test_federation.py).
+  # They need the accio rewriter jar, a JVM and two databases: db1 and db2 both
+  # point at one Postgres service seeded with scripts/postgres.sql. Without
+  # DB1, DB2 and FED_CONFIG_PATH the tests skip themselves, so the last step
+  # checks that all of them actually ran.
+  federation:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      UV_PYTHON: "3.15"
+      # sfu-db/accio is not released; pin the commit the rewriter is built from.
+      ACCIO_REF: c997e2b26bc04a4a6e82d74c73e4d90a38160acb
+      PGPASSWORD: postgres
+      DB1: postgresql://postgres:postgres@localhost:5432/postgres
+      DB2: postgresql://postgres:postgres@localhost:5432/postgres
+      FED_CONFIG_PATH: ${{ github.workspace }}/fed-config
+      J4RS_BASE_PATH: ${{ github.workspace }}/connectorx-python/connectorx/dependencies
+      CX_REWRITER_PATH: ${{ github.workspace }}/connectorx-python/connectorx/dependencies/federated-rewriter.jar
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/checkout@v7
+        with:
+          repository: sfu-db/accio
+          ref: ${{ env.ACCIO_REF }}
+          path: accio
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.UV_PYTHON }}
+
+      - name: Install system dependencies
+        run: |
+          # None of these packages come from packages.microsoft.com, and that repository
+          # sometimes answers 403 on the runner, which fails the whole step.
+          grep -rl packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f || true
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client build-essential pkg-config libssl-dev libmysqlclient-dev libkrb5-dev libclang-dev libffi-dev
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: connectorx-python/uv.lock
+          cache-suffix: ${{ env.UV_PYTHON }}
+          save-cache: false
+
+      - uses: taiki-e/install-action@just
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: "temurin"
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: accio/rewriter/pom.xml
+
+      # Restores the python job's uninstrumented cache; never saves its own.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-rust
+          shared-key: python
+          workspaces: connectorx-python -> target
+          save-if: false
+
+      - name: Seed Postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -q -f scripts/postgres.sql
+
+      - name: Build the accio rewriter jar
+        run: |
+          (cd accio/rewriter && mvn -B -q package -Dmaven.test.skip=true)
+          mkdir -p "$(dirname "$CX_REWRITER_PATH")"
+          cp accio/rewriter/target/accio-rewriter-1.0-SNAPSHOT-jar-with-dependencies.jar "$CX_REWRITER_PATH"
+
+      - name: Install python dependencies
+        run: just bootstrap-python
+
+      - name: Build the extension
+        run: just setup-python
+
+      # j4rs ships its jar in the crate source. Its build script copies it to
+      # target/<profile>/jassets only when it runs, which a restored Rust cache
+      # skips, so take it from the registry. Ship it the way
+      # build-python-wheel-fed does, without the bundled Guava (#1158).
+      - name: Prepare the j4rs jar
+        run: |
+          version=$(grep -A1 '^name = "j4rs"$' connectorx-python/Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          jassets=$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -maxdepth 3 -type d -path "*/j4rs-$version/jassets" | head -1)
+          test -n "$jassets" || { echo "no jassets directory for j4rs $version in the cargo registry" >&2; exit 1; }
+          rm -rf "$J4RS_BASE_PATH/jassets"
+          cp -r "$jassets" "$J4RS_BASE_PATH/jassets"
+          just strip-j4rs-guava "$J4RS_BASE_PATH/jassets"
+
+      # Same shape as accio's benchmark configs: one file per database name.
+      - name: Write the federation config
+        run: |
+          mkdir -p "$FED_CONFIG_PATH"
+          for db in db1 db2; do
+            cat > "$FED_CONFIG_PATH/$db.json" <<JSON
+          {
+            "type": "POSTGRES",
+            "driver": "org.postgresql.Driver",
+            "url": "jdbc:postgresql://localhost:5432/postgres",
+            "username": "postgres",
+            "password": "postgres",
+            "costParams": {"join": 2.0, "agg": 2.0, "sort": 2.0, "trans": 1.0},
+            "cardEstType": "postgres",
+            "partitionType": "postgres",
+            "dialect": "postgres",
+            "disableOps": [],
+            "partition": {"max_partition_per_table": 32, "max_parallelism": 8}
+          }
+          JSON
+          done
+          echo '{"type": "MANUAL", "dialect": "postgres", "schema": {}}' > "$FED_CONFIG_PATH/local.json"
+
+      - name: Test federated queries
+        working-directory: connectorx-python
+        run: |
+          uv run pytest connectorx/tests/test_federation.py -v -rs | tee "$RUNNER_TEMP/fed.log"
+          grep -Eq '^=+ 3 passed' "$RUNNER_TEMP/fed.log" || { echo "expected 3 federation tests to pass, none skipped" >&2; exit 1; }

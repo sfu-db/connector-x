@@ -11,6 +11,7 @@
 
 use super::driver::{self, MsSQLDriverKind};
 use super::errors::MsSQLSourceError;
+use super::options::MsSqlOptions;
 use super::typesystem::{FloatN, IntN, MsSQLTypeSystem};
 use super::{tds_impl, tiberius_impl};
 use crate::{
@@ -27,7 +28,9 @@ use uuid_old::Uuid;
 /// Gives the dispatcher one source type while retaining the selected backend
 /// and its connection pool for the lifetime of this source.
 pub enum MsSQLSource {
+    /// Source backed by `tiberius`.
     Tiberius(tiberius_impl::MsSQLSource),
+    /// Source backed by `mssql-tds`.
     MssqlTds(tds_impl::MsSQLSource),
 }
 
@@ -35,13 +38,24 @@ impl MsSQLSource {
     /// Captures the current driver choice and lets that backend create its pool.
     /// Later changes to the process-wide setting do not affect this source.
     pub fn new(rt: Arc<Runtime>, conn: &str, nconn: usize) -> Result<Self, MsSQLSourceError> {
+        Self::new_with_options(rt, conn, nconn, &MsSqlOptions::default())
+    }
+
+    /// Like [`MsSQLSource::new`], applying SQL Server [`MsSqlOptions`]. Each
+    /// backend validates them: the Tiberius backend rejects access tokens.
+    pub fn new_with_options(
+        rt: Arc<Runtime>,
+        conn: &str,
+        nconn: usize,
+        options: &MsSqlOptions,
+    ) -> Result<Self, MsSQLSourceError> {
         match driver::active_driver() {
             MsSQLDriverKind::Tiberius => Ok(MsSQLSource::Tiberius(
-                tiberius_impl::MsSQLSource::new(rt, conn, nconn)?,
+                tiberius_impl::MsSQLSource::new_with_options(rt, conn, nconn, options)?,
             )),
-            MsSQLDriverKind::MssqlTds => Ok(MsSQLSource::MssqlTds(tds_impl::MsSQLSource::new(
-                rt, conn, nconn,
-            )?)),
+            MsSQLDriverKind::MssqlTds => Ok(MsSQLSource::MssqlTds(
+                tds_impl::MsSQLSource::new_with_options(rt, conn, nconn, options)?,
+            )),
         }
     }
 }
@@ -70,6 +84,13 @@ impl Source for MsSQLSource {
         match self {
             MsSQLSource::Tiberius(s) => s.set_origin_query(query),
             MsSQLSource::MssqlTds(s) => s.set_origin_query(query),
+        }
+    }
+
+    fn set_pre_execution_queries(&mut self, pre_execution_queries: Option<&[String]>) {
+        match self {
+            MsSQLSource::Tiberius(s) => s.set_pre_execution_queries(pre_execution_queries),
+            MsSQLSource::MssqlTds(s) => s.set_pre_execution_queries(pre_execution_queries),
         }
     }
 
@@ -120,7 +141,9 @@ impl Source for MsSQLSource {
 /// Preserves the source's backend for each query partition, so row counting
 /// and parser creation use the same driver rather than consulting the selector.
 pub enum MsSQLSourcePartition {
+    /// Partition of a `tiberius` source.
     Tiberius(tiberius_impl::MsSQLSourcePartition),
+    /// Partition of a `mssql-tds` source.
     MssqlTds(tds_impl::MsSQLSourcePartition),
 }
 
@@ -161,9 +184,11 @@ impl SourcePartition for MsSQLSourcePartition {
 /// Lets transports consume either backend through one parser type. The variant
 /// comes from the partition, keeping row fetching and value decoding together.
 pub enum MsSQLSourceParser<'a> {
+    /// Parser of a `tiberius` partition.
     Tiberius(tiberius_impl::MsSQLSourceParser<'a>),
     // The TDS parser owns its pooled connection lease, so unlike Tiberius it
     // needs no lifetime tied to the partition.
+    /// Parser of a `mssql-tds` partition.
     MssqlTds(tds_impl::MsSQLSourceParser),
 }
 

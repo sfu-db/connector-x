@@ -1,4 +1,5 @@
 use super::errors::MySQLSourceError;
+use crate::constants::CONNECT_TIMEOUT;
 use r2d2_mysql::mysql::{Opts, OptsBuilder, SslOpts};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -14,6 +15,15 @@ const SSL_PARAMS: &[&str] = &["ssl-mode", "sslmode", "ssl-ca"];
 /// The `mysql` crate configures TLS programmatically via [`OptsBuilder::ssl_opts`] and
 /// errors on unknown URL parameters, so the SSL parameters are parsed and removed here
 /// rather than passed through to [`Opts::from_url`].
+///
+/// The crate also defaults `prefer_socket` to `true`. After a TCP handshake to a
+/// loopback address it reads the server's `socket` variable and reconnects through
+/// that Unix socket, so a forwarded port such as `127.0.0.1:9999` lands on the local
+/// server. An explicit TCP port disables that automatic preference. A URL that sets
+/// `socket` or `prefer_socket`, and a URL with no port, keeps the parsed driver value.
+///
+/// ConnectorX's `connect_timeout` (seconds) is removed too. Unless the URL sets the driver's
+/// own `tcp_connect_timeout_ms`, it also bounds the TCP connect.
 pub fn build_opts(conn: &str) -> Result<OptsBuilder, MySQLSourceError> {
     let url = Url::parse(conn)?;
 
@@ -23,8 +33,33 @@ pub fn build_opts(conn: &str) -> Result<OptsBuilder, MySQLSourceError> {
         .collect();
     let ssl_opts = ssl_opts_from_params(&params)?;
 
-    let opts = Opts::from_url(strip_ssl_params(&url).as_str())?;
-    Ok(OptsBuilder::from_opts(opts).ssl_opts(ssl_opts))
+    let opts = Opts::from_url(strip_cx_params(&url).as_str())?;
+    let mut builder = match crate::utils::connect_timeout(&url)? {
+        Some(timeout) if opts.get_tcp_connect_timeout().is_none() => {
+            OptsBuilder::from_opts(opts).tcp_connect_timeout(Some(timeout))
+        }
+        _ => OptsBuilder::from_opts(opts),
+    };
+    if explicit_tcp_port_without_socket_choice(&url) {
+        builder = builder.prefer_socket(false);
+    }
+    Ok(builder.ssl_opts(ssl_opts))
+}
+
+/// An explicit TCP port (in the authority or the `port` query) with no `socket` or
+/// `prefer_socket` parameter. Those parameters are the driver's own names, matched
+/// case-sensitively the same way [`Opts::from_url`] matches them.
+fn explicit_tcp_port_without_socket_choice(url: &Url) -> bool {
+    let mut explicit_port = url.port().is_some();
+    let mut socket_choice = false;
+    for (key, _) in url.query_pairs() {
+        match key.as_ref() {
+            "port" => explicit_port = true,
+            "socket" | "prefer_socket" => socket_choice = true,
+            _ => {}
+        }
+    }
+    explicit_port && !socket_choice
 }
 
 /// Translate a MySQL `ssl-mode` value into [`SslOpts`], returning `None` when TLS is not
@@ -57,10 +92,13 @@ fn ssl_opts_from_params(
     Ok(Some(ssl_opts))
 }
 
-fn strip_ssl_params(url: &Url) -> Url {
+/// The URL without the SSL parameters and `connect_timeout`, which the `mysql` crate rejects.
+fn strip_cx_params(url: &Url) -> Url {
     let kept: Vec<(String, String)> = url
         .query_pairs()
-        .filter(|(k, _)| !SSL_PARAMS.contains(&k.to_ascii_lowercase().as_str()))
+        .filter(|(k, _)| {
+            k != CONNECT_TIMEOUT && !SSL_PARAMS.contains(&k.to_ascii_lowercase().as_str())
+        })
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
 
@@ -147,5 +185,81 @@ mod tests {
         .into();
         assert!(opts.get_ssl_opts().is_some());
         assert!(!opts.get_prefer_socket());
+    }
+
+    #[test]
+    fn explicit_loopback_port_stays_on_that_port() {
+        // Automatic socket preference would drop 127.0.0.1:9999 onto the local socket.
+        let opts: Opts = build_opts("mysql://user:pass@127.0.0.1:9999/db")
+            .unwrap()
+            .into();
+        assert_eq!(opts.get_tcp_port(), 9999);
+        assert!(!opts.get_prefer_socket());
+    }
+
+    #[test]
+    fn portless_url_keeps_driver_socket_preference() {
+        let conn = "mysql://user:pass@127.0.0.1/db";
+        let ours: Opts = build_opts(conn).unwrap().into();
+        let driver: Opts = Opts::from_url(conn).unwrap();
+        assert_eq!(ours.get_tcp_port(), driver.get_tcp_port());
+        assert_eq!(ours.get_prefer_socket(), driver.get_prefer_socket());
+    }
+
+    #[test]
+    fn explicit_socket_choice_survives_on_a_url_with_a_port() {
+        let prefer_on: Opts = build_opts("mysql://user:pass@127.0.0.1:9999/db?prefer_socket=true")
+            .unwrap()
+            .into();
+        assert_eq!(prefer_on.get_tcp_port(), 9999);
+        assert!(prefer_on.get_prefer_socket());
+
+        let prefer_off: Opts =
+            build_opts("mysql://user:pass@127.0.0.1:9999/db?prefer_socket=false")
+                .unwrap()
+                .into();
+        assert_eq!(prefer_off.get_tcp_port(), 9999);
+        assert!(!prefer_off.get_prefer_socket());
+
+        let socket: Opts = build_opts("mysql://user:pass@127.0.0.1:9999/db?socket=/tmp/mysql.sock")
+            .unwrap()
+            .into();
+        let driver: Opts =
+            Opts::from_url("mysql://user:pass@127.0.0.1:9999/db?socket=/tmp/mysql.sock").unwrap();
+        assert_eq!(socket.get_tcp_port(), 9999);
+        assert_eq!(socket.get_socket(), Some("/tmp/mysql.sock"));
+        assert_eq!(socket.get_prefer_socket(), driver.get_prefer_socket());
+    }
+
+    #[test]
+    fn connect_timeout_is_stripped_and_bounds_the_tcp_connect() {
+        // The mysql crate rejects parameters it doesn't know, so this would fail if it were kept.
+        let opts: Opts = build_opts("mysql://user:pass@host:3306/db?connect_timeout=3")
+            .unwrap()
+            .into();
+        assert_eq!(
+            opts.get_tcp_connect_timeout(),
+            Some(std::time::Duration::from_secs(3))
+        );
+        // The driver's own parameter takes precedence.
+        let opts: Opts = build_opts(
+            "mysql://user:pass@host:3306/db?connect_timeout=3&tcp_connect_timeout_ms=500",
+        )
+        .unwrap()
+        .into();
+        assert_eq!(
+            opts.get_tcp_connect_timeout(),
+            Some(std::time::Duration::from_millis(500))
+        );
+        let opts: Opts = build_opts("mysql://user:pass@host:3306/db").unwrap().into();
+        assert_eq!(opts.get_tcp_connect_timeout(), None);
+    }
+
+    #[test]
+    fn invalid_connect_timeout_is_an_error() {
+        let err = build_opts("mysql://user:pass@host:3306/db?connect_timeout=-1")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("connect_timeout"), "{err}");
     }
 }

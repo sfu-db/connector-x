@@ -5,6 +5,7 @@ import pytest
 from pandas.testing import assert_frame_equal
 
 from .. import read_sql, ConnectionUrl
+from . import STR_DTYPE
 
 
 @pytest.fixture(scope="module")  # type: ignore
@@ -25,7 +26,7 @@ def test_bigquery_without_partition(bigquery_url: str) -> None:
         data={
             "test_int": pd.Series([1, 2, 4, 5, 2333], dtype="Int64"),
             "test_string": pd.Series(
-                ["str1", "str2", None, "str05", None], dtype="object"
+                ["str1", "str2", None, "str05", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([1.10, 2.20, -4.44, None, None], dtype="float64"),
             "test_bool": pd.Series([True, False, False, None, True], dtype="boolean"),
@@ -53,7 +54,7 @@ def test_bigquery_with_partition(bigquery_url: str) -> None:
         data={
             "test_int": pd.Series([1, 2, 4, 5, 2333], dtype="Int64"),
             "test_string": pd.Series(
-                ["str1", "str2", None, "str05", None], dtype="object"
+                ["str1", "str2", None, "str05", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([1.10, 2.20, -4.44, None, None], dtype="float64"),
             "test_bool": pd.Series([True, False, False, None, True], dtype="boolean"),
@@ -75,7 +76,7 @@ def test_bigquery_with_partition_without_partition_range(bigquery_url: str) -> N
         data={
             "test_int": pd.Series([1, 2, 4, 5, 2333], dtype="Int64"),
             "test_string": pd.Series(
-                ["str1", "str2", None, "str05", None], dtype="object"
+                ["str1", "str2", None, "str05", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([1.10, 2.20, -4.44, None, None], dtype="float64"),
             "test_bool": pd.Series([True, False, False, None, True], dtype="boolean"),
@@ -100,7 +101,7 @@ def test_bigquery_manual_partition(bigquery_url: str) -> None:
         data={
             "test_int": pd.Series([1, 2, 4, 5, 2333], dtype="Int64"),
             "test_string": pd.Series(
-                ["str1", "str2", None, "str05", None], dtype="object"
+                ["str1", "str2", None, "str05", None], dtype=STR_DTYPE
             ),
             "test_float": pd.Series([1.10, 2.20, -4.44, None, None], dtype="float64"),
             "test_bool": pd.Series([True, False, False, None, True], dtype="boolean"),
@@ -121,7 +122,7 @@ def test_bigquery_some_empty_partition(bigquery_url: str) -> None:
         index=range(1),
         data={
             "test_int": pd.Series([1], dtype="Int64"),
-            "test_string": pd.Series(["str1"], dtype="object"),
+            "test_string": pd.Series(["str1"], dtype=STR_DTYPE),
             "test_float": pd.Series([1.10], dtype="float64"),
             "test_bool": pd.Series([True], dtype="boolean"),
         },
@@ -146,14 +147,14 @@ def test_bigquery_join(bigquery_url: str) -> None:
                     "str1",
                     "str2",
                 ],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
             "test_str": pd.Series(
                 [
                     "😁😂😜",
                     "こんにちはЗдра́в",
                 ],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
         },
     )
@@ -183,14 +184,14 @@ def test_bigquery_join_with_partition(bigquery_url: str) -> None:
                     "str1",
                     "str2",
                 ],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
             "test_str": pd.Series(
                 [
                     "😁😂😜",
                     "こんにちはЗдра́в",
                 ],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
         },
     )
@@ -287,7 +288,7 @@ def test_bigquery_types(bigquery_url: str) -> None:
             "test_date": pd.Series(
                 ["1937-01-28", "2053-07-25", None], dtype="datetime64[us]"
             ),
-            "test_time": pd.Series(["00:00:00", "12:59:59", None], dtype="object"),
+            "test_time": pd.Series(["00:00:00", "12:59:59", None], dtype=STR_DTYPE),
             "test_datetime": pd.Series(
                 [None, "2053-07-25 12:59:59", "1937-01-28 00:00:00"],
                 dtype="datetime64[us]",
@@ -296,10 +297,10 @@ def test_bigquery_types(bigquery_url: str) -> None:
                 ["1970-01-01 00:00:01.000", None, "2004-02-29 09:00:01.300"],
                 dtype="datetime64[us]",
             ),
-            "test_str": pd.Series(["😁😂😜", "こんにちはЗдра́в", None], dtype="object"),
+            "test_str": pd.Series(["😁😂😜", "こんにちはЗдра́в", None], dtype=STR_DTYPE),
             "test_bytes": pd.Series(
                 ["8J+YgfCfmILwn5ic", "44GT44KT44Gr44Gh44Gv0JfQtNGA0LDMgdCy", None],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
         },
     )

@@ -5,6 +5,7 @@ import pytest
 from pandas.testing import assert_frame_equal
 
 from .. import read_sql, ConnectionUrl
+from . import STR_DTYPE
 
 # clickhouse_url fixture is now defined in conftest.py
 # It uses testcontainers if available, otherwise the CLICKHOUSE_URL environment variable
@@ -41,7 +42,7 @@ def test_clickhouse_without_partition(clickhouse_url: str) -> None:
         index=range(3),
         data={
             "test_int": pd.Series([1, 2, 3], dtype="int64"),
-            "test_str": pd.Series(["abc", "defg", "hijkl"], dtype="object"),
+            "test_str": pd.Series(["abc", "defg", "hijkl"], dtype=STR_DTYPE),
         },
     )
     assert_frame_equal(df, expected, check_names=True)
@@ -58,7 +59,7 @@ def test_clickhouse_with_partition(clickhouse_url: str) -> None:
         data={
             "test_int": pd.Series([1, 2, 3, 4, 5, 6], dtype="int64"),
             "test_str": pd.Series(
-                ["abc", "defg", "hijkl", "mnopqr", "st", "u"], dtype="object"
+                ["abc", "defg", "hijkl", "mnopqr", "st", "u"], dtype=STR_DTYPE
             ),
         },
     )
@@ -82,8 +83,8 @@ def test_clickhouse_types(clickhouse_url: str) -> None:
                 dtype="datetime64[us]",
             ),
             "test_decimal": pd.Series(["2.22", "3.33", "4.44"], dtype="float64"),
-            "test_varchar": pd.Series(["こんにちは", "Ha好ち😁ðy", "b"], dtype="object"),
-            "test_char": pd.Series(["0123456789", "abcdefghij", "321"], dtype="object"),
+            "test_varchar": pd.Series(["こんにちは", "Ha好ち😁ðy", "b"], dtype=STR_DTYPE),
+            "test_char": pd.Series(["0123456789", "abcdefghij", "321"], dtype=STR_DTYPE),
         },
     )
     assert_frame_equal(df, expected, check_names=True)

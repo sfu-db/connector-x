@@ -2,6 +2,7 @@ import pandas as pd
 from pandas.testing import assert_frame_equal
 
 from .. import read_sql
+from . import STR_DTYPE
 
 # trino_url fixture is now defined in conftest.py
 # It uses testcontainers if available, otherwise the TRINO_URL environment variable
@@ -223,7 +224,7 @@ def test_trino_join(trino_url: str) -> None:
                     "こんにちは",
                     "русский",
                 ],
-                dtype="object",
+                dtype=STR_DTYPE,
             ),
         },
     )
@@ -260,10 +261,10 @@ def test_trino_types_binary(trino_url: str) -> None:
             "test_double": pd.Series([123.4567890123, 123.4567890123, None], dtype="float64"),
             "test_decimal": pd.Series([1234567890.12, 1234567890.12, None], dtype="float64"),
             "test_date": pd.Series(["9999-12-31", "9999-12-31", None], dtype="datetime64[us]"),
-            "test_time": pd.Series(["12:00:00", "12:00:00", None], dtype="object"),
+            "test_time": pd.Series(["12:00:00", "12:00:00", None], dtype=STR_DTYPE),
             "test_timestamp": pd.Series(["9999-12-31 12:00:00.123456", "9999-12-31 12:00:00.123456", None], dtype="datetime64[us]"),
-            "test_varchar": pd.Series(["Sample text", "Sample text", None], dtype="object"),
-            "test_uuid": pd.Series(["f4967dbb-33e9-4242-a13a-45b56ce60dba", "1c8b79d0-4508-4974-b728-7651bce4a5a5", None], dtype="object"),
+            "test_varchar": pd.Series(["Sample text", "Sample text", None], dtype=STR_DTYPE),
+            "test_uuid": pd.Series(["f4967dbb-33e9-4242-a13a-45b56ce60dba", "1c8b79d0-4508-4974-b728-7651bce4a5a5", None], dtype=STR_DTYPE),
         },
     )
     assert_frame_equal(df, expected, check_names=True)
@@ -335,9 +336,9 @@ def test_trino_complex_types(trino_url: str) -> None:
     assert df.shape == (3, 4)
     assert df["test_int"].dtype == "Int64"
     # Complex types are serialized as JSON strings in a Utf8 column
-    assert df["test_array"].dtype == "object"
-    assert df["test_map"].dtype == "object"
-    assert df["test_row"].dtype == "object"
+    assert df["test_array"].dtype == STR_DTYPE
+    assert df["test_map"].dtype == STR_DTYPE
+    assert df["test_row"].dtype == STR_DTYPE
 
     # Row 1: ARRAY['rust','python'], MAP(['team'],['data']), ROW('123 Main','SF')
     arr = json.loads(df["test_array"].iloc[0])

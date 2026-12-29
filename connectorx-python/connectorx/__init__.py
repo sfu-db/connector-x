@@ -1,18 +1,22 @@
 from __future__ import annotations
 
+import contextlib
 import importlib
 import sys
 import urllib.parse
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from importlib.metadata import version
 from pathlib import Path
-from typing import Literal, TYPE_CHECKING, overload, Generic, TypeVar
+from typing import Literal, TYPE_CHECKING, overload, Generic, TypeVar, Union
 
 from .connectorx import (
     read_sql as _read_sql,
     partition_sql as _partition_sql,
     read_sql2 as _read_sql2,
     get_meta as _get_meta,
+    bind_params as _bind_params,
+    MsSqlOptions,
+    ArrowStream,
 )
 
 try:
@@ -54,6 +58,9 @@ os.environ.setdefault(
 
 Protocol = Literal["csv", "binary", "cursor", "simple", "text"]
 
+# a value for a placeholder in a query
+SqlParam = Union[str, int, float, bool, None]
+
 
 _BackendT = TypeVar("_BackendT")
 
@@ -61,22 +68,41 @@ _BackendT = TypeVar("_BackendT")
 def rewrite_conn(
     conn: str | ConnectionUrl, protocol: Protocol | None = None
 ) -> tuple[str, Protocol]:
+    backend, connection_details = conn.split(":", 1) if conn else ("", "")
+    is_redshift = "redshift" in backend and "-iam" not in backend
+    if is_redshift:
+        conn = f"postgresql:{connection_details}"
     if not protocol:
         # note: redshift/clickhouse are not compatible with the 'binary' protocol, and use other database
         # drivers to connect. set a compatible protocol and masquerade as the appropriate backend.
-        backend, connection_details = conn.split(":", 1) if conn else ("", "")
-        if "redshift" in backend and "-iam" not in backend:
-            conn = f"postgresql:{connection_details}"
+        if is_redshift:
             protocol = "cursor"
+        elif backend.split("+")[0] == "vertica":
+            # Vertica speaks the PostgreSQL protocol, but only 'simple' can read its results.
+            protocol = "simple"
         else:
             protocol = "binary"
     return conn, protocol
+
+
+def _with_params(
+    conn: str | ConnectionUrl, query: str, params: Sequence[SqlParam] | None
+) -> str:
+    if params is None:
+        return query
+    # a str is a sequence too, of its characters
+    if isinstance(params, str) or not isinstance(params, Sequence):
+        raise TypeError("params must be a list or tuple of values")
+    return _bind_params(conn, query, list(params))
 
 
 def get_meta(
     conn: str | ConnectionUrl,
     query: str,
     protocol: Protocol | None = None,
+    *,
+    source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
 ) -> pd.DataFrame:
     """
     Get metadata (header) of the given query (only for pandas)
@@ -89,11 +115,17 @@ def get_meta(
       a SQL query or a list of SQL queries.
     protocol
       backend-specific transfer protocol directive; defaults to 'binary' (except for redshift
-      connection strings, where 'cursor' will be used instead).
+      connection strings, where 'cursor' will be used instead, and vertica, where 'simple' is
+      the only protocol).
+    source_options
+      database-specific options, e.g. ``MsSqlOptions``; see `read_sql`.
+    params
+      values for the placeholders in the query; see `read_sql`.
 
     """
     conn, protocol = rewrite_conn(conn, protocol)
-    result = _get_meta(conn, query, protocol)
+    query = _with_params(conn, query, params)
+    result = _get_meta(conn, query, protocol, source_options=source_options)
     df = reconstruct_pandas(result)
     return df
 
@@ -103,7 +135,10 @@ def partition_sql(
     query: str,
     partition_on: str,
     partition_num: int,
-    partition_range: tuple[int, int] | None = None,
+    partition_range: tuple[int, int] | tuple[str, str] | None = None,
+    *,
+    source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
 ) -> list[str]:
     """
     Partition the sql query
@@ -115,20 +150,26 @@ def partition_sql(
     query
       a SQL query or a list of SQL queries.
     partition_on
-      the column on which to partition the result.
+      the column on which to partition the result. On PostgreSQL 14+, "ctid" splits a query
+      that reads one table by its pages instead, with no partition column needed.
     partition_num
       how many partitions to generate.
     partition_range
-      the value range of the partition column.
+      the value range of the partition column. On SQL Server, a uniqueidentifier column
+      takes two GUID strings.
+    source_options
+      database-specific options, e.g. ``MsSqlOptions``; see `read_sql`.
+    params
+      values for the placeholders in the query; see `read_sql`. The returned queries contain them.
     """
     partition_query = {
-        "query": query,
+        "query": _with_params(rewrite_conn(conn)[0], query, params),
         "column": partition_on,
         "min": partition_range and partition_range[0],
         "max": partition_range and partition_range[1],
         "num": partition_num,
     }
-    return _partition_sql(conn, partition_query)
+    return _partition_sql(conn, partition_query, source_options=source_options)
 
 
 def read_sql_pandas(
@@ -137,9 +178,11 @@ def read_sql_pandas(
     index_col: str | None = None,
     protocol: Protocol | None = None,
     partition_on: str | None = None,
-    partition_range: tuple[int, int] | None = None,
+    partition_range: tuple[int, int] | tuple[str, str] | None = None,
     partition_num: int | None = None,
     pre_execution_queries: list[str] | str | None = None,
+    source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
 ) -> pd.DataFrame:
     """
     Run the SQL query, download the data from database into a dataframe.
@@ -170,6 +213,8 @@ def read_sql_pandas(
         partition_num=partition_num,
         index_col=index_col,
         pre_execution_queries=pre_execution_queries,
+        source_options=source_options,
+        params=params,
     )
 
 
@@ -181,10 +226,12 @@ def read_sql(
     *,
     protocol: Protocol | None = None,
     partition_on: str | None = None,
-    partition_range: tuple[int, int] | None = None,
+    partition_range: tuple[int, int] | tuple[str, str] | None = None,
     partition_num: int | None = None,
     index_col: str | None = None,
     pre_execution_query: list[str] | str | None = None,
+    source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
     **kwargs
 ) -> pd.DataFrame: ...
 
@@ -197,10 +244,12 @@ def read_sql(
     return_type: Literal["pandas"],
     protocol: Protocol | None = None,
     partition_on: str | None = None,
-    partition_range: tuple[int, int] | None = None,
+    partition_range: tuple[int, int] | tuple[str, str] | None = None,
     partition_num: int | None = None,
     index_col: str | None = None,
     pre_execution_query: list[str] | str | None = None,
+    source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
     **kwargs
 ) -> pd.DataFrame: ...
 
@@ -213,10 +262,12 @@ def read_sql(
     return_type: Literal["arrow"],
     protocol: Protocol | None = None,
     partition_on: str | None = None,
-    partition_range: tuple[int, int] | None = None,
+    partition_range: tuple[int, int] | tuple[str, str] | None = None,
     partition_num: int | None = None,
     index_col: str | None = None,
     pre_execution_query: list[str] | str | None = None,
+    source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
     **kwargs
 ) -> pa.Table: ...
 
@@ -229,10 +280,12 @@ def read_sql(
     return_type: Literal["modin"],
     protocol: Protocol | None = None,
     partition_on: str | None = None,
-    partition_range: tuple[int, int] | None = None,
+    partition_range: tuple[int, int] | tuple[str, str] | None = None,
     partition_num: int | None = None,
     index_col: str | None = None,
     pre_execution_query: list[str] | str | None = None,
+    source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
     **kwargs
 ) -> mpd.DataFrame: ...
 
@@ -245,10 +298,12 @@ def read_sql(
     return_type: Literal["dask"],
     protocol: Protocol | None = None,
     partition_on: str | None = None,
-    partition_range: tuple[int, int] | None = None,
+    partition_range: tuple[int, int] | tuple[str, str] | None = None,
     partition_num: int | None = None,
     index_col: str | None = None,
     pre_execution_query: list[str] | str | None = None,
+    source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
     **kwargs
 ) -> dd.DataFrame: ...
 
@@ -261,12 +316,30 @@ def read_sql(
     return_type: Literal["polars"],
     protocol: Protocol | None = None,
     partition_on: str | None = None,
+    partition_range: tuple[int, int] | tuple[str, str] | None = None,
+    partition_num: int | None = None,
+    index_col: str | None = None,
+    pre_execution_query: list[str] | str | None = None,
+    source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
+    **kwargs
+) -> pl.DataFrame: ...
+
+
+@overload
+def read_sql(
+    conn: str | ConnectionUrl | dict[str, str] | dict[str, ConnectionUrl],
+    query: list[str] | str,
+    *,
+    return_type: Literal["arrow_c_stream"],
+    protocol: Protocol | None = None,
+    partition_on: str | None = None,
     partition_range: tuple[int, int] | None = None,
     partition_num: int | None = None,
     index_col: str | None = None,
     pre_execution_query: list[str] | str | None = None,
     **kwargs
-) -> pl.DataFrame: ...
+) -> ArrowStream: ...
 
 
 def read_sql(
@@ -274,18 +347,20 @@ def read_sql(
     query: list[str] | str,
     *,
     return_type: Literal[
-        "pandas", "polars", "arrow", "modin", "dask", "arrow_stream"
+        "pandas", "polars", "arrow", "modin", "dask", "arrow_stream", "arrow_c_stream"
     ] = "pandas",
     protocol: Protocol | None = None,
     partition_on: str | None = None,
-    partition_range: tuple[int, int] | None = None,
+    partition_range: tuple[int, int] | tuple[str, str] | None = None,
     partition_num: int | None = None,
     index_col: str | None = None,
     strategy: str | None = None,
     pre_execution_query: list[str] | str | None = None,
+    source_options: MsSqlOptions | None = None,
+    params: Sequence[SqlParam] | None = None,
     **kwargs
 
-) -> pd.DataFrame | mpd.DataFrame | dd.DataFrame | pl.DataFrame | pa.Table | pa.RecordBatchReader:
+) -> pd.DataFrame | mpd.DataFrame | dd.DataFrame | pl.DataFrame | pa.Table | pa.RecordBatchReader | ArrowStream:
     """
     Run the SQL query, download the data from database into a dataframe.
 
@@ -296,14 +371,23 @@ def read_sql(
     query
       a SQL query or a list of SQL queries.
     return_type
-      the return type of this function; one of "arrow", "arrow_stream", "pandas", "modin", "dask" or "polars".
+      the return type of this function; one of "arrow", "arrow_stream", "arrow_c_stream", "pandas",
+      "modin", "dask" or "polars". "arrow_c_stream" returns a `connectorx.ArrowStream`, which
+      implements the Arrow PyCapsule Interface (`__arrow_c_stream__`, `__arrow_c_schema__`) and so
+      can be read without pyarrow by any library that accepts it, e.g. `polars.DataFrame(stream)`,
+      `pyarrow.table(stream)` or `duckdb.sql("SELECT * FROM stream")`. Its batches are fetched
+      while the consumer reads them, and it can only be read once. "polars" needs no pyarrow
+      either when polars >= 1.3 is installed.
     protocol
       backend-specific transfer protocol directive; defaults to 'binary' (except for redshift
-      connection strings, where 'cursor' will be used instead).
+      connection strings, where 'cursor' will be used instead, and vertica, where 'simple' is
+      the only protocol).
     partition_on
-      the column on which to partition the result.
+      the column on which to partition the result. On PostgreSQL 14+, "ctid" splits a query
+      that reads one table by its pages instead, with no partition column needed.
     partition_range
-      the value range of the partition column.
+      the value range of the partition column. On SQL Server, a uniqueidentifier column
+      takes two GUID strings.
     partition_num
       how many partitions to generate.
     index_col
@@ -312,9 +396,24 @@ def read_sql(
       strategy of rewriting the federated query for join pushdown.
     pre_execution_query
       SQL query or list of SQL queries executed before main query; can be used to set runtime
-      configurations using SET statements; only applicable for source "Postgres" and "MySQL".
+      configurations using SET statements (ALTER SESSION or PL/SQL blocks on Oracle); only
+      applicable for source "Postgres", "MySQL", "Oracle" and "MsSQL".
+    source_options
+      database-specific options that are not part of the connection string. Currently only
+      ``MsSqlOptions`` for SQL Server, e.g. ``MsSqlOptions(access_token=token)`` to authenticate
+      with a Microsoft Entra ID (Azure AD) access token instead of credentials in the connection
+      string (default "mssql-tds" driver only). Pass the raw token string, e.g.
+      ``credential.get_token("https://database.windows.net/.default").token``, and acquire a fresh
+      one before it expires.
+    params
+      values for the placeholders in the query: ``$1``, ``$2``, ... for PostgreSQL (and Redshift
+      and Vertica), ``?`` for the other databases, e.g.
+      ``read_sql(url, "SELECT * FROM t WHERE name = $1", params=[name])``. Use this instead of
+      formatting values into the query, which allows SQL injection. Takes str, int, float, bool
+      and None. With a list of queries, each one gets all the params. Not supported for federated
+      queries, DuckDB and TDengine.
     batch_size
-      the maximum size of each batch when return type is `arrow_stream`.
+      the maximum size of each batch when return type is `arrow_stream` or `arrow_c_stream`.
 
     Examples
     ========
@@ -348,6 +447,10 @@ def read_sql(
         assert (
             protocol is None
         ), "Federated query does not support specifying protocol for now"
+        if source_options is not None:
+            raise ValueError("Federated query does not support source_options")
+        if params is not None:
+            raise ValueError("Federated query does not support params")
 
         query = remove_ending_semicolon(query)
 
@@ -365,8 +468,10 @@ def read_sql(
                 df = pl.DataFrame.from_arrow(df)
         return df
 
+    conn, protocol = rewrite_conn(conn, protocol)
+
     if isinstance(query, str):
-        query = remove_ending_semicolon(query)
+        query = _with_params(conn, remove_ending_semicolon(query), params)
 
         if partition_on is None:
             queries = [query]
@@ -381,7 +486,9 @@ def read_sql(
             }
             queries = None
     elif isinstance(query, list):
-        queries = [remove_ending_semicolon(subquery) for subquery in query]
+        queries = [
+            _with_params(conn, remove_ending_semicolon(subquery), params) for subquery in query
+        ]
         partition_query = None
 
         if partition_on is not None:
@@ -396,8 +503,6 @@ def read_sql(
     else:
         pre_execution_queries = None
 
-    conn, protocol = rewrite_conn(conn, protocol)
-
     if return_type in {"modin", "dask", "pandas"}:
         try_import_module("pandas")
 
@@ -408,6 +513,7 @@ def read_sql(
             protocol=protocol,
             partition_query=partition_query,
             pre_execution_queries=pre_execution_queries,
+            source_options=source_options,
         )
         df = reconstruct_pandas(result)
 
@@ -421,6 +527,21 @@ def read_sql(
             dd = try_import_module("dask.dataframe")
             df = dd.from_pandas(df, npartitions=1)
 
+    elif return_type == "polars" and _polars_reads_pycapsule():
+        # polars reads the Arrow C stream itself, so pyarrow isn't needed.
+        import polars as pl
+
+        result = _read_sql(
+            conn,
+            "arrow_c_table",
+            queries=queries,
+            protocol=protocol,
+            partition_query=partition_query,
+            pre_execution_queries=pre_execution_queries,
+            source_options=source_options,
+        )
+        with _explain_polars_interval_error():
+            df = pl.DataFrame(result).rechunk()
     elif return_type in {"arrow", "polars"}:
         try_import_module("pyarrow")
 
@@ -431,16 +552,18 @@ def read_sql(
             protocol=protocol,
             partition_query=partition_query,
             pre_execution_queries=pre_execution_queries,
+            source_options=source_options,
         )
 
         df = reconstruct_arrow(result)
         if return_type in {"polars"}:
             pl = try_import_module("polars")
-            try:
-                df = pl.from_arrow(df)
-            except AttributeError:
-                # previous polars api (< 0.8.*) was pl.DataFrame.from_arrow
-                df = pl.DataFrame.from_arrow(df)
+            with _explain_polars_interval_error():
+                try:
+                    df = pl.from_arrow(df)
+                except AttributeError:
+                    # previous polars api (< 0.8.*) was pl.DataFrame.from_arrow
+                    df = pl.DataFrame.from_arrow(df)
     elif return_type in {"arrow_stream"}:
         batch_size = int(kwargs.get("batch_size", 10000))
         result = _read_sql(
@@ -450,14 +573,59 @@ def read_sql(
             protocol=protocol,
             partition_query=partition_query,
             pre_execution_queries=pre_execution_queries,
+            source_options=source_options,
             batch_size=batch_size
         )
 
         df = reconstruct_arrow_rb(result)
+    elif return_type == "arrow_c_stream":
+        batch_size = int(kwargs.get("batch_size", 10000))
+        df = _read_sql(
+            conn,
+            "arrow_c_stream",
+            queries=queries,
+            protocol=protocol,
+            partition_query=partition_query,
+            pre_execution_queries=pre_execution_queries,
+            source_options=source_options,
+            batch_size=batch_size,
+        )
     else:
         raise ValueError(return_type)
 
     return df
+
+
+@contextlib.contextmanager
+def _explain_polars_interval_error() -> Iterator[None]:
+    """Say how to read a Postgres `interval` column with polars, which has no such type."""
+    try:
+        yield
+    # polars panics, with an exception that isn't an `Exception`, when the result is empty
+    except BaseException as e:
+        # named `month_day_nano_interval` or `MonthDayNano`, depending on where polars fails
+        if "monthdaynano" not in str(e).replace("_", "").lower():
+            raise
+        raise RuntimeError(
+            "polars has no type for calendar intervals (months, days and time); cast the "
+            "`interval` column in the query, e.g. `col::text` or `extract(epoch from col)`"
+        ) from e
+
+
+def _polars_reads_pycapsule() -> bool:
+    """Whether the installed polars builds a DataFrame from an `__arrow_c_stream__` object.
+
+    polars added that in 1.3; older versions go through pyarrow.
+    """
+    try:
+        pl = importlib.import_module("polars")
+    except ModuleNotFoundError:
+        try_import_module("polars")  # raises the usual "install polars" error
+    try:
+        major, minor = (int(p) for p in pl.__version__.split(".")[:2])
+    except ValueError:
+        return False
+    return (major, minor) >= (1, 3)
 
 
 def reconstruct_arrow_rb(results) -> pa.RecordBatchReader:
@@ -497,6 +665,15 @@ def reconstruct_arrow(result: _ArrowInfos) -> pa.Table:
     return pa.Table.from_batches(rbs)
 
 
+def _default_str_dtype(pd):
+    """The dtype pandas itself gives a column of Python strings.
+
+    ``object`` on pandas < 3; pandas' ``str`` dtype (``StringDtype(na_value=nan)``)
+    on pandas >= 3, or on pandas 2 with ``future.infer_string`` turned on.
+    """
+    return pd.Series(["a"]).dtype
+
+
 def reconstruct_pandas(df_infos: _DataframeInfos) -> pd.DataFrame:
     import pandas as pd
 
@@ -505,41 +682,63 @@ def reconstruct_pandas(df_infos: _DataframeInfos) -> pd.DataFrame:
     block_infos = df_infos["block_infos"]
 
     nrows = data[0][0].shape[-1] if isinstance(data[0], tuple) else data[0].shape[-1]
-    blocks = []
+    arrays = []
+    str_dtype = None
     for binfo, block_data in zip(block_infos, data):
         if binfo.dt == 0:  # NumpyArray
-            blocks.append(
-                pd.core.internals.make_block(block_data, placement=binfo.cids)
-            )
+            arrays.append((block_data, binfo.cids))
         elif binfo.dt == 1:  # IntegerArray
-            blocks.append(
-                pd.core.internals.make_block(
+            arrays.append(
+                (
                     pd.core.arrays.IntegerArray(block_data[0], block_data[1]),
-                    placement=binfo.cids[0],
+                    binfo.cids[0],
                 )
             )
         elif binfo.dt == 2:  # BooleanArray
-            blocks.append(
-                pd.core.internals.make_block(
+            arrays.append(
+                (
                     pd.core.arrays.BooleanArray(block_data[0], block_data[1]),
-                    placement=binfo.cids[0],
+                    binfo.cids[0],
                 )
             )
         elif binfo.dt == 3:  # DatetimeArray (ns)
-            blocks.append(
-                pd.core.internals.make_block(
-                    pd.core.arrays.DatetimeArray._from_sequence(block_data), placement=binfo.cids
-                )
+            arrays.append(
+                (pd.core.arrays.DatetimeArray._from_sequence(block_data), binfo.cids)
             )
         elif binfo.dt == 4:  # DatetimeArray (us)
-            blocks.append(
-                pd.core.internals.make_block(
-                    pd.array(block_data, dtype="datetime64[us]"), placement=binfo.cids
+            arrays.append((pd.array(block_data, dtype="datetime64[us]"), binfo.cids))
+        elif binfo.dt == 5:  # StringArray: object block of str / None
+            if str_dtype is None:
+                str_dtype = _default_str_dtype(pd)
+            if str_dtype == object:
+                arrays.append((block_data, binfo.cids))
+            else:
+                # pandas >= 3 (or future.infer_string): one string array per column
+                arrays.extend(
+                    (pd.array(col, dtype=str_dtype), cid)
+                    for col, cid in zip(block_data, binfo.cids)
                 )
-            )
         else:
             raise ValueError(f"unknown dt: {binfo.dt}")
 
+    try:
+        # pandas >= 3.1 deprecates make_block in favour of this public API
+        from pandas.api.internals import create_dataframe_from_blocks
+    except ImportError:
+        pass
+    else:
+        import numpy as np
+
+        return create_dataframe_from_blocks(
+            [
+                (arr, np.atleast_1d(np.asarray(cids, dtype=np.intp)))
+                for arr, cids in arrays
+            ],
+            index=pd.RangeIndex(start=0, stop=nrows, step=1),
+            columns=pd.Index(headers),
+        )
+
+    blocks = [pd.core.internals.make_block(arr, placement=cids) for arr, cids in arrays]
     block_manager = pd.core.internals.BlockManager(
         blocks, [pd.Index(headers), pd.RangeIndex(start=0, stop=nrows, step=1)]
     )
@@ -557,6 +756,7 @@ def remove_ending_semicolon(query: str) -> str:
       SQL query
 
     """
+    query = query.rstrip()
     if query.endswith(";"):
         query = query[:-1]
     return query
@@ -577,12 +777,14 @@ _ServerBackendT = TypeVar(
     bound=Literal[
         "redshift",
         "clickhouse",
+        "taos",
         "postgres",
         "postgresql",
         "mysql",
         "mssql",
         "oracle",
         "duckdb",
+        "vertica",
     ],
 )
 
@@ -692,6 +894,8 @@ class ConnectionUrl(Generic[_BackendT], str):
             db_path = urllib.parse.quote(str(db_path))
             connection = f"{backend}://{db_path}"
         else:
+            username = urllib.parse.quote(username, safe="")
+            password = urllib.parse.quote(password, safe="")
             connection = f"{backend}://{username}:{password}@{server}:{port}/{database}"
             if database_options:
                 connection += "?" + urllib.parse.urlencode(database_options)

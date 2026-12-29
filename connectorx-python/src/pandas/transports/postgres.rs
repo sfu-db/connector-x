@@ -4,7 +4,9 @@ use crate::pandas::{
     typesystem::{DateTimeWrapperMicro, PandasTypeSystem},
 };
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
-use connectorx::sources::postgres::{Bit, HalfVector, IpInet, SparseVector, Vector};
+use connectorx::sources::postgres::{
+    Bit, HalfVector, IpInet, PgInterval, SparseVector, Vector, Wkb,
+};
 use connectorx::{
     impl_transport,
     sources::postgres::{
@@ -46,6 +48,8 @@ macro_rules! impl_postgres_transport {
                 { Float4Array[Vec<Option<f32>>]                 => F64Array[Vec<f64>]                     | conversion option }
                 { Float8Array[Vec<Option<f64>>]                 => F64Array[Vec<f64>]                     | conversion option }
                 { NumericArray[Vec<Option<Decimal>>]            => F64Array[Vec<f64>]                     | conversion option }
+                { VarcharArray[Vec<Option<String>>]             => StrArray[Vec<Option<String>>]          | conversion auto }
+                { TextArray[Vec<Option<String>>]                => StrArray[Vec<Option<String>>]          | conversion none }
                 { Vector[Vector]                                => F64Array[Vec<f64>]                     | conversion option   }
                 { HalfVec[HalfVector]                           => F64Array[Vec<f64>]                     | conversion option   }
                 { Bit[Bit]                                      => Bytes[Vec<u8>]                         | conversion option   }
@@ -66,7 +70,9 @@ macro_rules! impl_postgres_transport {
                 { Range[&'r str]                                => Str[&'r str]                           | conversion none }
                 { TsVector[&'r str]                             => Str[&'r str]                           | conversion none }
                 { Time[NaiveTime]                               => String[String]                         | conversion option }
+                { Interval[PgInterval]                          => String[String]                         | conversion option }
                 { ByteA[Vec<u8>]                                => Bytes[Vec<u8>]                         | conversion auto }
+                { Geometry[Wkb]                                 => Bytes[Vec<u8>]                         | conversion option }
                 { Enum[&'r str]                                 => Str[&'r str]                           | conversion none }
                 { HSTORE[HashMap<String, Option<String>>]       => String[String]                         | conversion option }
             }
@@ -98,6 +104,12 @@ impl<'py, P, C> TypeConversion<HalfVector, Vec<f64>> for PostgresPandasTransport
 impl<'py, P, C> TypeConversion<Bit, Vec<u8>> for PostgresPandasTransport<'py, P, C> {
     fn convert(val: Bit) -> Vec<u8> {
         val.as_bytes().to_vec()
+    }
+}
+
+impl<'py, P, C> TypeConversion<Wkb, Vec<u8>> for PostgresPandasTransport<'py, P, C> {
+    fn convert(val: Wkb) -> Vec<u8> {
+        val.0
     }
 }
 
@@ -227,6 +239,12 @@ impl<'py, P, C> TypeConversion<Decimal, f64> for PostgresPandasTransport<'py, P,
 
 impl<'py, P, C> TypeConversion<NaiveTime, String> for PostgresPandasTransport<'py, P, C> {
     fn convert(val: NaiveTime) -> String {
+        val.to_string()
+    }
+}
+
+impl<'py, P, C> TypeConversion<PgInterval, String> for PostgresPandasTransport<'py, P, C> {
+    fn convert(val: PgInterval) -> String {
         val.to_string()
     }
 }
