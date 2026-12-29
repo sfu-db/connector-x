@@ -197,7 +197,7 @@ jobs:
   verify:
     if: github.event_name == 'push'
     runs-on: ${{ matrix.os }}
-    needs: [win-and-mac, linux]
+    needs: [win-and-mac, linux, apple-arm]
     strategy:
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"]
