@@ -188,17 +188,14 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # Force disable the GIL on free-threading because of https://github.com/sqlalchemy/sqlalchemy/discussions/13256
-      PYTHON_GIL: ${{ (matrix.python-version == '3.14t' || matrix.python-version == '3.15t') && '0' || '1' }}
-      # Points uv at the interpreter from setup-python (works for 3.14t too).
+      PYTHON_GIL: ${{ matrix.python-version == '3.15t' && '0' || '1' }}
+      # Points uv at the interpreter from setup-python (works for 3.15t too).
       UV_PYTHON: ${{ matrix.python-version }}
     # Note: No 'container' - we run directly on the VM to access Docker for Testcontainers
     strategy:
       fail-fast: false
       matrix:
-        # 3.15t is left out: polars only ships abi3 wheels, which free-threaded
-        # builds can't load, and psycopg2-binary/oracledb/cryptography have no
-        # cp315t wheels either.
-        python-version: ["3.14", "3.14t", "3.15"]
+        python-version: ["3.15", "3.15t"]
 
     steps:
       - uses: actions/checkout@v7
@@ -239,9 +236,9 @@ jobs:
           docker --version
           docker ps
 
-      # On 3.14t, packages without free-threaded wheels (polars-runtime-32
-      # and oracledb above all) are built from source, which takes ~11
-      # minutes. The uv cache keeps those built wheels. setup-uv's own cache
+      # On 3.15t, packages without free-threaded wheels are built from
+      # source, which can take a long time. The uv cache keeps those built
+      # wheels. setup-uv's own cache
       # is keyed on the exact uv.lock hash with no fallback, so any lock
       # change rebuilt everything; actions/cache with restore-keys falls back
       # to the last cache for this Python, and uv rebuilds only what changed.
@@ -278,15 +275,15 @@ jobs:
           java-version: "17"
 
       # connectorx-python is its own cargo workspace with its own target/.
-      # 3.14 builds with coverage instrumentation, so it needs its own cache.
-      # 3.15 and 3.14t build the same dependency tree uninstrumented (only
-      # pyo3 differs per ABI), so they share one cache, saved by 3.15.
+      # 3.15 builds with coverage instrumentation, so it needs its own cache.
+      # 3.15t builds uninstrumented and saves the "python" cache, which the
+      # federation job also restores (only pyo3 differs per ABI).
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-rust
-          shared-key: ${{ matrix.python-version == '3.14' && 'python-coverage' || 'python' }}
+          shared-key: ${{ matrix.python-version == '3.15' && 'python-coverage' || 'python' }}
           workspaces: connectorx-python -> target
-          save-if: ${{ env.SAVE_CACHE == 'true' && matrix.python-version != '3.14t' }}
+          save-if: ${{ env.SAVE_CACHE }}
 
       # [tool.uv] package = false keeps uv sync from building the extension;
       # `just test-python` builds it once via maturin develop.
@@ -317,14 +314,14 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
 
       # Measure the Rust code the Python tests exercise (connectorx and the
-      # connectorx-python bindings). Only on 3.14: one instrumented build is
-      # enough, and 3.14t would just report the same lines again.
+      # connectorx-python bindings). Only on 3.15: one instrumented build is
+      # enough, and 3.15t would just report the same lines again.
       - name: Install cargo-llvm-cov
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.15'
         uses: taiki-e/install-action@cargo-llvm-cov
 
       - name: Instrument the extension build for coverage
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.15'
         working-directory: connectorx-python
         run: |
           # show-env single-quotes its values; $GITHUB_ENV wants them bare.
@@ -344,7 +341,7 @@ jobs:
         run: uv run pytest connectorx/tests/test_mssql.py::test_mssql_driver_switch -v -s
 
       - name: Generate python coverage
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.15'
         working-directory: connectorx-python
         run: |
           # `just setup-python` builds with maturin develop --release.
@@ -357,7 +354,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload python coverage to Codecov
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.15'
         uses: codecov/codecov-action@v7
         with:
           files: connectorx-python/lcov-python.info
@@ -385,7 +382,7 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
-      UV_PYTHON: "3.14"
+      UV_PYTHON: "3.15"
       # sfu-db/accio is not released; pin the commit the rewriter is built from.
       ACCIO_REF: c997e2b26bc04a4a6e82d74c73e4d90a38160acb
       PGPASSWORD: postgres
