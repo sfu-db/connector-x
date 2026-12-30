@@ -1,4 +1,5 @@
 use connectorx::{
+    get_arrow::new_record_batch_iter_with_options,
     partition::{partition_with_options, PartitionQuery},
     source_options::SourceOptions,
     source_router::parse_source,
@@ -73,7 +74,8 @@ pub fn read_sql<'py>(
             let origin_query = Some(part.query.clone());
             let part = PartitionQuery::try_from(part)?;
             let part = part.with_pre_execution_queries(pre_execution_queries.as_deref());
-            let queries = partition_with_options(&part, &source_conn, options)
+            let queries = py
+                .detach(|| partition_with_options(&part, &source_conn, options))
                 .map_err(ConnectorXPythonError::from)?;
             (queries, origin_query)
         }
@@ -102,29 +104,27 @@ pub fn read_sql<'py>(
             pre_execution_queries.as_deref(),
             options,
         )?),
-        "arrow_stream" => {
+        "arrow_stream" | "arrow_c_stream" => {
             let batch_size = batch_size(kwargs);
-
-            Ok(crate::arrow::get_arrow_rb_iter(
-                py,
-                &source_conn,
-                origin_query,
-                &queries,
-                pre_execution_queries.as_deref(),
-                batch_size,
-                options,
-            )?)
+            // Some sources execute the first query to discover the schema.
+            let iter = py.detach(|| -> Result<_, ConnectorXPythonError> {
+                let mut iter = new_record_batch_iter_with_options(
+                    &source_conn,
+                    origin_query,
+                    &queries,
+                    batch_size,
+                    pre_execution_queries.as_deref(),
+                    options,
+                )?;
+                iter.prepare();
+                Ok(iter)
+            })?;
+            if return_type == "arrow_stream" {
+                Ok(crate::arrow::get_arrow_rb_iter(py, iter)?)
+            } else {
+                Ok(crate::pycapsule::get_arrow_stream(py, iter)?.into_any())
+            }
         }
-        "arrow_c_stream" => Ok(crate::pycapsule::get_arrow_stream(
-            py,
-            &source_conn,
-            origin_query,
-            &queries,
-            pre_execution_queries.as_deref(),
-            batch_size(kwargs),
-            options,
-        )?
-        .into_any()),
         // The whole result in memory, exposed through the PyCapsule stream interface.
         "arrow_c_table" => Ok(crate::pycapsule::write_arrow_stream(
             py,
