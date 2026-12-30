@@ -10,6 +10,7 @@ import pytest
 
 from .. import ArrowStream, read_sql
 
+POLARS_READS_ALL_BATCHES = tuple(map(int, pl.__version__.split(".")[:2])) >= (1, 10)
 SQLITE_QUERY = "SELECT test_int, test_nullint, test_str, test_float, test_bool FROM test_table"
 
 
@@ -45,14 +46,20 @@ def test_record_batch_reader_batches(sqlite_db: str) -> None:
     ]
 
 
+def _polars_frame(stream: ArrowStream) -> pl.DataFrame:
+    if POLARS_READS_ALL_BATCHES:
+        return pl.DataFrame(stream)
+    return pl.from_arrow(pa.table(stream))
+
+
 def test_polars(sqlite_db: str) -> None:
-    df = pl.DataFrame(_stream(sqlite_db))
+    df = _polars_frame(_stream(sqlite_db))
     expected = pl.from_arrow(read_sql(sqlite_db, SQLITE_QUERY, return_type="arrow"))
     assert df.equals(expected, null_equal=True)
 
 
 def test_polars_return_type_matches_pyarrow_path(sqlite_db: str) -> None:
-    """return_type="polars" reads the capsule; it must equal the old pyarrow route."""
+    """Both Polars paths must agree with conversion through PyArrow."""
     query = "SELECT * FROM test_table"
     df = read_sql(sqlite_db, query, return_type="polars")
     expected = pl.from_arrow(read_sql(sqlite_db, query, return_type="arrow"))
@@ -131,7 +138,7 @@ def test_arro3(sqlite_db: str) -> None:
 
 
 def test_without_pyarrow(sqlite_db: str) -> None:
-    """arrow_c_stream and polars work when pyarrow can't be imported."""
+    """Only Polars releases that preserve every batch can bypass pyarrow."""
     script = textwrap.dedent(
         f"""
         import sys
@@ -147,20 +154,24 @@ def test_without_pyarrow(sqlite_db: str) -> None:
         import polars as pl
         import connectorx as cx
 
-        stream = cx.read_sql({sqlite_db!r}, {SQLITE_QUERY!r}, return_type="arrow_c_stream")
-        df = pl.DataFrame(stream)
-        assert df.shape == (6, 5), df.shape
-        assert df["test_int"].to_list() == [1, 2, 0, 3, 4, 1314]
-
-        df = cx.read_sql({sqlite_db!r}, {SQLITE_QUERY!r}, return_type="polars")
-        assert df.shape == (6, 5), df.shape
-
-        try:
-            cx.read_sql({sqlite_db!r}, {SQLITE_QUERY!r}, return_type="arrow")
-        except ModuleNotFoundError as e:
-            assert "pyarrow" in str(e)
+        needs_pyarrow = ["arrow"]
+        if {POLARS_READS_ALL_BATCHES}:
+            stream = cx.read_sql({sqlite_db!r}, {SQLITE_QUERY!r}, return_type="arrow_c_stream")
+            df = pl.DataFrame(stream)
+            assert df.shape == (6, 5), df.shape
+            assert df["test_int"].to_list() == [1, 2, 0, 3, 4, 1314]
+            df = cx.read_sql({sqlite_db!r}, {SQLITE_QUERY!r}, return_type="polars")
+            assert df.shape == (6, 5), df.shape
         else:
-            raise AssertionError("return_type='arrow' should need pyarrow")
+            needs_pyarrow.append("polars")
+
+        for kind in needs_pyarrow:
+            try:
+                cx.read_sql({sqlite_db!r}, {SQLITE_QUERY!r}, return_type=kind)
+            except ModuleNotFoundError as e:
+                assert "pyarrow" in str(e)
+            else:
+                raise AssertionError(f"{{kind}} should need pyarrow")
 
         assert "pyarrow" not in sys.modules
         print("ok")
@@ -181,6 +192,6 @@ def test_postgres_partitioned(postgres_url: str) -> None:
     assert table.column_names == expected.column_names
     assert table.sort_by("test_int").to_pydict() == expected.sort_by("test_int").to_pydict()
 
-    df = pl.DataFrame(_stream(postgres_url, query, **kwargs)).sort("test_int")
+    df = _polars_frame(_stream(postgres_url, query, **kwargs)).sort("test_int")
     assert df["test_int"].to_list() == [0, 1, 2, 3, 4, 1314]
     assert df["test_str"].to_list() == ["a", "str1", "str2", "b", "c", None]
