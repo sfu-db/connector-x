@@ -1,0 +1,84 @@
+name: ODBC
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/odbc-live.yml"
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - "connectorx/src/*.rs"
+      - "connectorx/src/sources/mod.rs"
+      - "connectorx/src/sources/odbc/**"
+      - "connectorx/src/transports/mod.rs"
+      - "connectorx/src/transports/odbc_arrow.rs"
+      - "connectorx/src/destinations/mod.rs"
+      - "connectorx/src/destinations/arrow*/**"
+      - "connectorx/tests/*odbc*"
+      - "scripts/odbc_postgres.*"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  rust:
+    name: Rust and driver manager (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS runners are scarce, as ci.yml explains, so pull requests do not wait for one.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04", "windows-latest"]' || '["ubuntu-24.04", "windows-latest", "macos-15-intel"]') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Install unixODBC and the PostgreSQL driver
+        if: runner.os == 'Linux'
+        run: |
+          # That repository sometimes answers 403, see ci.yml.
+          grep -rl packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f || true
+          sudo apt-get update
+          sudo apt-get install -y unixodbc-dev odbc-postgresql libssl-dev libkrb5-dev libclang-dev
+      - name: Install unixODBC
+        if: runner.os == 'macOS'
+        run: |
+          brew list unixodbc >/dev/null 2>&1 || brew install unixodbc
+          echo "LIBRARY_PATH=$(brew --prefix unixodbc)/lib" >> "$GITHUB_ENV"
+      - name: Check the source without Arrow
+        run: cargo check --locked -p connectorx --no-default-features --features "src_odbc fptr"
+      - name: Unit tests and driver manager error handling
+        if: runner.os != 'Linux'
+        # PowerShell would ignore a failure of the first command.
+        shell: bash
+        run: |
+          cargo test --locked -p connectorx --no-default-features --features "src_odbc dst_arrow fptr" --lib
+          cargo test --locked -p connectorx --no-default-features --features "src_odbc dst_arrow fptr" --test test_odbc missing_driver_fails_before_first_batch -- --exact
+      - name: Check the opt-in transport
+        if: runner.os == 'Linux'
+        run: cargo clippy --locked -p connectorx --no-default-features --features "src_odbc dst_arrow fptr" --lib --test test_odbc -- -D warnings
+      - name: Unit tests and live PostgreSQL reads
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python3 scripts/odbc_postgres.py cargo test --locked -p connectorx \
+            --no-default-features --features "src_odbc dst_arrow fptr" \
+            --lib --test test_odbc -- --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/odbc-rust.log"
+          if grep -q 'CONNECTORX_SKIP' "$RUNNER_TEMP/odbc-rust.log"; then
+            echo "::error::The live ODBC suite skipped a Rust test"
+            exit 1
+          fi

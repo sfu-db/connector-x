@@ -12,6 +12,7 @@ chapters:
     - file: databases/bigquery
     - file: databases/mssql
     - file: databases/mysql
+    - file: databases/odbc
     - file: databases/oracle
     - file: databases/postgres
     - file: databases/sqlite

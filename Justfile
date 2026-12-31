@@ -104,6 +104,7 @@ test-feature-gate:
     cargo clippy --features src_clickhouse -- -D warnings
     cargo clippy --features src_tdengine -- -D warnings
     cargo clippy --features dst_arrow -- -D warnings
+    cargo clippy --features src_odbc,dst_arrow -- -D warnings
     cargo c --features all --test test_mssql
 
 # Remove Rust build artifacts and the built Python extension
