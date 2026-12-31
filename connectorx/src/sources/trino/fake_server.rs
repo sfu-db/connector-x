@@ -226,6 +226,13 @@ fn statement(state: &State, sql: String) -> (&'static str, String) {
     };
 
     let id = state.next_id.fetch_add(1, Ordering::SeqCst);
+    let is_data_query = !upper.contains("LIMIT 0");
+    if is_data_query && sql.contains("fails_at_once") {
+        return (
+            "200 OK",
+            result(state, id, 0, false, query_error(), "FAILED"),
+        );
+    }
     let mut pages = vec![];
     let chunks: Vec<&[Vec<Value>]> = if data.is_empty() {
         vec![&[]]
@@ -235,7 +242,11 @@ fn statement(state: &State, sql: String) -> (&'static str, String) {
     for chunk in chunks {
         pages.push(json!({ "columns": column_json(&columns), "data": chunk }));
     }
-    pages.push(json!({}));
+    pages.push(if is_data_query && sql.contains("fails_midway") {
+        query_error()
+    } else {
+        json!({})
+    });
 
     let n = pages.len();
     let pages: Vec<String> = pages
@@ -245,6 +256,23 @@ fn statement(state: &State, sql: String) -> (&'static str, String) {
         .collect();
     state.pages.lock().unwrap().insert(id, pages);
     ("200 OK", result(state, id, 0, true, json!({}), "QUEUED"))
+}
+
+fn query_error() -> Value {
+    json!({
+        "error": {
+            "message": "Query exceeded per-node memory limit of 1GB",
+            "errorCode": 131079,
+            "errorName": "EXCEEDED_LOCAL_MEMORY_LIMIT",
+            "errorType": "INSUFFICIENT_RESOURCES",
+            "failureInfo": {
+                "type": "io.trino.ExceededMemoryLimitException",
+                "message": "Query exceeded per-node memory limit of 1GB",
+                "suppressed": [],
+                "stack": []
+            }
+        }
+    })
 }
 
 fn next_page(state: &State, path: &str) -> (&'static str, String) {
