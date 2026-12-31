@@ -149,10 +149,12 @@ unsafe impl RowSetBuffer for RowSet {
     }
 }
 
-/// Drops a connection or cursor without a panic.
+/// Drops a cursor and catches a panic.
 ///
-/// `odbc_api` panics if a driver cannot close them, for example because the server is gone. That
-/// would replace the error that the read is about to return.
+/// `odbc_api` panics if a driver cannot free the statement, for example because the server is
+/// gone. That would replace the error that the read is about to return. The panic hook still
+/// prints the message, which has only a return code. Disconnecting and unbinding would print
+/// driver messages, so `OpenConnection` and `OdbcSourceParser` do that without a panic.
 pub(super) struct Quiet<T>(Option<T>);
 
 impl<T> Quiet<T> {
@@ -182,8 +184,12 @@ impl<T> DerefMut for Quiet<T> {
 impl<T> Drop for Quiet<T> {
     fn drop(&mut self) {
         let value = self.0.take();
-        let _ = catch_unwind(AssertUnwindSafe(|| drop(value)));
+        quietly(|| drop(value));
     }
+}
+
+pub(super) fn quietly(f: impl FnOnce()) {
+    let _ = catch_unwind(AssertUnwindSafe(f));
 }
 
 #[cfg(test)]

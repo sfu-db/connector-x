@@ -14,8 +14,8 @@ pub(crate) use self::connection::Limit as OdbcLimit;
 pub use self::errors::OdbcSourceError;
 pub use self::typesystem::OdbcTypeSystem;
 
-use self::connection::{Connector, OdbcCursor, Opened, Permit};
-use self::rowset::{Quiet, RowSet};
+use self::connection::{Connector, OdbcCursor, OpenConnection, Opened, Permit};
+use self::rowset::{quietly, Quiet, RowSet};
 use self::typesystem::Column;
 use crate::{
     data_order::DataOrder,
@@ -33,7 +33,7 @@ use odbc_api::{
     handles::{AsStatementRef, StatementRef},
     parameter::{Binary, Text, WideText},
     sys::{Date, Timestamp},
-    Bit, BlockCursor, Cursor, RowSetBuffer,
+    Bit, BlockCursor, Cursor, Error, ResultSetMetadata, RowSetBuffer,
 };
 use std::sync::Arc;
 use url::Url;
@@ -226,9 +226,10 @@ impl SourcePartition for OdbcSourcePartition {
             None => (None, self.connector.acquire()?),
         };
         // Keep the permit until every fallible setup step has reported its outcome.
-        let (rows, columns) = self.start(first).inspect_err(|e| permit.cancel(e))?;
+        let (connection, rows, columns) = self.start(first).inspect_err(|e| permit.cancel(e))?;
         OdbcSourceParser {
             rows: Quiet::new(rows),
+            _connection: connection,
             permit,
             cells: columns.iter().map(|c| Cells::new(c.ty)).collect(),
             columns,
@@ -251,8 +252,13 @@ impl SourcePartition for OdbcSourcePartition {
 
 impl OdbcSourcePartition {
     #[throws(OdbcSourceError)]
-    fn start(&self, first: Option<Opened>) -> (Rows, Vec<Column>) {
-        let Opened { cursor, columns } = match first {
+    fn start(&self, first: Option<Opened>) -> (OpenConnection, Rows, Vec<Column>) {
+        // Variables are dropped in reverse order, and the cursor must go first.
+        let Opened {
+            connection,
+            cursor,
+            columns,
+        } = match first {
             Some(opened) => opened,
             None => self
                 .connector
@@ -268,7 +274,7 @@ impl OdbcSourcePartition {
             });
         }
         let rows = Rows::new(cursor, &columns, self.connector.fetch_size)?;
-        (rows, columns)
+        (connection, rows, columns)
     }
 }
 
@@ -286,6 +292,8 @@ enum Rows {
     Block(BlockCursor<OdbcCursor, RowSet>),
     /// Value by value with `SQLGetData`, for columns without a useful maximum length.
     Single(OdbcCursor, ValueBuffers),
+    /// Every row was read.
+    Done,
 }
 
 #[derive(Default)]
@@ -298,7 +306,8 @@ struct ValueBuffers {
 /// Parser of an [`OdbcSourcePartition`].
 pub struct OdbcSourceParser {
     rows: Quiet<Rows>,
-    // Declared after `rows`, so that the connection is closed first.
+    // Declared after `rows`, which share the connection, and before `permit`, which allows another.
+    _connection: OpenConnection,
     permit: Permit,
     columns: Vec<Column>,
     cells: Vec<Cells>,
@@ -337,6 +346,10 @@ impl Drop for OdbcSourceParser {
             self.permit
                 .cancel("ODBC read stopped before the partition finished");
         }
+        if let Rows::Block(cursor) = std::mem::replace(&mut *self.rows, Rows::Done) {
+            // Dropping it would panic with the message of the driver if this fails.
+            quietly(|| drop(cursor.unbind()));
+        }
     }
 }
 
@@ -346,7 +359,15 @@ impl PartitionParser<'_> for OdbcSourceParser {
 
     #[throws(OdbcSourceError)]
     fn fetch_next(&mut self) -> (usize, bool) {
-        let (rows, last) = self.fetch().inspect_err(|e| self.permit.cancel(e))?;
+        let (rows, last) = self
+            .fetch()
+            .and_then(|(rows, last)| {
+                if last {
+                    self.finish()?;
+                }
+                Ok((rows, last))
+            })
+            .inspect_err(|e| self.permit.cancel(e))?;
         self.last_row = last.then_some(rows);
         (rows, last)
     }
@@ -362,6 +383,34 @@ impl OdbcSourceParser {
         }
         position
     }
+
+    /// Check for results after the first, which would otherwise be lost, and for errors of
+    /// statements that follow it.
+    fn finish(&mut self) -> Result<(), OdbcSourceError> {
+        let mut cursor = match std::mem::replace(&mut *self.rows, Rows::Done) {
+            Rows::Block(cursor) => cursor.unbind()?.0,
+            Rows::Single(cursor, _) => cursor,
+            Rows::Done => return Ok(()),
+        };
+        loop {
+            cursor = match cursor.more_results() {
+                Ok(Some(cursor)) => cursor,
+                Ok(None) => return Ok(()),
+                // The driver does not support more than one result.
+                Err(Error::Diagnostics { record, .. })
+                    if matches!(&record.state.0, b"IM001" | b"HYC00") =>
+                {
+                    return Ok(())
+                }
+                Err(e) => return Err(e.into()),
+            };
+            // A row count has no columns.
+            if cursor.num_result_cols()? != 0 {
+                return Err(anyhow!("ODBC query returned more than one result set").into());
+            }
+        }
+    }
+
     #[throws(OdbcSourceError)]
     fn fetch(&mut self) -> (usize, bool) {
         self.row = 0;
@@ -415,6 +464,7 @@ impl OdbcSourceParser {
                 }
                 (n, false)
             }
+            Rows::Done => (0, true),
         }
     }
 }

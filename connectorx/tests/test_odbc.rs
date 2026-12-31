@@ -913,3 +913,101 @@ fn a_failed_open_preserves_the_driver_error_for_waiters() {
     assert!(original.contains("SQLSTATE 42P01"), "{original}");
     assert_eq!(partitions[2].parser().err().unwrap().to_string(), original);
 }
+
+/// Read with `odbc_fake_driver.c`, in a process of its own to see everything that it prints.
+#[cfg(unix)]
+fn fake_driver(sql: &str) -> String {
+    use std::process::Command;
+    static BUILD: std::sync::Once = std::sync::Once::new();
+    let driver = concat!(env!("CARGO_TARGET_TMPDIR"), "/libodbc_fake_driver.so");
+    BUILD.call_once(|| {
+        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/odbc_fake_driver.c");
+        let built = Command::new("cc")
+            .args(["-shared", "-fPIC", "-o", driver, source])
+            .status();
+        assert!(built.unwrap().success());
+    });
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "fake_driver_process", "--nocapture"])
+        .env("CONNECTORX_FAKE_ODBC", driver)
+        .env("CONNECTORX_FAKE_SQL", sql)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned()
+}
+
+#[test]
+#[cfg(unix)]
+fn fake_driver_process() {
+    let (Ok(driver), Ok(sql)) = (
+        std::env::var("CONNECTORX_FAKE_ODBC"),
+        std::env::var("CONNECTORX_FAKE_SQL"),
+    ) else {
+        return;
+    };
+    let url = format!("odbc:///?driver={}", driver.replace('/', "%2F"));
+    match values(&url, &[&sql]) {
+        Ok(v) if v == [format!("x{}", "é".repeat(300))] => println!("READ exact"),
+        other => println!("READ {other:?}"),
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn chunks_of_unknown_length_may_end_before_a_split_character() {
+    for sql in ["known", "no_total"] {
+        let output = fake_driver(sql);
+        assert!(output.contains("READ exact"), "{sql}: {output}");
+    }
+    // Zeros up to the end of the buffer can be padding or data.
+    let output = fake_driver("padded");
+    assert!(output.contains("READ Err(\"cannot tell"), "{output}");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_failed_disconnect_prints_no_driver_message() {
+    for (sql, result) in [
+        ("disconnect", "READ exact"),
+        ("disconnect late_error", "READ Err("),
+    ] {
+        let output = fake_driver(sql);
+        assert!(output.contains(result), "{output}");
+        for unexpected in ["sentinel", "panicked"] {
+            assert!(!output.contains(unexpected), "{output}");
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn results_after_the_first_are_not_ignored() {
+    for (sql, result) in [
+        (
+            "another_result",
+            "READ Err(\"ODBC query returned more than one result set",
+        ),
+        (
+            "late_error",
+            "READ Err(\"ODBC driver error (SQLSTATE HY000, native code 7)",
+        ),
+        // Neither hides any rows.
+        ("row_count", "READ exact"),
+        ("no_function", "READ exact"),
+    ] {
+        let output = fake_driver(sql);
+        assert!(output.contains(result), "{sql}: {output}");
+    }
+}
+
+#[test]
+fn a_query_with_several_result_sets_is_an_error() {
+    let url = fixture!();
+    for options in ["", "&fetch_size=1"] {
+        let url = format!("{url}{options}");
+        let error = values(&url, &["select 1 as x; select 2 as x"]).unwrap_err();
+        assert!(error.contains("more than one result set"), "{error}");
+        let setting = "select 1 as x; set application_name = 'cx'";
+        assert_eq!(values(&url, &[setting]).unwrap(), ["1"]);
+    }
+}

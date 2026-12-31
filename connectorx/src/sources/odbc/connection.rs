@@ -5,19 +5,22 @@ use crate::source_router::{check_odbc_protocol, is_raw_conn_string, validate_odb
 use anyhow::{anyhow, bail};
 use odbc_api::{
     environment,
-    handles::{AsStatementRef, SqlChar, StatementConnection},
+    handles::{AnyHandle, AsStatementRef, SqlChar, SqlResult, StatementConnection},
     parameter::Text,
-    ColumnDescription, Connection, ConnectionOptions, Cursor, CursorImpl, ResultSetMetadata,
+    sys::{HandleType, SQLFreeHandle},
+    ColumnDescription, ConnectionOptions, ConnectionTransitions, Cursor, CursorImpl,
+    ResultSetMetadata, SharedConnection,
 };
 use std::{
     collections::HashSet,
+    mem::ManuallyDrop,
     sync::{Arc, Condvar, Mutex, PoisonError},
 };
 use url::Url;
 use urlencoding::decode;
 
 type Pairs = Vec<(String, String)>;
-pub(super) type OdbcCursor = CursorImpl<StatementConnection<Connection<'static>>>;
+pub(super) type OdbcCursor = CursorImpl<StatementConnection<SharedConnection<'static>>>;
 
 /// Query parameters that are for ConnectorX and are not passed to the driver.
 const OPTIONS: [&str; 7] = [
@@ -254,7 +257,37 @@ pub(super) struct Connector {
 /// A cursor and the metadata from that same execution.
 pub(super) struct Opened {
     pub cursor: Quiet<OdbcCursor>,
+    // Declared after `cursor`, which shares the connection.
+    pub connection: OpenConnection,
     pub columns: Vec<Column>,
+}
+
+/// Closes a connection. The cursor on it must be dropped first.
+///
+/// If a driver cannot disconnect, for example because the server is gone, `odbc_api` panics with
+/// the message of the driver, which can repeat credentials.
+pub(super) struct OpenConnection(Option<SharedConnection<'static>>);
+
+impl Drop for OpenConnection {
+    fn drop(&mut self) {
+        let Some(connection) = self.0.take().and_then(Arc::into_inner) else {
+            debug_assert!(false, "an ODBC cursor outlives its connection");
+            return;
+        };
+        let mut connection = connection
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .into_handle();
+        if matches!(connection.disconnect(), SqlResult::Error { .. }) {
+            // Drivers refuse to disconnect during a transaction.
+            let _ = connection.rollback();
+            let _ = connection.disconnect();
+        }
+        // Dropping the handle would panic if the driver manager still considers it connected.
+        let connection = ManuallyDrop::new(connection);
+        // SAFETY: The handle is valid, has no statements and is not used again.
+        let _ = unsafe { SQLFreeHandle(HandleType::Dbc, connection.as_handle()) };
+    }
 }
 
 impl Connector {
@@ -316,39 +349,41 @@ impl Connector {
 
     /// Open one of the partition queries validated together in `fetch_metadata`.
     pub fn open(&self, query: &str, pre_execution: &[String]) -> Result<Opened, OdbcSourceError> {
-        let mut cursor = self.execute(query, pre_execution)?;
+        let (connection, mut cursor) = self.execute(query, pre_execution)?;
         let columns = self.describe(&mut cursor)?;
-        Ok(Opened { cursor, columns })
+        Ok(Opened {
+            cursor,
+            connection,
+            columns,
+        })
     }
 
-    /// Connect, run the pre-execution queries and then `query`.
+    /// Connect, run the pre-execution queries and then `query`. The cursor comes last because
+    /// variables are dropped in reverse order.
     fn execute(
         &self,
         query: &str,
         pre_execution: &[String],
-    ) -> Result<Quiet<OdbcCursor>, OdbcSourceError> {
-        let connection = Quiet::new(environment()?.connect_with_connection_string(
+    ) -> Result<(OpenConnection, Quiet<OdbcCursor>), OdbcSourceError> {
+        let shared = Arc::new(Mutex::new(environment()?.connect_with_connection_string(
             &self.conn,
             ConnectionOptions {
                 login_timeout_sec: self.login_timeout_secs,
                 ..Default::default()
             },
-        )?);
+        )?));
+        let connection = OpenConnection(Some(Arc::clone(&shared)));
         for (i, sql) in pre_execution.iter().enumerate() {
-            connection
+            shared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
                 .execute(sql, (), self.query_timeout_secs)
                 .map_err(|e| anyhow!("pre_execution_query[{i}]: {}", OdbcSourceError::from(e)))?;
         }
-        match connection
-            .into_inner()
-            .into_cursor(query, (), self.query_timeout_secs)
-        {
-            Ok(Some(cursor)) => Ok(Quiet::new(cursor)),
+        match shared.into_cursor(query, (), self.query_timeout_secs) {
+            Ok(Some(cursor)) => Ok((connection, Quiet::new(cursor))),
             Ok(None) => Err(OdbcSourceError::NoResultSet),
-            Err(e) => {
-                drop(Quiet::new(e.previous));
-                Err(e.error.into())
-            }
+            Err(e) => Err(e.error.into()),
         }
     }
 
@@ -384,7 +419,7 @@ impl Connector {
         pre_execution: &[String],
     ) -> Result<[Option<i64>; N], OdbcSourceError> {
         validate_statements([query], pre_execution)?;
-        let mut cursor = self.execute(query, pre_execution)?;
+        let (_connection, mut cursor) = self.execute(query, pre_execution)?;
         if cursor.next_row()?.is_none() {
             return Err(anyhow!("ODBC aggregate query returned no row").into());
         }
