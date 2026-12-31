@@ -5,7 +5,11 @@ use connectorx::{
     params::{bind_params, SqlParam},
     partition::{get_col_range, partition, PartitionQuery},
     prelude::*,
-    sources::odbc::odbc_conn_string,
+    sources::{
+        odbc::{odbc_conn_string, OdbcSource},
+        PartitionParser, Source, SourcePartition,
+    },
+    sql::CXQuery,
 };
 
 /// URL of the seeded PostgreSQL database.
@@ -24,6 +28,10 @@ macro_rules! fixture {
             None => return,
         }
     };
+}
+
+fn queries<Q: AsRef<str>>(sql: &[Q]) -> Vec<CXQuery<String>> {
+    sql.iter().map(|q| CXQuery::naked(q.as_ref())).collect()
 }
 
 #[test]
@@ -117,6 +125,7 @@ fn driver_connect_checks_the_escaped_length_in_driver_units() {
     for input in [format!("{exact}a"), escaped] {
         let err = odbc_conn_string(&input).unwrap_err().to_string();
         assert!(err.contains("SQLDriverConnect") && !err.contains("fixture"));
+        assert!(OdbcSource::new(&input).is_err());
     }
     // One UTF-16 unit or three UTF-8 bytes per character.
     let unicode = format!("{prefix}{}", "東".repeat(limit - prefix.len()));
@@ -142,11 +151,37 @@ fn odbc_inputs_cannot_be_silently_shortened() {
     ] {
         assert!(parse_source(url, None).is_err(), "{url:?}");
         assert!(odbc_conn_string(url).is_err(), "{url:?}");
+        assert!(OdbcSource::new(url).is_err(), "{url:?}");
     }
     assert_eq!(
         odbc_conn_string("odbc:///?dsn=fi%0Axture").unwrap(),
         "DSN={fi\nxture};"
     );
+}
+
+#[test]
+fn options_are_validated_and_not_sent_to_the_driver() {
+    let url = "odbc://h/db?driver=X&fetch_size=10&max_connections=3&login_timeout_secs=5\
+               &query_timeout_secs=30&type_fallback_to_varchar=true&replace_invalid_text=false\
+               &cxprotocol=binary";
+    assert_eq!(
+        odbc_conn_string(url).unwrap(),
+        "Driver=X;Server=h;Database=db;"
+    );
+    assert!(OdbcSource::new(url).is_ok());
+    for bad in [
+        "fetch_size=0",
+        "fetch_size=65537",
+        "max_connections=0",
+        "query_timeout_secs=-1",
+        "login_timeout_secs=soon",
+        "replace_invalid_text=maybe",
+    ] {
+        assert!(
+            OdbcSource::new(&format!("odbc:///?dsn=X&{bad}")).is_err(),
+            "{bad}"
+        );
+    }
 }
 
 #[test]
@@ -183,6 +218,7 @@ fn partitioning_rejects_an_unsupported_protocol_before_connecting() {
         let q = PartitionQuery::new(sql, "id", min, max, 2);
         assert!(rejected(partition(&q, &conn).unwrap_err()));
     }
+    assert!(OdbcSource::new(&format!("{url}&cxprotocol=csv")).is_err());
 }
 
 #[test]
@@ -191,6 +227,7 @@ fn odbc_protocol_is_unique_and_can_be_overridden() {
     for key in ["cxprotocol", "CXProtocol", "cxpr%6Ftocol"] {
         let duplicate = format!("{url}&{key}=csv");
         assert!(parse_source(&duplicate, None).is_err());
+        assert!(OdbcSource::new(&duplicate).is_err());
         let single = format!("odbc:///?dsn=fixture&{key}=csv");
         let parsed = parse_source(&single, None).unwrap();
         assert_eq!(parsed.proto, "csv");
@@ -219,4 +256,76 @@ fn explicit_partition_edges_need_no_database() {
     assert!(parts(1, 0).is_err());
     assert!(parts(i64::MIN, 0).is_err());
     assert!(parts(i64::MAX - 1, i64::MAX).is_err());
+}
+
+#[test]
+fn partitions_count_their_rows() {
+    // The first partition already holds the only connection.
+    let mut source = OdbcSource::new(&format!("{}&max_connections=1", fixture!())).unwrap();
+    source.set_queries(&queries(&["select id from cx_odbc_test"]));
+    source.fetch_metadata().unwrap();
+    let mut partitions = source.partition().unwrap();
+    partitions[0].result_rows().unwrap();
+    assert_eq!(partitions[0].nrows(), 2);
+}
+
+#[test]
+fn changing_the_request_invalidates_the_first_cursor() {
+    for change_setup in [false, true] {
+        let mut source = OdbcSource::new(&fixture!()).unwrap();
+        source.set_queries(&queries(&["select 1 as id"]));
+        source.fetch_metadata().unwrap();
+        if change_setup {
+            source.set_pre_execution_queries(Some(&["select 1\0".into()]));
+        } else {
+            source.set_queries(&queries(&["select 2\0 as id"]));
+        }
+        assert!(source.partition().is_err());
+    }
+}
+
+#[test]
+fn metadata_can_be_fetched_again() {
+    // The first cursor must not keep the only connection.
+    let mut source = OdbcSource::new(&format!("{}&max_connections=1", fixture!())).unwrap();
+    source.set_queries(&queries(&["select id from cx_odbc_test"]));
+    source.fetch_metadata().unwrap();
+    source.fetch_metadata().unwrap();
+    assert_eq!(source.names(), ["id"]);
+}
+
+#[test]
+fn abandoning_a_partial_read_prevents_later_queries() {
+    let url = format!("{}&max_connections=1&fetch_size=1", fixture!());
+    let mut source = OdbcSource::new(&url).unwrap();
+    source.set_queries(&queries(&[
+        "select 1 as x union all select 2",
+        "select 3 as x",
+    ]));
+    source.fetch_metadata().unwrap();
+    let mut partitions = source.partition().unwrap();
+    let mut first = partitions[0].parser().unwrap();
+    assert_eq!(first.fetch_next().unwrap(), (1, false));
+    drop(first);
+    assert!(partitions[1].parser().is_err());
+}
+
+#[test]
+fn a_failed_open_preserves_the_driver_error_for_waiters() {
+    let url = format!("{}&max_connections=1", fixture!());
+    let mut source = OdbcSource::new(&url).unwrap();
+    source.set_queries(&queries(&[
+        "select 1 as x where false",
+        "select x from missing_fixture",
+        "select 3 as x",
+    ]));
+    source.fetch_metadata().unwrap();
+    let mut partitions = source.partition().unwrap();
+    assert_eq!(
+        partitions[0].parser().unwrap().fetch_next().unwrap(),
+        (0, true)
+    );
+    let original = partitions[1].parser().err().unwrap().to_string();
+    assert!(original.contains("SQLSTATE 42P01"), "{original}");
+    assert_eq!(partitions[2].parser().err().unwrap().to_string(), original);
 }

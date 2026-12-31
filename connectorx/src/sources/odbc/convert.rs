@@ -1,4 +1,7 @@
 //! Exact conversions of driver values. `None` means that the value cannot be represented.
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
+use odbc_api::sys::{Date, Timestamp};
+
 /// Parse decimal text as the mantissa of a `Decimal128(precision, scale)`, without rounding.
 pub(super) fn parse_decimal(text: &[u8], precision: u8, scale: i8) -> Option<i128> {
     let text = text.trim_ascii();
@@ -39,6 +42,37 @@ pub(super) fn parse_decimal(text: &[u8], precision: u8, scale: i8) -> Option<i12
 /// Parse an integer. Accepts a fraction of zeros, as some drivers return decimals for aggregates.
 pub(super) fn parse_integer(text: &[u8]) -> Option<i64> {
     i64::try_from(parse_decimal(text, 38, 0)?).ok()
+}
+
+pub(super) fn parse_time(text: &[u8]) -> Option<NaiveTime> {
+    let text = std::str::from_utf8(text).ok()?.trim();
+    // Chrono discards digits beyond nanoseconds. Check the original fraction before parsing.
+    if let Some((_, fraction)) = text.split_once('.') {
+        if fraction.trim_end_matches('0').len() > 6 {
+            return None;
+        }
+    }
+    NaiveTime::parse_from_str(text, "%H:%M:%S%.f")
+        .ok()
+        // Leap seconds do not fit a time of day.
+        .filter(|time| time.nanosecond() < 1_000_000_000)
+}
+
+pub(super) fn date(value: &Date) -> Option<NaiveDate> {
+    NaiveDate::from_ymd_opt(value.year.into(), value.month.into(), value.day.into())
+}
+
+pub(super) fn timestamp(value: &Timestamp) -> Option<NaiveDateTime> {
+    if value.fraction >= 1_000_000_000 || !value.fraction.is_multiple_of(1000) {
+        return None;
+    }
+    NaiveDate::from_ymd_opt(value.year.into(), value.month.into(), value.day.into())?
+        .and_hms_nano_opt(
+            value.hour.into(),
+            value.minute.into(),
+            value.second.into(),
+            value.fraction,
+        )
 }
 
 #[cfg(test)]
@@ -87,5 +121,45 @@ mod tests {
         assert_eq!(parse_integer(b"9223372036854775808"), None);
         assert_eq!(parse_integer(b"5.000"), Some(5));
         assert_eq!(parse_integer(b"5.5"), None);
+    }
+
+    #[test]
+    fn times_beyond_a_day_or_a_microsecond_are_rejected() {
+        assert_eq!(
+            parse_time(b"23:59:59.999999"),
+            NaiveTime::from_hms_micro_opt(23, 59, 59, 999_999)
+        );
+        assert_eq!(
+            parse_time(b"12:00:00.1234560000"),
+            parse_time(b"12:00:00.123456")
+        );
+        for text in [
+            "24:00:00",
+            "-01:00:00",
+            "23:59:60",
+            "00:00:00.0000001",
+            "12:00:00.1234560001",
+        ] {
+            assert_eq!(parse_time(text.as_bytes()), None, "{text}");
+        }
+        let value = Timestamp {
+            year: 1969,
+            month: 12,
+            day: 31,
+            hour: 23,
+            minute: 59,
+            second: 59,
+            fraction: 999_999_000,
+        };
+        let micros = |v| timestamp(&v).map(|t| t.and_utc().timestamp_micros());
+        assert_eq!(micros(value), Some(-1));
+        assert_eq!(
+            micros(Timestamp {
+                fraction: 1,
+                ..value
+            }),
+            None
+        );
+        assert_eq!(micros(Timestamp { month: 13, ..value }), None);
     }
 }

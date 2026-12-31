@@ -1,9 +1,7 @@
 //! Opaque ODBC query wrappers. Keep the vendor's original text and quote rules.
-#[cfg(test)]
-use crate::sql::CXQuery;
 use crate::{
     errors::{ConnectorXError, Result},
-    sql::{bounds_condition, number},
+    sql::{bounds_condition, number, CXQuery},
 };
 use sqlparser::ast::BinaryOperator;
 
@@ -185,8 +183,7 @@ fn wrap(sql: &str, projection: &str, alias: &str, filter: &str) -> Result<String
     ))
 }
 
-#[cfg(test)]
-fn count_query(query: &CXQuery) -> Result<CXQuery> {
+pub(crate) fn count_query(query: &CXQuery) -> Result<CXQuery> {
     Ok(CXQuery::Wrapped(wrap(
         query.as_str(),
         "count(*)",

@@ -6,6 +6,7 @@ use odbc_api::{
     handles::{CData, CDataMut, SqlResult, Statement, StatementRef},
     parameter::{VarCell, VarKind},
     sys::{NO_TOTAL, NULL_DATA},
+    Nullable,
 };
 use std::mem::size_of;
 
@@ -24,6 +25,27 @@ fn get_data(
     }
     result.into_result_without_logging(row)?;
     Ok(matches!(result, SqlResult::SuccessWithInfo(())))
+}
+
+/// A fixed C target must be filled in one call. Even a full buffer can be
+/// inexact if the driver reports a conversion warning, for example SQLSTATE 01S07.
+pub(super) fn read_fixed<T: Default>(
+    row: &mut StatementRef<'_>,
+    i: u16,
+) -> Result<Option<T>, OdbcSourceError>
+where
+    Nullable<T>: CDataMut,
+{
+    let mut value = Nullable::<T>::null();
+    if get_data(row, i, &mut value)? {
+        return Err(anyhow!("ODBC conversion warning for column {i} in SQLGetData").into());
+    }
+    // SAFETY: Nullable owns an initialized SQLLEN for the lifetime of the value.
+    let raw = unsafe { *value.indicator_ptr() };
+    if raw != NULL_DATA && raw != size_of::<T>() as isize {
+        return Err(anyhow!("invalid length for ODBC column {i} in SQLGetData").into());
+    }
+    Ok(value.into_opt())
 }
 
 /// The indicator counts bytes *remaining before this call*, excluding any terminator.
