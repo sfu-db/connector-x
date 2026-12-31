@@ -152,7 +152,7 @@ impl PartitionQuery {
         self
     }
 
-    /// Queries to run before the partition range lookup. Only MySQL and Postgres use them.
+    /// Queries to run before the partition range lookup on sources that support them.
     pub fn with_pre_execution_queries(mut self, pre_execution_queries: Option<&[String]>) -> Self {
         self.pre_execution_queries = pre_execution_queries.map(|s| s.to_vec());
         self
@@ -408,7 +408,7 @@ pub fn get_col_range(source_conn: &SourceConn, query: &str, col: &str) -> OutRes
     col_range(source_conn, query, col, None, &SourceOptions::default())
 }
 
-/// Like `get_col_range`, but runs `pre_execution_queries` first (MySQL, Postgres, Oracle and MsSQL only).
+/// Like `get_col_range`, but runs `pre_execution_queries` first on MySQL, Postgres, Oracle, MsSQL and ODBC.
 pub fn get_col_range_with_pre_queries(
     source_conn: &SourceConn,
     query: &str,
@@ -438,8 +438,7 @@ pub fn get_col_range_with_options(
 }
 
 /// Range lookup shared by the public `get_col_range*` functions and
-/// [`partition_with_options`]: `pre_execution_queries` apply to MySQL and
-/// Postgres, `options` to the backend they target.
+/// [`partition_with_options`]. Apply session setup on sources that support it.
 #[allow(clippy::result_large_err)]
 #[allow(unused_variables)]
 fn col_range(
@@ -457,6 +456,13 @@ fn col_range(
         }
         #[cfg(feature = "src_sqlite")]
         SourceType::SQLite => sqlite_get_partition_range(&source_conn.conn, query, col),
+        #[cfg(feature = "src_odbc")]
+        SourceType::Odbc => Ok(crate::sources::odbc::partition_range(
+            &source_conn.conn,
+            query,
+            col,
+            pre_execution_queries,
+        )?),
         #[cfg(feature = "src_mysql")]
         SourceType::MySQL => {
             mysql_get_partition_range(&source_conn.conn, query, col, pre_execution_queries)
@@ -557,6 +563,10 @@ pub fn get_part_query_bounds(
     upper: Option<i64>,
 ) -> CXQuery<String> {
     let query = match source_conn.ty {
+        #[cfg(feature = "src_odbc")]
+        SourceType::Odbc => {
+            crate::sources::odbc::sql::single_col_partition_query(query, col, lower, upper)?
+        }
         #[cfg(feature = "src_postgres")]
         SourceType::Postgres => {
             single_col_partition_query_bounds(query, col, lower, upper, &PostgreSqlDialect {})?

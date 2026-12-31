@@ -1,14 +1,20 @@
-//! Connection strings for an installed ODBC driver.
-use super::OdbcSourceError;
+//! Connection strings, per-read options and statement execution.
+use super::{rowset::Quiet, OdbcSourceError};
 use crate::constants::CONNECTORX_PROTOCOL;
-use crate::source_router::{is_raw_conn_string, validate_odbc_url};
+use crate::source_router::{check_odbc_protocol, is_raw_conn_string, validate_odbc_url};
 use anyhow::{anyhow, bail};
-use odbc_api::handles::SqlChar;
+use odbc_api::{
+    environment,
+    handles::{AsStatementRef, SqlChar, StatementConnection},
+    parameter::Text,
+    Connection, ConnectionOptions, Cursor, CursorImpl,
+};
 use std::collections::HashSet;
 use url::Url;
 use urlencoding::decode;
 
 type Pairs = Vec<(String, String)>;
+pub(super) type OdbcCursor = CursorImpl<StatementConnection<Connection<'static>>>;
 
 /// Query parameters that are for ConnectorX and are not passed to the driver.
 const OPTIONS: [&str; 7] = [
@@ -88,6 +94,26 @@ fn url_parts(url: &Url) -> Result<(String, Pairs), OdbcSourceError> {
 fn too_long(text: &str, limit: usize) -> bool {
     text.len() > limit
         && (std::mem::size_of::<SqlChar>() == 1 || text.encode_utf16().count() > limit)
+}
+
+/// Drivers can stop at NUL despite SQLExecDirect's explicit length. Check every
+/// statement before the first connection can run session setup.
+pub(super) fn validate_statements<'a>(
+    queries: impl IntoIterator<Item = &'a str>,
+    pre_execution: &'a [String],
+) -> Result<(), OdbcSourceError> {
+    for sql in queries
+        .into_iter()
+        .chain(pre_execution.iter().map(String::as_str))
+    {
+        if sql.contains('\0') {
+            return Err(anyhow!("ODBC SQL statements cannot contain NUL").into());
+        }
+        if too_long(sql, i32::MAX as usize) {
+            return Err(anyhow!("ODBC statement too long for SQLExecDirect").into());
+        }
+    }
+    Ok(())
 }
 
 fn check_length(connection: &str) -> anyhow::Result<()> {
@@ -209,4 +235,88 @@ fn push_attribute(conn: &mut String, key: &str, value: &str) {
         conn.push_str(value);
     }
     conn.push(';');
+}
+
+/// Everything needed to run a query of one read.
+pub(super) struct Connector {
+    conn: String,
+    login_timeout_secs: Option<u32>,
+    query_timeout_secs: Option<usize>,
+}
+
+impl Connector {
+    pub fn from_url(url: &Url) -> Result<Self, OdbcSourceError> {
+        Self::from_parts(url_parts(url)?)
+    }
+
+    fn from_parts((conn, pairs): (String, Pairs)) -> Result<Self, OdbcSourceError> {
+        if let Some(protocol) = get(&pairs, CONNECTORX_PROTOCOL) {
+            check_odbc_protocol(protocol).map_err(anyhow::Error::from)?;
+        }
+        let number = |key: &str, max: usize| match get(&pairs, key).map(str::parse) {
+            None => Ok(None),
+            Some(Ok(n)) if (1..=max).contains(&n) => Ok(Some(n)),
+            Some(_) => Err(anyhow!("{key} must be an integer from 1 to {max}")),
+        };
+        Ok(Self {
+            conn,
+            login_timeout_secs: number("login_timeout_secs", i32::MAX as usize)?.map(|n| n as u32),
+            query_timeout_secs: number("query_timeout_secs", i32::MAX as usize)?,
+        })
+    }
+
+    /// Connect, run the pre-execution queries and then `query`.
+    fn execute(
+        &self,
+        query: &str,
+        pre_execution: &[String],
+    ) -> Result<Quiet<OdbcCursor>, OdbcSourceError> {
+        let connection = Quiet::new(environment()?.connect_with_connection_string(
+            &self.conn,
+            ConnectionOptions {
+                login_timeout_sec: self.login_timeout_secs,
+                ..Default::default()
+            },
+        )?);
+        for (i, sql) in pre_execution.iter().enumerate() {
+            connection
+                .execute(sql, (), self.query_timeout_secs)
+                .map_err(|e| anyhow!("pre_execution_query[{i}]: {}", OdbcSourceError::from(e)))?;
+        }
+        match connection
+            .into_inner()
+            .into_cursor(query, (), self.query_timeout_secs)
+        {
+            Ok(Some(cursor)) => Ok(Quiet::new(cursor)),
+            Ok(None) => Err(OdbcSourceError::NoResultSet),
+            Err(e) => {
+                drop(Quiet::new(e.previous));
+                Err(e.error.into())
+            }
+        }
+    }
+
+    /// Read `N` integers from the first row of `query`.
+    pub fn integers<const N: usize>(
+        &self,
+        query: &str,
+        pre_execution: &[String],
+    ) -> Result<[Option<i64>; N], OdbcSourceError> {
+        validate_statements([query], pre_execution)?;
+        let mut cursor = self.execute(query, pre_execution)?;
+        if cursor.next_row()?.is_none() {
+            return Err(anyhow!("ODBC aggregate query returned no row").into());
+        }
+        let mut row = cursor.as_stmt_ref();
+        let mut values = [None; N];
+        let mut text = vec![];
+        for (i, value) in values.iter_mut().enumerate() {
+            if super::value::read::<Text>(&mut row, i as u16 + 1, &mut text)? {
+                *value = Some(super::convert::parse_integer(&text).ok_or_else(|| {
+                    anyhow!("ODBC count or partition bound is not an exact 64-bit integer")
+                })?);
+            }
+        }
+        Ok(values)
+    }
 }

@@ -1,10 +1,30 @@
 #![cfg(all(feature = "src_odbc", feature = "dst_arrow"))]
+//! The live tests need the database that `scripts/odbc_postgres.py` starts.
 
 use connectorx::{
     params::{bind_params, SqlParam},
+    partition::{get_col_range, partition, PartitionQuery},
     prelude::*,
     sources::odbc::odbc_conn_string,
 };
+
+/// URL of the seeded PostgreSQL database.
+fn fixture() -> Option<String> {
+    if std::env::var("CONNECTORX_ODBC_TESTCONTAINER").as_deref() == Ok("1") {
+        return Some(std::env::var("ODBC_URL").expect("ODBC_URL"));
+    }
+    eprintln!("CONNECTORX_SKIP: needs the PostgreSQL ODBC fixture");
+    None
+}
+
+macro_rules! fixture {
+    () => {
+        match fixture() {
+            Some(url) => url,
+            None => return,
+        }
+    };
+}
 
 #[test]
 fn urls_become_escaped_connection_strings() {
@@ -143,6 +163,29 @@ fn parameters_need_a_known_sql_dialect() {
 }
 
 #[test]
+fn partitioning_uses_exact_integer_bounds() {
+    let conn = parse_source(&fixture!(), None).unwrap();
+    let sql = "select g as id from generate_series(-7, 30) g";
+    assert_eq!(get_col_range(&conn, sql, "id").unwrap(), (-7, 30));
+    let part = PartitionQuery::new("select 0.5 as id", "id", None, None, 2);
+    assert!(partition(&part, &conn).is_err());
+}
+
+#[test]
+fn partitioning_rejects_an_unsupported_protocol_before_connecting() {
+    let url = "odbc:///?driver=ConnectorX-Nonexistent-Fixture-Driver";
+    let mut conn = parse_source(url, None).unwrap();
+    conn.set_protocol("csv");
+    let sql = "SELECT 1 AS id";
+    let rejected = |e| matches!(e, ConnectorXOutError::ProtocolNotSupported { .. });
+    assert!(rejected(get_col_range(&conn, sql, "id").unwrap_err()));
+    for (min, max) in [(None, None), (Some(0), Some(1))] {
+        let q = PartitionQuery::new(sql, "id", min, max, 2);
+        assert!(rejected(partition(&q, &conn).unwrap_err()));
+    }
+}
+
+#[test]
 fn odbc_protocol_is_unique_and_can_be_overridden() {
     let url = "odbc:///?dsn=fixture&cxprotocol=binary";
     for key in ["cxprotocol", "CXProtocol", "cxpr%6Ftocol"] {
@@ -157,4 +200,23 @@ fn odbc_protocol_is_unique_and_can_be_overridden() {
             "binary"
         );
     }
+}
+
+#[test]
+fn explicit_partition_edges_need_no_database() {
+    let conn = parse_source("odbc:///?dsn=fixture", None).unwrap();
+    let parts = |min, max| {
+        let part = PartitionQuery::new("select id from t", "id", Some(min), Some(max), 2);
+        partition(&part, &conn)
+    };
+    let sql = parts(i64::MIN, i64::MIN + 3).unwrap();
+    assert!(sql[0].as_str().ends_with(
+        "WHERE -9223372036854775808 <= CXTMPTAB_PART.id AND CXTMPTAB_PART.id < -9223372036854775806"
+    ));
+    assert!(sql[1].as_str().ends_with(
+        "WHERE -9223372036854775806 <= CXTMPTAB_PART.id AND CXTMPTAB_PART.id < -9223372036854775804"
+    ));
+    assert!(parts(1, 0).is_err());
+    assert!(parts(i64::MIN, 0).is_err());
+    assert!(parts(i64::MAX - 1, i64::MAX).is_err());
 }
