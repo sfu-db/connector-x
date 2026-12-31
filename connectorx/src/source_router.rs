@@ -1,5 +1,6 @@
 use crate::constants::CONNECTORX_PROTOCOL;
-use crate::errors::{ConnectorXError, Result};
+use crate::errors::{ConnectorXError, ConnectorXOutError, Result};
+use crate::source_options::SourceOptions;
 use crate::utils::remove_query_params;
 use anyhow::anyhow;
 use fehler::{throw, throws};
@@ -32,6 +33,9 @@ pub enum SourceType {
     ClickHouse,
     /// `taos://`, `taosws://` or `taoswss://` (TDengine through taosAdapter).
     TDengine,
+    /// `odbc://` or a raw driver-manager connection string.
+    #[cfg(feature = "src_odbc")]
+    Odbc,
     /// Any other scheme.
     Unknown,
 }
@@ -47,29 +51,103 @@ pub struct SourceConn {
     pub proto: String,
 }
 
+// Keep exhaustive matches on SourceType working in builds without ODBC.
+fn odbc_source_type() -> Result<SourceType> {
+    #[cfg(feature = "src_odbc")]
+    {
+        Ok(SourceType::Odbc)
+    }
+    #[cfg(not(feature = "src_odbc"))]
+    {
+        Err(anyhow!(
+            "Source Odbc not supported. Build with `src_odbc` in Rust or `odbc` in Python."
+        )
+        .into())
+    }
+}
+
+/// Whether `conn` is a connection string for an ODBC driver manager rather than a URL.
+pub(crate) fn is_raw_conn_string(conn: &str) -> bool {
+    conn.trim_start().split_once('=').is_some_and(|(key, _)| {
+        ["driver", "dsn", "filedsn", "database"]
+            .iter()
+            .any(|prefix| key.eq_ignore_ascii_case(prefix))
+    })
+}
+
+/// Reject input the URL parser would silently change before we see the attributes.
+pub(crate) fn validate_odbc_url(conn: &str) -> Result<()> {
+    if conn.starts_with(' ') || conn.ends_with(' ') || conn.bytes().any(|b| b.is_ascii_control()) {
+        return Err(anyhow!(
+            "ODBC URLs cannot contain control characters or surrounding spaces. Percent-encode attribute values"
+        )
+        .into());
+    }
+    // Inspect the original path. URL parsing removes dot segments, which can
+    // silently change the file selected by the driver.
+    let (_, rest) = conn
+        .split_once(':')
+        .ok_or_else(|| anyhow!("expected an ODBC URL"))?;
+    let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
+    let path = match rest.strip_prefix("//") {
+        Some(authority) => authority.split_once('/').map_or("", |(_, p)| p),
+        None if rest.is_empty() || rest.starts_with('/') => rest,
+        None => return Err(anyhow!("expected a slash before the ODBC database name").into()),
+    };
+    if path.split('/').any(|segment| {
+        [".", "..", "%2e", ".%2e", "%2e.", "%2e%2e"]
+            .iter()
+            .any(|s| segment.eq_ignore_ascii_case(s))
+    }) {
+        return Err(anyhow!(
+            "ambiguous ODBC database path. Pass the path as a Database query parameter"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 impl FromStr for SourceConn {
     type Err = ConnectorXError;
 
     fn from_str(conn: &str) -> Result<SourceConn> {
+        if is_raw_conn_string(conn) {
+            let ty = odbc_source_type()?;
+            let mut url = Url::parse("odbc:///").expect("valid ODBC URL");
+            url.query_pairs_mut().append_pair("odbc_connect", conn);
+            return Ok(SourceConn::new(ty, url, "binary".to_string()));
+        }
         let conn = protect_sqlite_dot_segments(conn);
         let conn = lift_postgres_empty_host(&conn);
         let old_url = Url::parse(&conn).map_err(|e| anyhow!("parse error: {}", e))?;
 
-        // parse connectorx protocol
-        let explicit_proto = old_url
-            .query_pairs()
-            .find(|p| p.0 == CONNECTORX_PROTOCOL)
-            .map(|(_, proto)| proto.to_string());
-        let proto = explicit_proto
-            .clone()
-            .unwrap_or_else(|| "binary".to_string());
+        // Ignore SQLAlchemy engine suffixes such as "+pymssql".
+        let scheme = old_url.scheme().split('+').next().unwrap_or_default();
+        let mut protocols = old_url.query_pairs().filter(|(key, _)| {
+            if scheme == "odbc" {
+                key.eq_ignore_ascii_case(CONNECTORX_PROTOCOL)
+            } else {
+                key == CONNECTORX_PROTOCOL
+            }
+        });
+        let (key, proto) = match protocols.next() {
+            Some((key, value)) => (key, value.into_owned()),
+            None => {
+                let default = if scheme == "vertica" {
+                    VERTICA_PROTOCOL
+                } else {
+                    "binary"
+                };
+                (CONNECTORX_PROTOCOL.into(), default.to_owned())
+            }
+        };
+        // Reject duplicates before removing the protocol from the driver URL.
+        if scheme == "odbc" && protocols.next().is_some() {
+            return Err(anyhow!("duplicate ODBC URL query parameter: cxprotocol").into());
+        }
+        let url = remove_query_params(&old_url, &[&key]);
 
-        // create url by removing connectorx protocol
-        let url = remove_query_params(&old_url, &[CONNECTORX_PROTOCOL]);
-
-        // users from sqlalchemy may set engine in connection url (e.g. mssql+pymssql://...)
-        // only for compatablility, we don't use the same engine
-        match url.scheme().split('+').collect::<Vec<&str>>()[0] {
+        match scheme {
             "postgres" | "postgresql" => Ok(SourceConn::new(SourceType::Postgres, url, proto)),
             #[cfg(feature = "src_redshift")]
             "redshift-iam" => Ok(SourceConn::new(
@@ -78,7 +156,6 @@ impl FromStr for SourceConn {
                 "cursor".to_string(),
             )),
             "vertica" => {
-                let proto = explicit_proto.unwrap_or_else(|| VERTICA_PROTOCOL.to_string());
                 check_vertica_protocol(&proto)?;
                 Ok(SourceConn::new(
                     SourceType::Postgres,
@@ -87,6 +164,11 @@ impl FromStr for SourceConn {
                 ))
             }
             "sqlite" => Ok(SourceConn::new(SourceType::SQLite, url, proto)),
+            "odbc" => {
+                let ty = odbc_source_type()?;
+                validate_odbc_url(&conn)?;
+                Ok(SourceConn::new(ty, url, proto))
+            }
             "mysql" => Ok(SourceConn::new(SourceType::MySQL, url, proto)),
             "mssql" => Ok(SourceConn::new(SourceType::MsSQL, url, proto)),
             "oracle" => Ok(SourceConn::new(SourceType::Oracle, url, proto)),
@@ -109,6 +191,16 @@ impl TryFrom<&str> for SourceConn {
 }
 
 impl SourceConn {
+    /// Check the effective protocol and options before any range lookup or read.
+    #[throws(ConnectorXOutError)]
+    pub(crate) fn check_options(&self, options: &SourceOptions) {
+        options.check_source_type(&self.ty)?;
+        #[cfg(feature = "src_odbc")]
+        if matches!(self.ty, SourceType::Odbc) {
+            check_odbc_protocol(&self.proto)?;
+        }
+    }
+
     /// Create a connection from its parts.
     pub fn new(ty: SourceType, conn: Url, proto: String) -> Self {
         Self { ty, conn, proto }
@@ -116,6 +208,18 @@ impl SourceConn {
     /// Override the protocol.
     pub fn set_protocol(&mut self, protocol: &str) {
         self.proto = protocol.to_string();
+    }
+}
+
+#[cfg(feature = "src_odbc")]
+#[throws(ConnectorXOutError)]
+pub(crate) fn check_odbc_protocol(protocol: &str) {
+    if protocol != "binary" {
+        throw!(ConnectorXOutError::protocol_not_supported(
+            protocol,
+            SourceType::Odbc,
+            &["binary"],
+        ));
     }
 }
 
@@ -234,6 +338,30 @@ fn lift_postgres_empty_host(conn: &str) -> std::borrow::Cow<'_, str> {
 mod tests {
     use super::SourceConn;
     use std::convert::TryFrom;
+
+    #[cfg(not(feature = "src_odbc"))]
+    #[test]
+    fn odbc_connections_explain_how_to_enable_the_source() {
+        for conn in [
+            "odbc:///?dsn=Warehouse",
+            "DSN=Warehouse;",
+            " driver={Warehouse};",
+        ] {
+            let err = SourceConn::try_from(conn).unwrap_err().to_string();
+            assert!(err.contains("src_odbc"), "{err}");
+            assert!(!err.contains("Warehouse"));
+        }
+    }
+
+    #[cfg(feature = "src_odbc")]
+    #[test]
+    fn raw_odbc_strings_are_recognised() {
+        for raw in ["DSN=Warehouse;", " driver={X};Server=h"] {
+            let source = SourceConn::try_from(raw).unwrap();
+            assert!(matches!(source.ty, super::SourceType::Odbc), "{raw}");
+        }
+        assert!(SourceConn::try_from("Server=h;DSN=Warehouse").is_err());
+    }
 
     /// The path the SQLite source opens: everything after `sqlite://`, percent-decoded.
     ///

@@ -177,7 +177,7 @@ pub fn partition_with_options(
     source_conn: &SourceConn,
     options: &SourceOptions,
 ) -> OutResult<Vec<CXQuery>> {
-    options.check_source_type(&source_conn.ty)?;
+    source_conn.check_options(options)?;
     if part.num == 0 {
         throw!(anyhow!("partition count (num) must be greater than zero"));
     }
@@ -449,7 +449,7 @@ fn col_range(
     pre_execution_queries: Option<&[String]>,
     options: &SourceOptions,
 ) -> OutResult<(i64, i64)> {
-    options.check_source_type(&source_conn.ty)?;
+    source_conn.check_options(options)?;
     match source_conn.ty {
         #[cfg(feature = "src_postgres")]
         SourceType::Postgres => {

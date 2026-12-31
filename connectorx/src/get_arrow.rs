@@ -56,7 +56,7 @@ pub fn get_arrow_with_options(
     pre_execution_queries: Option<&[String]>,
     options: &SourceOptions,
 ) -> ArrowDestination {
-    options.check_source_type(&source_conn.ty)?;
+    source_conn.check_options(options)?;
     let mut destination = ArrowDestination::new();
     let protocol = source_conn.proto.as_str();
     debug!("Protocol: {}", protocol);
@@ -381,7 +381,7 @@ pub fn new_record_batch_iter_with_options(
     pre_execution_queries: Option<&[String]>,
     options: &SourceOptions,
 ) -> Box<dyn RecordBatchIterator> {
-    options.check_source_type(&source_conn.ty)?;
+    source_conn.check_options(options)?;
     debug!("Protocol: {}", source_conn.proto);
 
     match source_conn.ty {

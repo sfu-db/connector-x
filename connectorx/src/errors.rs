@@ -11,6 +11,11 @@ pub type OutResult<T> = std::result::Result<T, ConnectorXOutError>;
 /// Errors returned by the public entry points such as [`get_arrow`](crate::get_arrow::get_arrow). Wraps the errors of each source, destination and transport.
 #[derive(Error, Debug)]
 pub enum ConnectorXOutError {
+    /// The ODBC driver or source rejected a read.
+    #[cfg(feature = "src_odbc")]
+    #[error(transparent)]
+    OdbcSourceError(#[from] crate::sources::odbc::OdbcSourceError),
+
     /// A file in the request does not exist.
     #[error("File {0} not found.")]
     FileNotFoundError(String),
