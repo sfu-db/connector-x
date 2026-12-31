@@ -15,7 +15,7 @@ pub use self::errors::OdbcSourceError;
 pub use self::typesystem::OdbcTypeSystem;
 
 use self::connection::{Connector, OdbcCursor, Opened, Permit};
-use self::rowset::Quiet;
+use self::rowset::{Quiet, RowSet};
 use self::typesystem::Column;
 use crate::{
     data_order::DataOrder,
@@ -29,11 +29,11 @@ use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use fehler::{throw, throws};
 use itertools::Itertools;
 use odbc_api::{
-    buffers::BufferDesc,
+    buffers::{AnySlice, BufferDesc},
     handles::{AsStatementRef, StatementRef},
     parameter::{Binary, Text, WideText},
     sys::{Date, Timestamp},
-    Bit, Cursor,
+    Bit, BlockCursor, Cursor, RowSetBuffer,
 };
 use std::sync::Arc;
 use url::Url;
@@ -267,7 +267,7 @@ impl OdbcSourcePartition {
                 found: types.map(type_name).join(", "),
             });
         }
-        let rows = Rows(cursor.into_inner(), ValueBuffers::default());
+        let rows = Rows::new(cursor, &columns, self.connector.fetch_size)?;
         (rows, columns)
     }
 }
@@ -280,8 +280,13 @@ fn type_name((ty, decimal): (OdbcTypeSystem, Option<DecimalParams>)) -> String {
     }
 }
 
-/// Read values one at a time with SQLGetData.
-struct Rows(OdbcCursor, ValueBuffers);
+/// How rows are read from the driver.
+enum Rows {
+    /// Many rows at a time, into buffers as large as the longest possible value.
+    Block(BlockCursor<OdbcCursor, RowSet>),
+    /// Value by value with `SQLGetData`, for columns without a useful maximum length.
+    Single(OdbcCursor, ValueBuffers),
+}
 
 #[derive(Default)]
 struct ValueBuffers {
@@ -303,6 +308,27 @@ pub struct OdbcSourceParser {
     last_row: Option<usize>,
     fetch_size: usize,
     lossy: bool,
+}
+
+impl Rows {
+    #[throws(OdbcSourceError)]
+    fn new(cursor: Quiet<OdbcCursor>, columns: &[Column], fetch_size: usize) -> Self {
+        // RowSet also binds one SQLUSMALLINT row status per row.
+        let row_bytes = columns.iter().fold(std::mem::size_of::<u16>(), |sum, c| {
+            sum.saturating_add(c.row_bytes())
+        });
+        if fetch_size == 1
+            // Fetching rows in bulk does not pay off for fewer rows than this.
+            || row_bytes > MAX_FETCH_BYTES / 64
+            || columns.iter().any(|c| c.unbounded)
+        {
+            Rows::Single(cursor.into_inner(), ValueBuffers::default())
+        } else {
+            let capacity = fetch_size.min(MAX_FETCH_BYTES / row_bytes);
+            let buffer = RowSet::new(capacity, columns.iter().map(|c| c.desc))?;
+            Rows::Block(cursor.into_inner().bind_buffer(buffer)?)
+        }
+    }
 }
 
 impl Drop for OdbcSourceParser {
@@ -343,25 +369,53 @@ impl OdbcSourceParser {
         self.cells.iter_mut().for_each(Cells::clear);
         let lossy = self.lossy;
 
-        let Rows(cursor, scratch) = &mut *self.rows;
-        let (mut n, mut bytes) = (0, 0usize);
-        while n < self.fetch_size && bytes < MAX_FETCH_BYTES {
-            if cursor.next_row()?.is_none() {
-                return (n, true);
+        match &mut *self.rows {
+            Rows::Block(cursor) => match cursor.fetch()? {
+                Some(batch) => {
+                    // Drivers need not report this in another way.
+                    if let Some(truncated) = batch.find_truncation() {
+                        throw!(invalid_value(
+                            &self.columns[truncated.buffer_index],
+                            "the driver reported an invalid length or a value longer than declared. CAST it to a longer type or set fetch_size=1"
+                        ));
+                    }
+                    if batch.has_failed_row() {
+                        throw!(anyhow!(
+                            "the ODBC driver reported a failed row or a warning. Set fetch_size=1 to check individual values"
+                        ));
+                    }
+                    for (i, (column, cells)) in self.columns.iter().zip(&mut self.cells).enumerate()
+                    {
+                        cells
+                            .extend(batch.column(i), column, lossy)
+                            .map_err(|reason| invalid_value(column, reason))?;
+                    }
+                    (batch.num_rows(), false)
+                }
+                None => (0, true),
+            },
+            Rows::Single(cursor, scratch) => {
+                let (mut n, mut bytes) = (0, 0usize);
+                while n < self.fetch_size && bytes < MAX_FETCH_BYTES {
+                    if cursor.next_row()?.is_none() {
+                        return (n, true);
+                    }
+                    let mut row = cursor.as_stmt_ref();
+                    for (i, (column, cells)) in self.columns.iter().zip(&mut self.cells).enumerate()
+                    {
+                        bytes = bytes.saturating_add(cells.push(
+                            &mut row,
+                            i as u16 + 1,
+                            column,
+                            lossy,
+                            scratch,
+                        )?);
+                    }
+                    n += 1;
+                }
+                (n, false)
             }
-            let mut row = cursor.as_stmt_ref();
-            for (i, (column, cells)) in self.columns.iter().zip(&mut self.cells).enumerate() {
-                bytes = bytes.saturating_add(cells.push(
-                    &mut row,
-                    i as u16 + 1,
-                    column,
-                    lossy,
-                    scratch,
-                )?);
-            }
-            n += 1;
         }
-        (n, false)
     }
 }
 
@@ -491,6 +545,56 @@ impl Cells {
         Ok(())
     }
 
+    /// Append the fetched rows of a bound column.
+    fn extend(
+        &mut self,
+        slice: AnySlice<'_>,
+        column: &Column,
+        lossy: bool,
+    ) -> Result<(), &'static str> {
+        match (&mut *self, slice) {
+            (Self::BigInt(v), AnySlice::NullableI64(s)) => v.extend(s.map(|x| x.copied())),
+            (Self::Real(v), AnySlice::NullableF32(s)) => v.extend(s.map(|x| x.copied())),
+            (Self::Double(v), AnySlice::NullableF64(s)) => v.extend(s.map(|x| x.copied())),
+            (Self::Bit(v), AnySlice::NullableBit(s)) => {
+                for x in s {
+                    v.push(bit(x.copied())?);
+                }
+            }
+            (Self::Binary(v), AnySlice::Binary(s)) => {
+                v.extend(s.iter().map(|x| x.map(<[u8]>::to_vec)))
+            }
+            (Self::Date(v), AnySlice::NullableDate(s)) => {
+                for x in s {
+                    v.push(
+                        x.map(|x| convert::date(x).ok_or(INVALID_DATE))
+                            .transpose()?,
+                    );
+                }
+            }
+            (Self::Timestamp(v), AnySlice::NullableTimestamp(s)) => {
+                for x in s {
+                    v.push(
+                        x.map(|x| convert::timestamp(x).ok_or(INVALID_DATE))
+                            .transpose()?,
+                    );
+                }
+            }
+            (_, AnySlice::Text(s)) => {
+                for x in s.iter() {
+                    self.push_text(x, column, lossy)?;
+                }
+            }
+            (_, AnySlice::WText(s)) => {
+                for x in s.iter() {
+                    self.push_wide(x.map(|x| x.as_slice()), lossy)?;
+                }
+            }
+            _ => return Err("unexpected buffer type"),
+        }
+        Ok(())
+    }
+
     /// Read and append one value, and return its approximate size in bytes.
     #[throws(OdbcSourceError)]
     fn push(
@@ -561,3 +665,28 @@ fn bit(value: Option<Bit>) -> Result<Option<bool>, &'static str> {
 const INVALID_TEXT: &str =
     "the text is not valid Unicode. Set replace_invalid_text=true to replace invalid characters";
 const INVALID_DATE: &str = "the value is not a valid date, or is more precise than microseconds";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use odbc_api::{buffers::AnyBuffer, DataType};
+
+    #[test]
+    fn invalid_driver_bits_are_errors() {
+        let column = Column::new("flag".into(), DataType::Bit, || Ok(false), false).unwrap();
+        let AnyBuffer::NullableBit(mut values) = AnyBuffer::from_desc(4, column.desc) else {
+            panic!("expected a nullable BIT buffer")
+        };
+        for (i, value) in [None, Some(Bit(0)), Some(Bit(1)), Some(Bit(2))]
+            .into_iter()
+            .enumerate()
+        {
+            values.writer_n(4).set_cell(i, value);
+        }
+        let mut cells = Cells::new(column.ty);
+        assert!(cells
+            .extend(AnySlice::NullableBit(values.iter(4)), &column, false)
+            .is_err());
+        assert!(matches!(cells, Cells::Bit(bits) if bits == [None, Some(false), Some(true)]));
+    }
+}

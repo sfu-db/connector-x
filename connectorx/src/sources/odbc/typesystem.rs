@@ -41,8 +41,10 @@ pub(super) struct Column {
     pub ty: OdbcTypeSystem,
     /// Precision and scale of a decimal column.
     pub decimal: Option<DecimalParams>,
-    /// C type for SQLGetData.
+    /// C type and size of the buffer. The size of an `unbounded` column is meaningless.
     pub desc: BufferDesc,
+    /// The driver gave no length that can be relied on.
+    pub unbounded: bool,
 }
 
 impl Column {
@@ -69,13 +71,15 @@ impl Column {
             ty => ty,
         };
         let nullable = true;
+        let mut unbounded = false;
         let mut decimal = None;
         // SQLULEN can contain a sentinel as large as usize::MAX. The driver's character
         // count needs up to four UTF-8 bytes or two UTF-16 code units per character.
-        let length = |units: usize| {
+        let mut length = |units: usize, long: bool| {
             let length = data_type
                 .column_size()
                 .and_then(|n| n.get().checked_mul(units));
+            unbounded = long || length.is_none();
             length.unwrap_or(0)
         };
         let (ty, desc) = match data_type {
@@ -122,26 +126,29 @@ impl Column {
             DataType::Time { .. } => (Time(nullable), BufferDesc::Text { max_str_len: 32 }),
             DataType::Timestamp { .. } => (Timestamp(nullable), BufferDesc::Timestamp { nullable }),
             DataType::Char { .. } | DataType::Varchar { .. } | DataType::LongVarchar { .. } => {
+                let long = matches!(data_type, DataType::LongVarchar { .. });
                 // The narrow encoding on Windows is the ANSI code page, not UTF-8.
                 let desc = if cfg!(windows) {
                     BufferDesc::WText {
-                        max_str_len: length(2),
+                        max_str_len: length(2, long),
                     }
                 } else {
                     BufferDesc::Text {
-                        max_str_len: length(4),
+                        max_str_len: length(4, long),
                     }
                 };
                 (Text(nullable), desc)
             }
             DataType::WChar { .. } | DataType::WVarchar { .. } | DataType::WLongVarchar { .. } => {
-                let max_str_len = length(2);
+                let long = matches!(data_type, DataType::WLongVarchar { .. });
+                let max_str_len = length(2, long);
                 (Text(nullable), BufferDesc::WText { max_str_len })
             }
             DataType::Binary { .. }
             | DataType::Varbinary { .. }
             | DataType::LongVarbinary { .. } => {
-                let max_bytes = length(1);
+                let long = matches!(data_type, DataType::LongVarbinary { .. });
+                let max_bytes = length(1, long);
                 (Binary(nullable), BufferDesc::Binary { max_bytes })
             }
             DataType::Unknown | DataType::Other { .. } => throw!(anyhow!(
@@ -154,7 +161,19 @@ impl Column {
             ty,
             decimal,
             desc,
+            unbounded,
         }
+    }
+
+    /// Bytes that one row of this column takes in a bound buffer, including its length indicator.
+    pub fn row_bytes(&self) -> usize {
+        let value = match self.desc {
+            BufferDesc::Text { max_str_len } => max_str_len.saturating_add(1),
+            BufferDesc::WText { max_str_len } => max_str_len.saturating_add(1).saturating_mul(2),
+            BufferDesc::Binary { max_bytes } => max_bytes,
+            _ => 16,
+        };
+        value.saturating_add(std::mem::size_of::<isize>())
     }
 }
 
@@ -162,6 +181,7 @@ impl Column {
 mod tests {
     use super::*;
     use odbc_api::sys::SqlDataType;
+    use std::num::NonZeroUsize;
 
     fn column(data_type: DataType, unsigned: bool) -> Result<Column, OdbcSourceError> {
         Column::new("c".into(), data_type, || Ok(unsigned), false)
@@ -218,6 +238,40 @@ mod tests {
     }
 
     #[test]
+    fn long_and_unsized_columns_are_unbounded() {
+        let length = NonZeroUsize::new(8);
+        for (data_type, unbounded) in [
+            (DataType::Varchar { length }, false),
+            (DataType::WVarchar { length }, false),
+            (DataType::Varbinary { length }, false),
+            (DataType::Varchar { length: None }, true),
+            (DataType::Varbinary { length: None }, true),
+            (DataType::LongVarchar { length }, true),
+            (DataType::WLongVarchar { length }, true),
+            (DataType::LongVarbinary { length }, true),
+        ] {
+            assert_eq!(
+                column(data_type, false).unwrap().unbounded,
+                unbounded,
+                "{data_type:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_driver_widths_use_the_unbound_path() {
+        let length = NonZeroUsize::new(usize::MAX);
+        for data_type in [
+            DataType::Varchar { length },
+            DataType::WVarchar { length },
+            DataType::LongVarchar { length },
+            DataType::WLongVarchar { length },
+        ] {
+            assert!(column(data_type, false).unwrap().unbounded);
+        }
+    }
+
+    #[test]
     fn unsupported_types_are_errors_that_name_the_column() {
         let other = DataType::Other {
             data_type: SqlDataType(-9999),
@@ -250,6 +304,7 @@ mod tests {
             let text = Column::new("c".into(), data_type, || Ok(false), true).unwrap();
             assert_eq!(text.ty, varchar.ty);
             assert_eq!(text.desc, varchar.desc);
+            assert!(text.unbounded);
         }
     }
 }

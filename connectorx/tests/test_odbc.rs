@@ -444,6 +444,46 @@ fn binary_values_at_and_across_chunk_boundaries_are_exact() {
 }
 
 #[test]
+fn single_row_fetches_do_not_rely_on_the_declared_length() {
+    // psqlODBC declares 255 characters for a varchar without a length.
+    let url = fixture!();
+    let pre = [
+        "create temp table cx_unsized (x varchar)".to_string(),
+        "insert into cx_unsized values (repeat('x', 3000))".to_string(),
+    ];
+    let sql = ["select x from cx_unsized"];
+    let error = read_after(&url, &sql, &pre).unwrap_err();
+    assert!(
+        error.contains("\"x\"") && error.contains("fetch_size=1"),
+        "{error}"
+    );
+    let (_, rows) = read_after(&format!("{url}&fetch_size=1"), &sql, &pre).unwrap();
+    assert_eq!(rows, [["x".repeat(3000)]]);
+}
+
+#[test]
+fn bulk_and_single_value_reads_agree() {
+    let url = fixture!();
+    // A text column, which has no length, makes the second query read value by value.
+    let sql = "select g, g / 3.0::float8, (g / 7.0)::float4, nullif(g % 5, 0), \
+               (g / 100.0)::numeric(12,4), date '1900-01-01' + g, time '00:00' + g * interval '1 ms', \
+               timestamp '1969-12-31' + g * interval '1.000001 h', ('é' || g)::varchar(9)";
+    let from = "from generate_series(1, 2500) g";
+    let (types, bulk) = read(
+        &format!("{url}&fetch_size=1000"),
+        &[format!("{sql} {from}")],
+    )
+    .unwrap();
+    let (mut single_types, mut single) = read(&url, &[format!("{sql}, 'x'::text {from}")]).unwrap();
+    single_types.pop();
+    single.iter_mut().for_each(|row| {
+        row.pop();
+    });
+    assert_eq!(bulk.len(), 2500);
+    assert_eq!((types, bulk), (single_types, single));
+}
+
+#[test]
 fn empty_results_keep_their_column_types() {
     let batches = table(
         &fixture!(),
