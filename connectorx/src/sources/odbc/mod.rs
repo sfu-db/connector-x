@@ -9,6 +9,8 @@ mod typesystem;
 mod value;
 
 pub use self::connection::odbc_conn_string;
+#[cfg(feature = "dst_arrow")]
+pub(crate) use self::connection::Limit as OdbcLimit;
 pub use self::errors::OdbcSourceError;
 pub use self::typesystem::OdbcTypeSystem;
 
@@ -51,11 +53,21 @@ pub struct OdbcSource {
 }
 
 impl OdbcSource {
+    #[cfg(feature = "dst_arrow")]
+    pub(crate) fn stream_limit(&self) -> Option<Arc<OdbcLimit>> {
+        self.connector.limit.clone()
+    }
+
     /// Create a source from an `odbc://` URL or a driver-manager connection string.
     ///
     /// Use the URL option `max_connections` to limit concurrent partition connections.
     pub fn new(conn: &str) -> Result<Self, OdbcSourceError> {
         Ok(Self::from_connector(Connector::new(conn)?))
+    }
+
+    #[cfg(feature = "dst_arrow")]
+    pub(crate) fn from_url(url: &Url) -> Result<Self, OdbcSourceError> {
+        Ok(Self::from_connector(Connector::from_url(url)?))
     }
 
     fn from_connector(connector: Connector) -> Self {
