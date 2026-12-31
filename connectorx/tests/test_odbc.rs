@@ -914,7 +914,7 @@ fn a_failed_open_preserves_the_driver_error_for_waiters() {
     assert_eq!(partitions[2].parser().err().unwrap().to_string(), original);
 }
 
-/// Read with `odbc_fake_driver.c`, in a process of its own to see everything that it prints.
+/// Read with `odbc_fake_driver.c` after any queries that `;` separates from the last one, in a process of its own to see everything that it prints.
 #[cfg(unix)]
 fn fake_driver(sql: &str) -> String {
     use std::process::Command;
@@ -946,7 +946,9 @@ fn fake_driver_process() {
         return;
     };
     let url = format!("odbc:///?driver={}", driver.replace('/', "%2F"));
-    match values(&url, &[&sql]) {
+    let mut pre: Vec<String> = sql.split(';').map(str::to_owned).collect();
+    let sql = pre.pop().unwrap();
+    match read_after(&url, &[sql], &pre).map(|(_, rows)| rows.concat()) {
         Ok(v) if v == [format!("x{}", "é".repeat(300))] => println!("READ exact"),
         other => println!("READ {other:?}"),
     }
@@ -970,6 +972,11 @@ fn a_failed_disconnect_prints_no_driver_message() {
     for (sql, result) in [
         ("disconnect", "READ exact"),
         ("disconnect late_error", "READ Err("),
+        ("disconnect exec_error", "READ Err("),
+        (
+            "disconnect exec_error;value",
+            "READ Err(\"pre_execution_query[0]",
+        ),
     ] {
         let output = fake_driver(sql);
         assert!(output.contains(result), "{output}");

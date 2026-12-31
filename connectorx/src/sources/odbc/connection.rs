@@ -365,14 +365,17 @@ impl Connector {
         query: &str,
         pre_execution: &[String],
     ) -> Result<(OpenConnection, Quiet<OdbcCursor>), OdbcSourceError> {
-        let shared = Arc::new(Mutex::new(environment()?.connect_with_connection_string(
-            &self.conn,
-            ConnectionOptions {
-                login_timeout_sec: self.login_timeout_secs,
-                ..Default::default()
-            },
-        )?));
-        let connection = OpenConnection(Some(Arc::clone(&shared)));
+        // Declared first, so that it is dropped after every other reference to the connection.
+        let connection = OpenConnection(Some(Arc::new(Mutex::new(
+            environment()?.connect_with_connection_string(
+                &self.conn,
+                ConnectionOptions {
+                    login_timeout_sec: self.login_timeout_secs,
+                    ..Default::default()
+                },
+            )?,
+        ))));
+        let shared = Arc::clone(connection.0.as_ref().expect("only taken in drop"));
         for (i, sql) in pre_execution.iter().enumerate() {
             shared
                 .lock()

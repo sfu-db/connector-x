@@ -59,10 +59,7 @@ fn odbc_source_type() -> Result<SourceType> {
     }
     #[cfg(not(feature = "src_odbc"))]
     {
-        Err(anyhow!(
-            "Source Odbc not supported. Build with `src_odbc` in Rust or `odbc` in Python."
-        )
-        .into())
+        Err(anyhow!("Source Odbc not supported. Build the Rust crate with `src_odbc`.").into())
     }
 }
 

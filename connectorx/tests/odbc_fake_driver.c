@@ -3,6 +3,7 @@
  *   no_total       report SQL_NO_TOTAL and never split a UTF-8 character
  *   padded         as no_total, but also clear the unused end of the buffer
  *   disconnect     fail to disconnect
+ *   exec_error     fail to execute
  *   another_result, row_count, late_error, no_function
  *                  what SQLMoreResults reports after the value */
 #include <sql.h>
@@ -54,7 +55,7 @@ SQLRETURN SQLExecDirect(SQLHSTMT h, SQLCHAR *sql, SQLINTEGER n) {
     strcpy(value, "x");
     for (int i = 0; i < 300; i++) strcat(value, "\xc3\xa9");
     position = fetched = more_calls = 0;
-    return SQL_SUCCESS;
+    return has("exec_error") ? SQL_ERROR : SQL_SUCCESS;
 }
 SQLRETURN SQLNumResultCols(SQLHSTMT h, SQLSMALLINT *n) {
     *n = more_calls && has("row_count") ? 0 : 1;
