@@ -682,9 +682,24 @@ directly.</p>
 <td class="text-center"><p>object</p></td>
 <td class="text-center"><p>list of f64</p></td>
 </tr>
+<tr class="row-even"><td class="text-center"><p>JSON[]</p></td>
+<td class="text-center"><p>object</p></td>
+<td class="text-center"><p>list of JSON strings</p></td>
+</tr>
+<tr class="row-odd"><td class="text-center"><p>JSONB[]</p></td>
+<td class="text-center"><p>object</p></td>
+<td class="text-center"><p>list of JSON strings</p></td>
+</tr>
 </tbody>
 </table>
 </div>
+<p><code class="docutils literal notranslate"><span class="pre">JSON[]</span></code> and <code class="docutils literal notranslate"><span class="pre">JSONB[]</span></code> are returned as lists of JSON text in Pandas and as
+<code class="docutils literal notranslate"><span class="pre">LargeList&lt;Utf8&gt;</span></code> in Arrow. SQL NULL arrays and elements remain NULL, and the
+JSON value <code class="docutils literal notranslate"><span class="pre">null</span></code> is returned as the string <code class="docutils literal notranslate"><span class="pre">&quot;null&quot;</span></code>. Numbers are read as in <code class="docutils literal notranslate"><span class="pre">JSON</span></code>
+columns: those that don’t fit a 64-bit integer go through a 64-bit float, which can
+drop digits, and one outside its range is an error. As with <code class="docutils literal notranslate"><span class="pre">TEXT[]</span></code>, only
+one-dimensional arrays are supported, and the CSV and simple protocols need the
+default lower bound of 1.</p>
 <p><code class="docutils literal notranslate"><span class="pre">TSVECTOR</span></code> is returned as strings in Pandas, Arrow, and Polars without requiring
 an explicit cast in the query. Binary, CSV, cursor, and simple protocols are
 supported. As with other string columns, the CSV protocol cannot distinguish an
