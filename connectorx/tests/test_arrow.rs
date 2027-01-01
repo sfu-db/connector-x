@@ -430,6 +430,32 @@ fn test_postgres_textarray_arrow() {
 }
 
 #[test]
+fn test_postgres_json_arrays_arrow_stream() {
+    let dburl = test_db::postgres_url();
+    let queries = [CXQuery::naked(
+        r#"SELECT ARRAY['{ "a": 1 }', 'null', NULL]::json[] AS json_array,
+                  ARRAY['{ "a": 1 }', 'null', NULL]::jsonb[] AS jsonb_array"#,
+    )];
+    let mut builder = LargeListBuilder::new(StringBuilder::new());
+    builder.append_value([Some(r#"{"a":1}"#), Some("null"), None]);
+    let expected = builder.finish();
+
+    for protocol in ["binary", "csv", "cursor"] {
+        let conn = parse_source(&dburl, Some(protocol)).unwrap();
+        let mut stream = new_record_batch_iter(&conn, None, &queries, 1024, None)
+            .unwrap_or_else(|e| panic!("{protocol}: {e}"));
+        stream.prepare();
+        let batch = stream.next_batch().unwrap().unwrap();
+        assert_eq!(batch.num_columns(), 2, "{protocol}");
+        for column in batch.columns() {
+            let array = column.as_any().downcast_ref::<LargeListArray>().unwrap();
+            assert_eq!(array, &expected, "{protocol}");
+        }
+        assert!(stream.next_batch().is_none(), "{protocol}");
+    }
+}
+
+#[test]
 fn test_postgres_intarray_arrow() {
     let _ = env_logger::builder().is_test(true).try_init();
 
