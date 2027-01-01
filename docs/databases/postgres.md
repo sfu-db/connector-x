@@ -113,6 +113,8 @@ directly.
 | JSON[]          | object                    | list of JSON strings               |
 | JSONB[]         | object                    | list of JSON strings               |
 
+In Pandas, SQL NULL elements become `None` in the list.
+
 `JSON[]` and `JSONB[]` are returned as lists of JSON text in Pandas and as
 `LargeList<Utf8>` in Arrow. SQL NULL arrays and elements remain NULL, and the
 JSON value `null` is returned as the string `"null"`. Numbers are read as in `JSON`
