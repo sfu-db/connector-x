@@ -308,6 +308,27 @@ fn server_errors_are_reported() {
     assert!(err.to_string().contains("Table does not exist"), "{err}");
 }
 
+fn assert_query_error_is_reported(query: &str) {
+    let server = FakeTrino::start(every_type_table(), 2);
+    let err = get_arrow(&conn(&server), None, &naked(&[query]), None)
+        .err()
+        .expect("a failed query must fail the read");
+    assert!(
+        err.to_string().contains("EXCEEDED_LOCAL_MEMORY_LIMIT"),
+        "{err}"
+    );
+}
+
+#[test]
+fn query_error_on_the_first_page_is_reported() {
+    assert_query_error_is_reported("SELECT * FROM fails_at_once");
+}
+
+#[test]
+fn query_error_after_some_rows_is_reported() {
+    assert_query_error_is_reported("SELECT * FROM fails_midway");
+}
+
 /// Values that do not fit the declared column type fail the read rather
 /// than being silently truncated or nulled.
 #[test]

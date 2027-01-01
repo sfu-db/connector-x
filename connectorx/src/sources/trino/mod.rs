@@ -6,7 +6,9 @@ use serde_json::Value;
 use sqlparser::dialect::{Dialect, GenericDialect};
 use std::convert::TryFrom;
 use tokio::runtime::Runtime;
-use trino_rust_client::{auth::Auth, Client, ClientBuilder, DataSet, Row, TlsVerification, Trino};
+use trino_rust_client::{
+    auth::Auth, Client, ClientBuilder, DataSet, QueryResult, Row, TlsVerification, Trino,
+};
 
 use crate::{
     data_order::DataOrder,
@@ -360,6 +362,20 @@ impl SourcePartition for TrinoSourcePartition {
     }
 }
 
+/// `Client::get` and `Client::get_next` return a failed query as `Ok`, with `error` set.
+#[throws(TrinoSourceError)]
+fn read_page(page: QueryResult<Row>) -> (Vec<Row>, Option<String>) {
+    if let Some(error) = page.error {
+        throw!(TrinoSourceError::PrustoError(error.into()));
+    }
+
+    let rows = match page.data {
+        Some(data) => data.into_vec().map_err(TrinoSourceError::PrustoError)?,
+        None => vec![],
+    };
+    (rows, page.next_uri)
+}
+
 /// Row parser for a Trino partition.
 pub struct TrinoSourcePartitionParser<'a> {
     rt: Arc<Runtime>,
@@ -384,16 +400,12 @@ impl<'a> TrinoSourcePartitionParser<'a> {
         let results = rt
             .block_on(client.get::<Row>(query.to_string()))
             .map_err(TrinoSourceError::PrustoError)?;
-
-        let rows = match results.data {
-            Some(x) => x.into_vec().map_err(TrinoSourceError::PrustoError)?,
-            None => vec![],
-        };
+        let (rows, next_uri) = read_page(results)?;
 
         Self {
             rt,
             client,
-            next_uri: results.next_uri,
+            next_uri,
             rows,
             ncols: schema.len(),
             current_row: 0,
@@ -426,13 +438,8 @@ impl<'a> PartitionParser<'a> for TrinoSourcePartitionParser<'a> {
                     .block_on(self.client.get_next::<Row>(&uri))
                     .map_err(TrinoSourceError::PrustoError)?;
 
-                self.rows = match results.data {
-                    Some(x) => x.into_vec().map_err(TrinoSourceError::PrustoError)?,
-                    None => vec![],
-                };
-
+                (self.rows, self.next_uri) = read_page(results)?;
                 self.current_row = 0;
-                self.next_uri = results.next_uri;
 
                 (self.rows.len(), false)
             }
