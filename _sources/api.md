@@ -51,7 +51,8 @@ df = pl.DataFrame(stream)  # or pyarrow.table(stream), duckdb.sql("SELECT * FROM
 - The stream can be read once. Reading it again raises `ValueError`; run the query again instead. `ArrowStream.consumed` tells whether it has been read. Its schema (`__arrow_c_schema__`, `column_names`) stays available.
 - A `requested_schema` from the consumer is followed when every column can be cast to the requested type; otherwise the result keeps its own schema, as the interface allows.
 - An error after the stream has started is raised by the library reading it, with that library's exception type.
-- `return_type="polars"` goes through the same interface when polars 1.3 or later is installed, so it does not need pyarrow either. `arrow` and `arrow_stream` still return pyarrow objects, and federated queries (a `dict` as `conn`) still need pyarrow.
+- Use Polars 1.10 or later for `pl.DataFrame(stream)`. Polars 1.3 through 1.9 can keep only the first batch and silently drop later rows.
+- `return_type="polars"` reads the capsule directly with Polars 1.10 or later. With older versions, ConnectorX uses PyArrow to preserve all batches. `arrow` and `arrow_stream` still return PyArrow objects, and federated queries (a `dict` as `conn`) still need PyArrow.
 
 ## Connection timeout
 Add `connect_timeout=<seconds>` to the connection string to bound how long ConnectorX waits for its database connections, e.g. `postgresql://username:password@server:port/database?connect_timeout=5`. The value is a whole number of seconds; 0 means no limit on the connect itself, as in libpq, so the 30-second default applies. Anything else is an error. Without it, the wait is 30 seconds.
