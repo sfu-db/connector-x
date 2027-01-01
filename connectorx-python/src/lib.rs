@@ -42,7 +42,21 @@ static START: Once = Once::new();
 #[pymodule]
 fn connectorx(_: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     START.call_once(|| {
-        let _ = env_logger::try_init();
+        let mut logger = env_logger::Builder::from_default_env();
+        #[cfg(feature = "odbc")]
+        {
+            // Adding a module filter suppresses env_logger's default error level.
+            if env::var("RUST_LOG").unwrap_or_default().trim().is_empty() {
+                logger.filter_level(log::LevelFilter::Error);
+            }
+            // Driver messages can contain credentials, SQL text and values. The
+            // longest RUST_LOG directive wins, so disable both exact targets too.
+            logger
+                .filter_module("odbc_api", log::LevelFilter::Off)
+                .filter_module("odbc_api::handles::logging", log::LevelFilter::Off)
+                .filter_module("odbc_api::connection", log::LevelFilter::Off);
+        }
+        let _ = logger.try_init();
     });
 
     m.add_wrapped(wrap_pyfunction!(read_sql))?;
