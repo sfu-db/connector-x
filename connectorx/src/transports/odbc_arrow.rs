@@ -42,8 +42,8 @@ macro_rules! impl_odbc_arrow_transport {
                     { Double[f64]                  => Float64[f64]          | conversion auto }
                     { Decimal[i128]                => DecimalPS[i128]       | conversion auto }
                     { Bit[bool]                    => Boolean[bool]         | conversion auto }
-                    { Text[String]                 => LargeUtf8[String]     | conversion auto }
-                    { Binary[Vec<u8>]              => LargeBinary[Vec<u8>]  | conversion auto }
+                    { Text[&'r str]                => LargeUtf8[&'r str]    | conversion auto }
+                    { Binary[&'r [u8]]             => LargeBinary[&'r [u8]] | conversion auto }
                     { Date[NaiveDate]              => Date32[NaiveDate]     | conversion auto }
                     { Time[NaiveTime]              => Time64Micro[NaiveTimeWrapperMicro]       | conversion option }
                     { Timestamp[NaiveDateTime]     => Date64Micro[NaiveDateTimeWrapperMicro]   | conversion option }

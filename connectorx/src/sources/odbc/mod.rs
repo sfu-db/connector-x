@@ -35,7 +35,10 @@ use odbc_api::{
     sys::{Date, Timestamp},
     Bit, BlockCursor, Cursor, Error, ResultSetMetadata, RowSetBuffer,
 };
-use std::sync::Arc;
+use std::{
+    ops::{Index, Range},
+    sync::Arc,
+};
 use url::Url;
 
 /// Memory for the rows that one partition fetches at a time.
@@ -298,7 +301,6 @@ enum Rows {
 
 #[derive(Default)]
 struct ValueBuffers {
-    binary: Vec<u8>,
     narrow: Vec<u8>,
     wide: Vec<u16>,
 }
@@ -477,28 +479,75 @@ fn invalid_value(column: &Column, reason: &'static str) -> OdbcSourceError {
     }
 }
 
+/// Text or binary values of one column. They share a buffer that later fetches reuse, so that a value
+/// does not need an allocation of its own.
+#[derive(Default)]
+struct Values<B> {
+    data: B,
+    ranges: Vec<Option<Range<usize>>>,
+}
+
+impl<B: Index<Range<usize>>> Values<B> {
+    fn get(&self, row: usize) -> Option<&B::Output> {
+        self.ranges[row].clone().map(|range| &self.data[range])
+    }
+}
+
+impl Values<String> {
+    fn push(&mut self, text: Option<&str>) {
+        self.ranges.push(text.map(|text| {
+            let start = self.data.len();
+            self.data.push_str(text);
+            start..self.data.len()
+        }));
+    }
+}
+
+impl Values<Vec<u8>> {
+    fn push(&mut self, bytes: Option<&[u8]>) {
+        self.ranges.push(bytes.map(|bytes| {
+            let start = self.data.len();
+            self.data.extend_from_slice(bytes);
+            start..self.data.len()
+        }));
+    }
+}
+
 macro_rules! impl_odbc_types {
-    ($($V:ident($T:ty)),+ $(,)?) => {
+    (
+        owned = { $($V:ident($T:ty)),+ $(,)? },
+        borrowed = { $($R:ident($B:ty => $U:ty)),+ $(,)? } $(,)?
+    ) => {
         impl_typesystem! {
             system = OdbcTypeSystem,
-            mappings = { $({ $V => $T })+ }
+            mappings = { $({ $V => $T })+ $({ $R => &'r $U })+ }
         }
 
         /// Fetched values of one column.
         enum Cells {
             $($V(Vec<Option<$T>>),)+
+            $($R(Values<$B>),)+
         }
 
         impl Cells {
             fn new(ty: OdbcTypeSystem) -> Self {
                 match ty {
                     $(OdbcTypeSystem::$V(_) => Self::$V(Vec::new()),)+
+                    $(OdbcTypeSystem::$R(_) => Self::$R(Values::default()),)+
                 }
             }
 
             fn clear(&mut self) {
                 match self {
                     $(Self::$V(values) => values.clear(),)+
+                    $(Self::$R(values) => {
+                        values.ranges.clear();
+                        values.data.clear();
+                        // Only a huge value needs this much.
+                        if values.data.capacity() > MAX_FETCH_BYTES {
+                            values.data = Default::default();
+                        }
+                    })+
                 }
             }
         }
@@ -527,21 +576,50 @@ macro_rules! impl_odbc_types {
                 }
             }
         )+
+
+        $(
+            impl<'r> Produce<'r, Option<&'r $U>> for OdbcSourceParser {
+                type Error = OdbcSourceError;
+
+                #[throws(OdbcSourceError)]
+                fn produce(&'r mut self) -> Option<&'r $U> {
+                    let (row, col) = self.next_position();
+                    match &self.cells[col] {
+                        Cells::$R(values) => values.get(row),
+                        _ => throw!(ConnectorXError::cannot_produce::<&$U>(None)),
+                    }
+                }
+            }
+
+            impl<'r> Produce<'r, &'r $U> for OdbcSourceParser {
+                type Error = OdbcSourceError;
+
+                #[throws(OdbcSourceError)]
+                fn produce(&'r mut self) -> &'r $U {
+                    let value: Option<&'r $U> = self.produce()?;
+                    value.ok_or_else(|| anyhow!("unexpected NULL in ODBC column"))?
+                }
+            }
+        )+
     };
 }
 
 impl_odbc_types!(
-    BigInt(i64),
-    UBigInt(u64),
-    Real(f32),
-    Double(f64),
-    Decimal(i128),
-    Bit(bool),
-    Text(String),
-    Binary(Vec<u8>),
-    Date(NaiveDate),
-    Time(NaiveTime),
-    Timestamp(NaiveDateTime),
+    owned = {
+        BigInt(i64),
+        UBigInt(u64),
+        Real(f32),
+        Double(f64),
+        Decimal(i128),
+        Bit(bool),
+        Date(NaiveDate),
+        Time(NaiveTime),
+        Timestamp(NaiveDateTime),
+    },
+    borrowed = {
+        Text(String => str),
+        Binary(Vec<u8> => [u8]),
+    },
 );
 
 impl Cells {
@@ -564,11 +642,13 @@ impl Cells {
             Ok(())
         }
         match (self, column.decimal) {
-            (Self::Text(values), _) => values.push(match text {
-                Some(text) if lossy => Some(String::from_utf8_lossy(text).into_owned()),
-                Some(text) => Some(std::str::from_utf8(text).map_err(|_| INVALID_TEXT)?.into()),
-                None => None,
-            }),
+            (Self::Text(values), _) => match text {
+                Some(text) if lossy => values.push(Some(&String::from_utf8_lossy(text))),
+                Some(text) => {
+                    values.push(Some(std::str::from_utf8(text).map_err(|_| INVALID_TEXT)?))
+                }
+                None => values.push(None),
+            },
             (Self::Decimal(values), Some(DecimalParams { precision, scale })) => {
                 parse(values, text, |t| {
                     convert::parse_decimal(t, precision, scale)
@@ -587,11 +667,20 @@ impl Cells {
         let Self::Text(values) = self else {
             return Err("the driver returned text");
         };
-        values.push(match text {
-            Some(text) if lossy => Some(String::from_utf16_lossy(text)),
-            Some(text) => Some(String::from_utf16(text).map_err(|_| INVALID_TEXT)?),
-            None => None,
-        });
+        let Some(text) = text else {
+            values.push(None);
+            return Ok(());
+        };
+        let start = values.data.len();
+        values.data.reserve(text.len());
+        for c in char::decode_utf16(text.iter().copied()) {
+            values.data.push(match c {
+                Ok(c) => c,
+                Err(_) if lossy => char::REPLACEMENT_CHARACTER,
+                Err(_) => return Err(INVALID_TEXT),
+            });
+        }
+        values.ranges.push(Some(start..values.data.len()));
         Ok(())
     }
 
@@ -612,7 +701,7 @@ impl Cells {
                 }
             }
             (Self::Binary(v), AnySlice::Binary(s)) => {
-                v.extend(s.iter().map(|x| x.map(<[u8]>::to_vec)))
+                s.iter().for_each(|x| v.push(x));
             }
             (Self::Date(v), AnySlice::NullableDate(s)) => {
                 for x in s {
@@ -673,16 +762,12 @@ impl Cells {
                     .transpose()?,
             ),
             (Self::Binary(v), _) => {
-                // Keep the scratch allocation for NULL and empty cells. Move
-                // nonempty buffers into the batch without copying the payload.
-                let bytes = &mut scratch.binary;
-                let present = value::read::<Binary>(row, i, bytes)?;
-                let size = bytes.len();
-                v.push(match (present, size) {
-                    (false, _) => None,
-                    (true, 0) => Some(Vec::new()),
-                    (true, _) => Some(std::mem::take(bytes)),
-                });
+                // Without another copy, as these values can be large.
+                let start = v.data.len();
+                let present = value::append::<Binary>(row, i, &mut v.data)?;
+                let range = start..v.data.len();
+                let size = range.len();
+                v.ranges.push(present.then_some(range));
                 return size;
             }
             (_, BufferDesc::WText { .. }) => {
@@ -738,5 +823,69 @@ mod tests {
             .extend(AnySlice::NullableBit(values.iter(4)), &column, false)
             .is_err());
         assert!(matches!(cells, Cells::Bit(bits) if bits == [None, Some(false), Some(true)]));
+    }
+
+    fn text_column(data_type: DataType) -> (Column, Cells) {
+        let column = Column::new("c".into(), data_type, || Ok(false), false).unwrap();
+        let cells = Cells::new(column.ty);
+        (column, cells)
+    }
+
+    fn texts(cells: &Cells) -> Vec<Option<&str>> {
+        let Cells::Text(values) = cells else {
+            panic!("expected text")
+        };
+        (0..values.ranges.len()).map(|i| values.get(i)).collect()
+    }
+
+    #[test]
+    fn batches_reuse_one_buffer_without_mixing_values() {
+        let (column, mut cells) = text_column(DataType::Varchar { length: None });
+        let long = "x".repeat(1000);
+        for text in [Some(long.as_str()), None, Some(""), Some("é😀")] {
+            let text = text.map(str::as_bytes);
+            cells.push_text(text, &column, false).unwrap();
+        }
+        assert_eq!(texts(&cells), [Some(&*long), None, Some(""), Some("é😀")]);
+
+        let buffer = |cells: &Cells| match cells {
+            Cells::Text(values) => values.data.as_ptr(),
+            _ => panic!("expected text"),
+        };
+        let before = buffer(&cells);
+        cells.clear();
+        cells.push_text(Some(b"ab"), &column, false).unwrap();
+        cells.push_text(Some(b"c"), &column, false).unwrap();
+        assert_eq!(texts(&cells), [Some("ab"), Some("c")]);
+        assert_eq!(buffer(&cells), before);
+    }
+
+    #[test]
+    fn invalid_text_is_an_error_or_replaced() {
+        let (column, mut cells) = text_column(DataType::WVarchar { length: None });
+        let wide = [0x61, 0xd83d, 0xde00, 0xd83d, 0x62];
+        assert!(cells.push_wide(Some(&wide), false).is_err());
+        assert!(cells.push_text(Some(b"a\xffb"), &column, false).is_err());
+
+        cells.clear();
+        cells.push_wide(Some(&wide), true).unwrap();
+        cells.push_wide(None, true).unwrap();
+        cells.push_text(Some(b"a\xffb"), &column, true).unwrap();
+        cells.push_wide(Some(&wide[..3]), false).unwrap();
+        assert_eq!(
+            texts(&cells),
+            [Some("a😀\u{fffd}b"), None, Some("a\u{fffd}b"), Some("a😀")]
+        );
+    }
+
+    #[test]
+    fn a_huge_value_does_not_keep_its_memory() {
+        let mut cells = Cells::Binary(Values::default());
+        let Cells::Binary(values) = &mut cells else {
+            unreachable!()
+        };
+        values.data.reserve(MAX_FETCH_BYTES + 1);
+        cells.clear();
+        assert!(matches!(cells, Cells::Binary(v) if v.data.capacity() == 0));
     }
 }

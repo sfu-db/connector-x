@@ -167,3 +167,28 @@ impl crate::typesystem::TypeAssoc<ArrowTypeSystem> for Option<&str> {
         }
     }
 }
+
+/// Binary data can be borrowed too, for the same reason.
+impl crate::typesystem::TypeAssoc<ArrowTypeSystem> for &[u8] {
+    fn check(ts: ArrowTypeSystem) -> crate::errors::Result<()> {
+        match ts {
+            ArrowTypeSystem::LargeBinary(false) => Ok(()),
+            _ => fehler::throw!(crate::errors::ConnectorXError::TypeCheckFailed(
+                format!("{:?}", ts),
+                std::any::type_name::<&[u8]>()
+            )),
+        }
+    }
+}
+
+impl crate::typesystem::TypeAssoc<ArrowTypeSystem> for Option<&[u8]> {
+    fn check(ts: ArrowTypeSystem) -> crate::errors::Result<()> {
+        match ts {
+            ArrowTypeSystem::LargeBinary(true) => Ok(()),
+            _ => fehler::throw!(crate::errors::ConnectorXError::TypeCheckFailed(
+                format!("{:?}", ts),
+                std::any::type_name::<Option<&[u8]>>()
+            )),
+        }
+    }
+}

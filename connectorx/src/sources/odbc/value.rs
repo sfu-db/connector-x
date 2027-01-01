@@ -77,8 +77,7 @@ fn terminated_len<U: Unit>(buf: &[U], zero: U) -> Option<usize> {
     (n != 0 && buf[n] == zero && buf[n - 1] != zero).then_some(n)
 }
 
-/// Read one string or binary value. The convenience getters can round an odd UTF-16
-/// byte count or panic if the driver revises a length between calls.
+/// Read one string or binary value into `buf`, replacing its contents.
 pub(super) fn read<K: VarKind>(
     row: &mut StatementRef<'_>,
     i: u16,
@@ -87,13 +86,27 @@ pub(super) fn read<K: VarKind>(
 where
     K::Element: Unit,
 {
-    let invalid = || anyhow!("inconsistent length for ODBC column {i} in SQLGetData");
     buf.clear();
+    append::<K>(row, i, buf)
+}
+
+/// Read one string or binary value and add it to the end of `buf`. The convenience getters can round
+/// an odd UTF-16 byte count or panic if the driver revises a length between calls.
+pub(super) fn append<K: VarKind>(
+    row: &mut StatementRef<'_>,
+    i: u16,
+    buf: &mut Vec<K::Element>,
+) -> Result<bool, OdbcSourceError>
+where
+    K::Element: Unit,
+{
+    let invalid = || anyhow!("inconsistent length for ODBC column {i} in SQLGetData");
+    let base = buf.len();
     let mut expected = None;
     loop {
         let start = buf.len();
         // Grow unknown values gradually. A bogus length must not force an enormous allocation.
-        let chunk = expected.unwrap_or(start.max(256)).min(64 * 1024);
+        let chunk = expected.unwrap_or((start - base).max(256)).min(64 * 1024);
         // psqlODBC can signal 01004 on an exact-fit final binary chunk. Give it
         // one spare byte and still require the exact remaining length.
         let last_binary = K::TERMINATING_ZEROES == 0 && expected == Some(chunk);
@@ -111,8 +124,8 @@ where
         // SAFETY: VarCell owns one initialized SQLLEN, read here while the cell is borrowed.
         let raw = unsafe { *cell.indicator_ptr() };
         match raw {
-            NULL_DATA if start == 0 && !info => {
-                buf.clear();
+            NULL_DATA if start == base && !info => {
+                buf.truncate(base);
                 return Ok(false);
             }
             NO_TOTAL if info && expected.is_none() => {
@@ -128,7 +141,7 @@ where
                 let n = remaining(raw, size_of::<K::Element>(), expected).ok_or_else(invalid)?;
                 if n <= chunk {
                     // The final call must return data unless the entire value is empty.
-                    if info || (start != 0 && n == 0) {
+                    if info || (start != base && n == 0) {
                         return Err(invalid().into());
                     }
                     buf.truncate(start + n);
