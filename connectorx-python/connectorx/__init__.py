@@ -190,7 +190,8 @@ def read_sql_pandas(
 
     Parameters
     ==========
-    Please refer to `read_sql`
+    See `read_sql`. Pass one setup statement or a list as ``pre_execution_queries``.
+    The equivalent argument to `read_sql` is ``pre_execution_query``.
 
     Examples
     ========
@@ -212,7 +213,7 @@ def read_sql_pandas(
         partition_range=partition_range,
         partition_num=partition_num,
         index_col=index_col,
-        pre_execution_queries=pre_execution_queries,
+        pre_execution_query=pre_execution_queries,
         source_options=source_options,
         params=params,
     )
