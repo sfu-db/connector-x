@@ -110,6 +110,16 @@ directly.
 | FLOAT4[]        | object                    | list of f64                        |
 | FLOAT8[]        | object                    | list of f64                        |
 | NUMERIC[]       | object                    | list of f64                        |
+| JSON[]          | object                    | list of JSON strings               |
+| JSONB[]         | object                    | list of JSON strings               |
+
+`JSON[]` and `JSONB[]` are returned as lists of JSON text in Pandas and as
+`LargeList<Utf8>` in Arrow. SQL NULL arrays and elements remain NULL, and the
+JSON value `null` is returned as the string `"null"`. Numbers are read as in `JSON`
+columns: those that don't fit a 64-bit integer go through a 64-bit float, which can
+drop digits, and one outside its range is an error. As with `TEXT[]`, only
+one-dimensional arrays are supported, and the CSV and simple protocols need the
+default lower bound of 1.
 
 `TSVECTOR` is returned as strings in Pandas, Arrow, and Polars without requiring
 an explicit cast in the query. Binary, CSV, cursor, and simple protocols are

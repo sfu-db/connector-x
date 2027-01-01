@@ -134,6 +134,7 @@ pub fn read_sql<'py>(
 #[pyfunction]
 #[pyo3(signature = (conn, partition_query, *, source_options=None))]
 pub fn partition_sql(
+    py: Python<'_>,
     conn: &str,
     partition_query: cx_read_sql::PyPartitionQuery,
     source_options: Option<&Bound<'_, PyAny>>,
@@ -142,7 +143,8 @@ pub fn partition_sql(
     let source_conn =
         parse_source(conn, None).map_err(crate::errors::ConnectorXPythonError::from)?;
     let partition_query = PartitionQuery::try_from(partition_query)?;
-    let queries = partition_with_options(&partition_query, &source_conn, &options)
+    let queries = py
+        .detach(|| partition_with_options(&partition_query, &source_conn, &options))
         .map_err(crate::errors::ConnectorXPythonError::from)?;
     Ok(queries.into_iter().map(|q| q.to_string()).collect())
 }

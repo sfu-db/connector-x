@@ -190,7 +190,8 @@ def read_sql_pandas(
 
     Parameters
     ==========
-    Please refer to `read_sql`
+    See `read_sql`. Pass one setup statement or a list as ``pre_execution_queries``.
+    The equivalent argument to `read_sql` is ``pre_execution_query``.
 
     Examples
     ========
@@ -212,7 +213,7 @@ def read_sql_pandas(
         partition_range=partition_range,
         partition_num=partition_num,
         index_col=index_col,
-        pre_execution_queries=pre_execution_queries,
+        pre_execution_query=pre_execution_queries,
         source_options=source_options,
         params=params,
     )
@@ -377,7 +378,8 @@ def read_sql(
       can be read without pyarrow by any library that accepts it, e.g. `polars.DataFrame(stream)`,
       `pyarrow.table(stream)` or `duckdb.sql("SELECT * FROM stream")`. Its batches are fetched
       while the consumer reads them, and it can only be read once. "polars" needs no pyarrow
-      either when polars >= 1.3 is installed.
+      either when polars >= 1.10 is installed. With older polars, use return_type="polars"
+      and install pyarrow. Passing a stream directly to polars 1.3 through 1.9 can lose rows.
     protocol
       backend-specific transfer protocol directive; defaults to 'binary' (except for redshift
       connection strings, where 'cursor' will be used instead, and vertica, where 'simple' is
@@ -564,32 +566,20 @@ def read_sql(
                 except AttributeError:
                     # previous polars api (< 0.8.*) was pl.DataFrame.from_arrow
                     df = pl.DataFrame.from_arrow(df)
-    elif return_type in {"arrow_stream"}:
-        batch_size = int(kwargs.get("batch_size", 10000))
+    elif return_type in {"arrow_stream", "arrow_c_stream"}:
+        if return_type == "arrow_stream":
+            try_import_module("pyarrow")
         result = _read_sql(
             conn,
-            "arrow_stream",
+            return_type,
             queries=queries,
             protocol=protocol,
             partition_query=partition_query,
             pre_execution_queries=pre_execution_queries,
             source_options=source_options,
-            batch_size=batch_size
+            batch_size=int(kwargs.get("batch_size", 10000)),
         )
-
-        df = reconstruct_arrow_rb(result)
-    elif return_type == "arrow_c_stream":
-        batch_size = int(kwargs.get("batch_size", 10000))
-        df = _read_sql(
-            conn,
-            "arrow_c_stream",
-            queries=queries,
-            protocol=protocol,
-            partition_query=partition_query,
-            pre_execution_queries=pre_execution_queries,
-            source_options=source_options,
-            batch_size=batch_size,
-        )
+        df = reconstruct_arrow_rb(result) if return_type == "arrow_stream" else result
     else:
         raise ValueError(return_type)
 
@@ -613,9 +603,10 @@ def _explain_polars_interval_error() -> Iterator[None]:
 
 
 def _polars_reads_pycapsule() -> bool:
-    """Whether the installed polars builds a DataFrame from an `__arrow_c_stream__` object.
+    """Whether polars reads every batch of an `__arrow_c_stream__` object.
 
-    polars added that in 1.3; older versions go through pyarrow.
+    Polars 1.3 through 1.9 accept the capsule but keep only the first batch.
+    Use the existing pyarrow conversion for those versions too.
     """
     try:
         pl = importlib.import_module("polars")
@@ -625,7 +616,7 @@ def _polars_reads_pycapsule() -> bool:
         major, minor = (int(p) for p in pl.__version__.split(".")[:2])
     except ValueError:
         return False
-    return (major, minor) >= (1, 3)
+    return (major, minor) >= (1, 10)
 
 
 def reconstruct_arrow_rb(results) -> pa.RecordBatchReader:

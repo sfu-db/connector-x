@@ -7,6 +7,7 @@ import platform
 import sqlite3
 import socket
 import subprocess
+import threading
 import time
 from typing import Generator, Any, Optional
 import urllib.error
@@ -30,6 +31,37 @@ def pytest_configure(config: pytest.Config) -> None:
         import connectorx as cx
 
         cx.mssql_driver = driver
+
+
+@pytest.fixture
+def check_python_threads():
+    """Detect a GIL stall as long as the database's deliberate wait."""
+
+    @contextmanager
+    def check(seconds):
+        done = threading.Event()
+        ticks = []
+
+        def tick():
+            while not done.wait(0.02):
+                ticks.append(time.monotonic())
+
+        thread = threading.Thread(target=tick)
+        thread.start()
+        start = time.monotonic()
+        try:
+            yield
+        finally:
+            end = time.monotonic()
+            done.set()
+            thread.join()
+
+        # Count gaps, not ticks. A busy host may schedule fewer ticks.
+        times = [start, *(t for t in ticks if start < t < end), end]
+        assert end - start >= seconds
+        assert max(b - a for a, b in zip(times, times[1:])) < seconds
+
+    return check
 
 
 # Check if Docker is available

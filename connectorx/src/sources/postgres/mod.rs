@@ -2,6 +2,7 @@
 
 mod connection;
 mod copy_binary;
+mod csv_rows;
 mod errors;
 mod interval;
 mod pgpass;
@@ -12,6 +13,7 @@ mod typesystem;
 pub use self::errors::PostgresSourceError;
 pub use cidr_02::IpInet;
 pub use connection::rewrite_tls_args;
+pub use csv_rows::CsvRows;
 pub use interval::PgInterval;
 pub use pgvector::{Bit, HalfVector, SparseVector, Vector};
 pub use typesystem::{numeric_typmod, NumericParams, PostgresTypePairs, PostgresTypeSystem, Wkb};
@@ -1205,7 +1207,7 @@ where
             .copy_out(&*query)?; // unless reading the data, it seems like issue the query is fast
         let iter = ReaderBuilder::new()
             .has_headers(false)
-            .from_reader(reader)
+            .from_reader(CsvRows::new(reader, self.schema.len()))
             .into_records();
 
         let mut parser = PostgresCSVSourceParser::new(iter, &self.schema);
@@ -1489,6 +1491,7 @@ impl_produce!(
     Vec<Option<f32>>,
     Vec<Option<f64>>,
     Vec<Option<String>>,
+    Vec<Option<Value>>,
     Vec<Option<NaiveDate>>,
 );
 
@@ -1628,7 +1631,7 @@ impl Produce<'_, Option<HashMap<String, Option<String>>>>
 
 /// Parser for `COPY ... TO STDOUT (FORMAT csv)` output.
 pub struct PostgresCSVSourceParser<'a> {
-    iter: StringRecordsIntoIter<CopyOutReader<'a>>,
+    iter: StringRecordsIntoIter<CsvRows<CopyOutReader<'a>>>,
     rowbuf: Vec<StringRecord>,
     ncols: usize,
     current_col: usize,
@@ -1641,7 +1644,7 @@ pub struct PostgresCSVSourceParser<'a> {
 impl<'a> PostgresCSVSourceParser<'a> {
     /// Wrap a CSV copy stream.
     pub fn new(
-        iter: StringRecordsIntoIter<CopyOutReader<'a>>,
+        iter: StringRecordsIntoIter<CsvRows<CopyOutReader<'a>>>,
         schema: &[PostgresTypeSystem],
     ) -> Self {
         Self {
@@ -1779,7 +1782,7 @@ macro_rules! impl_csv_vec_produce {
     };
 }
 
-impl_csv_vec_produce!(i8, i16, i32, i64, f32, f64, Decimal, String, NaiveDate,);
+impl_csv_vec_produce!(i8, i16, i32, i64, f32, f64, Decimal, String, Value, NaiveDate,);
 
 impl Produce<'_, bool> for PostgresCSVSourceParser<'_> {
     type Error = PostgresSourceError;
@@ -2226,6 +2229,7 @@ impl_produce!(
     HashMap<String, Option<String>>,
     Vec<Option<bool>>,
     Vec<Option<String>>,
+    Vec<Option<Value>>,
     Vec<Option<i16>>,
     Vec<Option<i32>>,
     Vec<Option<i64>>,
@@ -2755,6 +2759,19 @@ mod pg_array_tests {
     }
 
     #[test]
+    fn parses_json_array_elements() {
+        assert_eq!(
+            parse(r#"{"{\"a\": 1}",NULL,"null","\"ünï,{x},\\\"q\\\",\\\\\""}"#),
+            Some(vec![
+                Some(r#"{"a": 1}"#.into()),
+                None,
+                Some("null".into()),
+                Some(r#""ünï,{x},\"q\",\\""#.into()),
+            ])
+        );
+    }
+
+    #[test]
     fn rejects_malformed_or_nested_arrays() {
         for bad in [
             "",
@@ -2843,7 +2860,7 @@ macro_rules! impl_simple_vec_produce {
         )+
     };
 }
-impl_simple_vec_produce!(i16, i32, i64, f32, f64, Decimal, String, NaiveDate,);
+impl_simple_vec_produce!(i16, i32, i64, f32, f64, Decimal, String, Value, NaiveDate,);
 
 impl<'r> Produce<'r, Vec<Option<bool>>> for PostgresSimpleSourceParser {
     type Error = PostgresSourceError;

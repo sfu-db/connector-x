@@ -3,10 +3,38 @@ from pandas.testing import assert_frame_equal
 import datetime
 from decimal import localcontext, Decimal
 
-from .. import read_sql
+import pytest
+
+from .. import partition_sql, read_sql
 
 # pandas 3 maps Arrow strings to its default string dtype (PDEP-14); pandas 2 to object.
 ARROW_STR = "str" if int(pd.__version__.split(".")[0]) >= 3 else "object"
+
+
+def test_arrow_stream_needs_pyarrow_before_execution(monkeypatch) -> None:
+    import sys
+    import connectorx as cx
+
+    monkeypatch.setitem(sys.modules, "pyarrow", None)
+    monkeypatch.setattr(cx, "_read_sql", lambda *args, **kwargs: pytest.fail("ran SQL"))
+    with pytest.raises(ModuleNotFoundError, match="pyarrow"):
+        cx.read_sql("sqlite://fixture.db", "select 1", return_type="arrow_stream")
+
+
+@pytest.mark.parametrize("operation", ["partition_sql", "read_bounds", "next_batch"])
+def test_postgres_waits_release_the_gil(postgres_url, check_python_threads, operation):
+    query = "select 1 as id from pg_sleep(1)"
+    with check_python_threads(1):
+        if operation == "partition_sql":
+            assert len(partition_sql(postgres_url, query, "id", 2)) == 2
+        elif operation == "read_bounds":
+            table = read_sql(
+                postgres_url, query, partition_on="id", partition_num=2, return_type="arrow"
+            )
+            assert table.num_rows == 1
+        else:
+            reader = read_sql(postgres_url, query, return_type="arrow_stream")
+            assert reader.read_all().num_rows == 1
 
 
 def test_arrow(postgres_url: str) -> None:

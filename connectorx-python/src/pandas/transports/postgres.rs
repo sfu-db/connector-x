@@ -50,6 +50,8 @@ macro_rules! impl_postgres_transport {
                 { NumericArray[Vec<Option<Decimal>>]            => F64Array[Vec<f64>]                     | conversion option }
                 { VarcharArray[Vec<Option<String>>]             => StrArray[Vec<Option<String>>]          | conversion auto }
                 { TextArray[Vec<Option<String>>]                => StrArray[Vec<Option<String>>]          | conversion none }
+                { JSONArray[Vec<Option<Value>>]                 => StrArray[Vec<Option<String>>]          | conversion option }
+                { JSONBArray[Vec<Option<Value>>]                => StrArray[Vec<Option<String>>]          | conversion none }
                 { Vector[Vector]                                => F64Array[Vec<f64>]                     | conversion option   }
                 { HalfVec[HalfVector]                           => F64Array[Vec<f64>]                     | conversion option   }
                 { Bit[Bit]                                      => Bytes[Vec<u8>]                         | conversion option   }
@@ -292,5 +294,13 @@ impl<'py, P, C> TypeConversion<Uuid, String> for PostgresPandasTransport<'py, P,
 impl<'py, P, C> TypeConversion<Value, String> for PostgresPandasTransport<'py, P, C> {
     fn convert(val: Value) -> String {
         to_string(&val).unwrap()
+    }
+}
+
+impl<'py, P, C> TypeConversion<Vec<Option<Value>>, Vec<Option<String>>>
+    for PostgresPandasTransport<'py, P, C>
+{
+    fn convert(val: Vec<Option<Value>>) -> Vec<Option<String>> {
+        val.into_iter().map(|v| v.map(Self::convert)).collect()
     }
 }

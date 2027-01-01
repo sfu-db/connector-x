@@ -1550,6 +1550,44 @@ def test_postgres_text_array_columns_pandas(postgres_url: str, protocol: str) ->
     assert df["test_textarray"].tolist() == values
 
 
+@pytest.mark.parametrize("protocol", ["binary", "csv", "cursor", "simple"])
+@pytest.mark.parametrize("return_type", ["pandas", "arrow"])
+def test_postgres_json_arrays(
+    postgres_url: str, protocol: str, return_type: str
+) -> None:
+    columns = "id, v AS json_array, v::jsonb[] AS jsonb_array"
+    if protocol != "simple":
+        columns += ", v[1] AS json_scalar, (v::jsonb[])[1] AS jsonb_scalar"
+    query = "SELECT " + columns + r"""
+    FROM (VALUES
+        (1, ARRAY['{ "a": 1 }', NULL, 'null', '"null"', '"ünï,{x},\"q\",\\"', '[1, true]']::json[]),
+        (2, ARRAY[]::json[]),
+        (3, NULL::json[]),
+        (4, ARRAY[NULL]::json[])
+    ) AS t(id, v) ORDER BY id
+    """
+    expected = [
+        ['{"a":1}', None, "null", '"null"', r'"ünï,{x},\"q\",\\"', "[1,true]"],
+        [],
+        None,
+        [None],
+    ]
+    result = read_sql(postgres_url, query, protocol=protocol, return_type=return_type)
+    for name in ("json", "jsonb"):
+        array = result[f"{name}_array"]
+        if return_type == "arrow":
+            import pyarrow as pa
+
+            assert array.type == pa.large_list(pa.string())
+            assert array.to_pylist() == expected
+        else:
+            assert array.dtype == "object"
+            assert array.tolist() == expected
+        if protocol != "simple":
+            scalar = result[f"{name}_scalar"][0]
+            assert expected[0][0] == (scalar.as_py() if return_type == "arrow" else scalar)
+
+
 # JSON operators used to break the query rewrites (#121).
 @pytest.mark.parametrize("return_type", ["pandas", "arrow"])
 def test_postgres_json_operators(postgres_url: str, return_type: str) -> None:
@@ -1565,6 +1603,26 @@ def test_postgres_json_operators(postgres_url: str, return_type: str) -> None:
         assert df["product"].tolist() == ["Beer"]
         assert df["qty"].tolist() == ["6"]
     assert list(get_meta(postgres_url, query).columns) == ["test_int4", "product", "qty"]
+
+
+@pytest.mark.parametrize("protocol", ["binary", "csv", "cursor", "simple"])
+def test_postgres_one_column_keeps_null_rows(postgres_url: str, protocol: str) -> None:
+    def read(query: str, **kwargs) -> list:
+        df = read_sql(postgres_url, query, protocol=protocol, **kwargs)
+        table = read_sql(postgres_url, query, protocol=protocol, return_type="arrow", **kwargs)
+        values = [None if pd.isna(v) else v for v in df.iloc[:, 0]]
+        assert table.column(0).to_pylist() == values
+        return values
+
+    assert read("SELECT * FROM (VALUES (NULL), (1), (NULL), (2), (NULL)) AS t (x)") == [
+        None, 1, None, 2, None
+    ]
+    assert read("SELECT NULL::int AS x") == [None]
+    text = "SELECT * FROM (VALUES ('a'), (NULL), (E'\\n\\n\"\\n\\n'), (NULL)) AS t (x)"
+    assert read(text) == ["a", None, '\n\n"\n\n', None]
+    # more rows than one buffer of the parser or the connection holds
+    many = read("SELECT CASE WHEN i % 3 = 0 THEN i END AS x FROM generate_series(1, 100000) AS i")
+    assert many == [i if i % 3 == 0 else None for i in range(1, 100001)]
 
 
 INTERVALS = [

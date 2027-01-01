@@ -49,6 +49,10 @@ pub enum PostgresTypeSystem {
     VarcharArray(bool),
     /// Postgres `text[]`.
     TextArray(bool),
+    /// Postgres `json[]`.
+    JSONArray(bool),
+    /// Postgres `jsonb[]`.
+    JSONBArray(bool),
     /// Postgres `date[]`.
     DateArray(bool),
     /// Postgres `date`.
@@ -146,6 +150,7 @@ impl_typesystem! {
         { Float8Array => Vec<Option<f64>> }
         { NumericArray => Vec<Option<Decimal>> }
         { VarcharArray | TextArray => Vec<Option<String>>}
+        { JSONArray | JSONBArray => Vec<Option<Value>> }
         { DateArray => Vec<Option<NaiveDate>> }
         { Bool => bool }
         { Char => i8 }
@@ -190,6 +195,8 @@ impl PostgresTypeSystem {
             "_numeric" => NumericArray(true),
             "_varchar" => VarcharArray(true),
             "_text" => TextArray(true),
+            "_json" => JSONArray(true),
+            "_jsonb" => JSONBArray(true),
             "_date" => DateArray(true),
             "bool" => Bool(true),
             "char" => Char(true),
@@ -382,6 +389,8 @@ mod tests {
                 P::TextArray,
                 "Vec<core::option::Option<alloc::string::String>>",
             ),
+            (P::JSONArray, "::Value>>"),
+            (P::JSONBArray, "::Value>>"),
             (
                 P::DateArray,
                 "Vec<core::option::Option<chrono::naive::date::NaiveDate>>",
@@ -477,6 +486,8 @@ mod tests {
             (Type::NUMERIC_ARRAY, P::NumericArray(true)),
             (Type::VARCHAR_ARRAY, P::VarcharArray(true)),
             (Type::TEXT_ARRAY, P::TextArray(true)),
+            (Type::JSON_ARRAY, P::JSONArray(true)),
+            (Type::JSONB_ARRAY, P::JSONBArray(true)),
             (Type::DATE_ARRAY, P::DateArray(true)),
             (Type::BOOL, P::Bool(true)),
             (Type::CHAR, P::Char(true)),
