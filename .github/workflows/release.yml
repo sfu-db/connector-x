@@ -10,6 +10,7 @@ on:
 jobs:
   linux:
     runs-on: ${{ matrix.platform.runs-on }}
+    timeout-minutes: 60
     container: quay.io/pypa/manylinux_2_28_${{ matrix.platform.arch }}
     strategy:
       matrix:
@@ -84,6 +85,7 @@ jobs:
   win-and-mac:
     if: github.event_name == 'push'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
     strategy:
       matrix:
         os: ["windows-latest", "macos-15-intel"]
@@ -128,6 +130,7 @@ jobs:
   apple-arm:
     if: github.event_name == 'push'
     runs-on: macos-latest
+    timeout-minutes: 90
     strategy:
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"]
@@ -163,6 +166,7 @@ jobs:
 
   sdist:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -197,6 +201,7 @@ jobs:
   verify:
     if: github.event_name == 'push'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     needs: [win-and-mac, linux, apple-arm]
     strategy:
       matrix:
@@ -234,6 +239,7 @@ jobs:
 
   verify-databricks:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: [linux]
     steps:
       - uses: actions/checkout@v7
@@ -258,6 +264,7 @@ jobs:
   upload:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: [verify, verify-databricks, sdist]
     steps:
       - name: Download all artifacts
