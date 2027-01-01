@@ -378,7 +378,8 @@ def read_sql(
       can be read without pyarrow by any library that accepts it, e.g. `polars.DataFrame(stream)`,
       `pyarrow.table(stream)` or `duckdb.sql("SELECT * FROM stream")`. Its batches are fetched
       while the consumer reads them, and it can only be read once. "polars" needs no pyarrow
-      either when polars >= 1.3 is installed.
+      either when polars >= 1.10 is installed. With older polars, use return_type="polars"
+      and install pyarrow. Passing a stream directly to polars 1.3 through 1.9 can lose rows.
     protocol
       backend-specific transfer protocol directive; defaults to 'binary' (except for redshift
       connection strings, where 'cursor' will be used instead, and vertica, where 'simple' is
@@ -602,9 +603,10 @@ def _explain_polars_interval_error() -> Iterator[None]:
 
 
 def _polars_reads_pycapsule() -> bool:
-    """Whether the installed polars builds a DataFrame from an `__arrow_c_stream__` object.
+    """Whether polars reads every batch of an `__arrow_c_stream__` object.
 
-    polars added that in 1.3; older versions go through pyarrow.
+    Polars 1.3 through 1.9 accept the capsule but keep only the first batch.
+    Use the existing pyarrow conversion for those versions too.
     """
     try:
         pl = importlib.import_module("polars")
@@ -614,7 +616,7 @@ def _polars_reads_pycapsule() -> bool:
         major, minor = (int(p) for p in pl.__version__.split(".")[:2])
     except ValueError:
         return False
-    return (major, minor) >= (1, 3)
+    return (major, minor) >= (1, 10)
 
 
 def reconstruct_arrow_rb(results) -> pa.RecordBatchReader:

@@ -3,6 +3,12 @@ import polars as pl
 from .. import read_sql
 
 
+def test_polars_keeps_all_partitions(sqlite_db: str) -> None:
+    queries = [f"SELECT test_int FROM test_table WHERE test_int = {i}" for i in range(4)]
+    df = read_sql(sqlite_db, queries, return_type="polars")
+    assert sorted(df["test_int"].to_list()) == [0, 1, 2, 3]
+
+
 def test_polars(postgres_url: str) -> None:
     query = "SELECT * FROM test_table"
     df = read_sql(
