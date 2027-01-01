@@ -565,32 +565,20 @@ def read_sql(
                 except AttributeError:
                     # previous polars api (< 0.8.*) was pl.DataFrame.from_arrow
                     df = pl.DataFrame.from_arrow(df)
-    elif return_type in {"arrow_stream"}:
-        batch_size = int(kwargs.get("batch_size", 10000))
+    elif return_type in {"arrow_stream", "arrow_c_stream"}:
+        if return_type == "arrow_stream":
+            try_import_module("pyarrow")
         result = _read_sql(
             conn,
-            "arrow_stream",
+            return_type,
             queries=queries,
             protocol=protocol,
             partition_query=partition_query,
             pre_execution_queries=pre_execution_queries,
             source_options=source_options,
-            batch_size=batch_size
+            batch_size=int(kwargs.get("batch_size", 10000)),
         )
-
-        df = reconstruct_arrow_rb(result)
-    elif return_type == "arrow_c_stream":
-        batch_size = int(kwargs.get("batch_size", 10000))
-        df = _read_sql(
-            conn,
-            "arrow_c_stream",
-            queries=queries,
-            protocol=protocol,
-            partition_query=partition_query,
-            pre_execution_queries=pre_execution_queries,
-            source_options=source_options,
-            batch_size=batch_size,
-        )
+        df = reconstruct_arrow_rb(result) if return_type == "arrow_stream" else result
     else:
         raise ValueError(return_type)
 

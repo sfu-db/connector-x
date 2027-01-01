@@ -64,7 +64,9 @@ impl PyRecordBatchIterator {
         mut slf: PyRefMut<'py, Self>,
         py: Python<'py>,
     ) -> PyResult<Option<Py<PyRecordBatch>>> {
-        match slf.0.next_batch() {
+        // Waiting for a producer can include a whole driver call on the next partition.
+        let iter = slf.0.as_mut();
+        match py.detach(|| iter.next_batch()) {
             Some(Ok(rb)) => {
                 let wrapped = PyRecordBatch(Some(rb));
                 let py_obj = Py::new(py, wrapped)?;
@@ -103,23 +105,8 @@ pub fn write_arrow<'py>(
 #[throws(ConnectorXPythonError)]
 pub fn get_arrow_rb_iter<'py>(
     py: Python<'py>,
-    source_conn: &SourceConn,
-    origin_query: Option<String>,
-    queries: &[CXQuery<String>],
-    pre_execution_queries: Option<&[String]>,
-    batch_size: usize,
-    options: &SourceOptions,
+    arrow_iter: Box<dyn RecordBatchIterator>,
 ) -> Bound<'py, PyAny> {
-    let mut arrow_iter: Box<dyn RecordBatchIterator> = new_record_batch_iter_with_options(
-        source_conn,
-        origin_query,
-        queries,
-        batch_size,
-        pre_execution_queries,
-        options,
-    )?;
-
-    arrow_iter.prepare();
     // SAFETY: only adds the `Sync` auto trait (`RecordBatchIterator: Send` already),
     // so layout and vtable are unchanged. The `Sync` claim is false in general (e.g.
     // `ArrowDestination` holds an mpsc `Receiver`); it relies on the only `&self`

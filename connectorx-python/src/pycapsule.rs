@@ -234,32 +234,16 @@ pub fn write_arrow_stream<'py>(
     Bound::new(py, stream)?
 }
 
-/// Start the queries and return an [`ArrowStream`] that yields batches of at most
-/// `batch_size` rows as the consumer pulls them.
-#[throws(ConnectorXPythonError)]
-pub fn get_arrow_stream<'py>(
-    py: Python<'py>,
-    source_conn: &SourceConn,
-    origin_query: Option<String>,
-    queries: &[CXQuery<String>],
-    pre_execution_queries: Option<&[String]>,
-    batch_size: usize,
-    options: &SourceOptions,
-) -> Bound<'py, ArrowStream> {
-    let stream = py.detach(|| -> Result<ArrowStream, ConnectorXPythonError> {
-        let mut inner = new_record_batch_iter_with_options(
-            source_conn,
-            origin_query,
-            queries,
-            batch_size,
-            pre_execution_queries,
-            options,
-        )?;
-        inner.prepare();
-        let schema = inner.get_schema().0.schema();
-        Ok(ArrowStream::new(Box::new(CxBatchReader { inner, schema })))
-    })?;
-    Bound::new(py, stream)?
+/// Expose a prepared batch iterator through the Arrow PyCapsule interface.
+pub fn get_arrow_stream(
+    py: Python<'_>,
+    inner: Box<dyn RecordBatchIterator>,
+) -> PyResult<Bound<'_, ArrowStream>> {
+    let schema = inner.get_schema().0.schema();
+    Bound::new(
+        py,
+        ArrowStream::new(Box::new(CxBatchReader { inner, schema })),
+    )
 }
 
 #[cfg(test)]
