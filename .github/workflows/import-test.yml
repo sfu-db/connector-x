@@ -15,6 +15,7 @@ on:
 jobs:
   check:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       matrix:
         os: [ubuntu-latest, macos-15-intel, macos-latest, windows-latest]
@@ -61,6 +62,7 @@ jobs:
 
   databricks:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 

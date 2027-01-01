@@ -38,6 +38,7 @@ jobs:
   # no instrumented build. Runs in parallel with the coverage jobs.
   rust-lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@v7
@@ -94,6 +95,7 @@ jobs:
   # only the unit job saves it.
   rust-coverage:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -161,6 +163,7 @@ jobs:
   # runner is by far the slowest, so it only runs on pushes to main.
   rust-cross-platform:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -186,6 +189,7 @@ jobs:
 
   python:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     env:
       # Force disable the GIL on free-threading because of https://github.com/sqlalchemy/sqlalchemy/discussions/13256
       PYTHON_GIL: ${{ matrix.python-version == '3.15t' && '0' || '1' }}
@@ -369,6 +373,7 @@ jobs:
   # checks that all of them actually ran.
   federation:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     services:
       postgres:
         image: pgvector/pgvector:pg17
