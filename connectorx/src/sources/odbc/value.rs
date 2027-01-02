@@ -48,12 +48,25 @@ where
     Ok(value.into_opt())
 }
 
+/// Longest character in UTF-8, UTF-16 and the usual multibyte encodings.
+const MAX_CHARACTER_BYTES: usize = 4;
+
 /// The indicator counts bytes *remaining before this call*, excluding any terminator.
-/// A partial value must keep a consistent length once the driver reports one.
-fn remaining(raw: isize, width: usize, expected: Option<usize>) -> Option<usize> {
+fn remaining(raw: isize, width: usize) -> Option<usize> {
     let bytes = usize::try_from(raw).ok()?;
-    let units = bytes / width;
-    (bytes.is_multiple_of(width) && expected.is_none_or(|n| n == units)).then_some(units)
+    bytes.is_multiple_of(width).then_some(bytes / width)
+}
+
+/// How much of a full chunk holds data, from the lengths that the driver reported before reading it
+/// and now. Some drivers do not split a character, so text can end less than one character early.
+fn filled<U: Unit>(chunk: &[U], before: usize, now: usize, terminator: Option<U>) -> Option<usize> {
+    let filled = before.checked_sub(now)?;
+    let missing = chunk.len().checked_sub(filled)?;
+    (missing == 0
+        || filled != 0
+            && missing * size_of::<U>() < MAX_CHARACTER_BYTES
+            && terminator == Some(chunk[filled]))
+    .then_some(filled)
 }
 
 /// Fills a buffer before the driver writes to it, to tell the terminator from unused space.
@@ -102,11 +115,21 @@ where
 {
     let invalid = || anyhow!("inconsistent length for ODBC column {i} in SQLGetData");
     let base = buf.len();
-    let mut expected = None;
+    // Start of the previous chunk and the length that the driver reported before reading it.
+    let mut previous: Option<(usize, usize)> = None;
     loop {
-        let start = buf.len();
+        let mut start = buf.len();
+        let expected = previous.map(|(at, n)| n - (start - at));
         // Grow unknown values gradually. A bogus length must not force an enormous allocation.
-        let chunk = expected.unwrap_or((start - base).max(256)).min(64 * 1024);
+        let spare = if K::TERMINATING_ZEROES == 0 {
+            0
+        } else {
+            // The previous chunk can have left out a part of a character.
+            MAX_CHARACTER_BYTES / size_of::<K::Element>()
+        };
+        let chunk = expected
+            .map_or((start - base).max(256), |n| n + spare)
+            .min(64 * 1024);
         // psqlODBC can signal 01004 on an exact-fit final binary chunk. Give it
         // one spare byte and still require the exact remaining length.
         let last_binary = K::TERMINATING_ZEROES == 0 && expected == Some(chunk);
@@ -128,7 +151,7 @@ where
                 buf.truncate(base);
                 return Ok(false);
             }
-            NO_TOTAL if info && expected.is_none() => {
+            NO_TOTAL if info && previous.is_none() => {
                 if K::TERMINATING_ZEROES != 0 {
                     let n = terminated_len(&buf[start..], K::ZERO).ok_or_else(|| {
                         anyhow!("cannot tell how much text the ODBC driver returned for column {i}")
@@ -138,7 +161,14 @@ where
                 }
             }
             _ => {
-                let n = remaining(raw, size_of::<K::Element>(), expected).ok_or_else(invalid)?;
+                let n = remaining(raw, size_of::<K::Element>()).ok_or_else(invalid)?;
+                if let Some((at, before)) = previous {
+                    let terminator = (K::TERMINATING_ZEROES != 0).then_some(K::ZERO);
+                    let end =
+                        at + filled(&buf[at..start], before, n, terminator).ok_or_else(invalid)?;
+                    buf.drain(end..start);
+                    start = end;
+                }
                 if n <= chunk {
                     // The final call must return data unless the entire value is empty.
                     if info || (start != base && n == 0) {
@@ -150,7 +180,7 @@ where
                 if !info {
                     return Err(invalid().into());
                 }
-                expected = Some(n - chunk);
+                previous = Some((start, n));
             }
         }
         buf.truncate(start + chunk);
@@ -174,13 +204,32 @@ mod tests {
     }
 
     #[test]
-    fn length_must_match_the_unit_width_and_previous_chunk() {
-        assert_eq!(remaining(6, 2, None), Some(3));
-        assert_eq!(remaining(3, 2, None), None);
-        assert_eq!(remaining(0, 1, None), Some(0));
-        assert_eq!(remaining(10, 1, Some(10)), Some(10));
-        for invalid in [9, 11, NULL_DATA, NO_TOTAL, -7, isize::MAX] {
-            assert_eq!(remaining(invalid, 1, Some(10)), None);
+    fn length_must_match_the_unit_width() {
+        assert_eq!(remaining(6, 2), Some(3));
+        assert_eq!(remaining(3, 2), None);
+        assert_eq!(remaining(0, 1), Some(0));
+        for invalid in [NULL_DATA, NO_TOTAL, -7] {
+            assert_eq!(remaining(invalid, 1), None);
         }
+    }
+
+    #[test]
+    fn length_must_match_the_previous_chunk() {
+        // A full chunk, whatever it contains.
+        assert_eq!(filled(b"abcdef", 16, 10, Some(0)), Some(6));
+        assert_eq!(filled(b"abcdef", 16, 10, None), Some(6));
+        // Up to three bytes of a character, or a surrogate, did not fit.
+        assert_eq!(filled(b"abcde\0", 16, 11, Some(0)), Some(5));
+        assert_eq!(filled(b"abc\0\xff\xff", 16, 13, Some(0)), Some(3));
+        assert_eq!(filled(&[1, 2, 0], 9, 7, Some(0u16)), Some(2));
+        // More than a character is missing, or the text does not end there.
+        assert_eq!(filled(b"ab\0\xff\xff\xff", 16, 14, Some(0)), None);
+        assert_eq!(filled(&[1, 0, u16::MAX], 9, 8, Some(0)), None);
+        assert_eq!(filled(b"abcdef", 16, 11, Some(0)), None);
+        // No progress, a longer value than before, more than the chunk, and binary data.
+        assert_eq!(filled(b"\0\xff", 16, 16, Some(0)), None);
+        assert_eq!(filled(b"abcdef", 16, 17, Some(0)), None);
+        assert_eq!(filled(b"abcdef", 16, 9, Some(0)), None);
+        assert_eq!(filled(b"abcde\0", 16, 11, None), None);
     }
 }

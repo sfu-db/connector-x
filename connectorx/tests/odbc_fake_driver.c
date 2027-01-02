@@ -2,10 +2,16 @@
  * Every query returns one text value. Words in the query select the behavior:
  *   no_total       report SQL_NO_TOTAL and never split a UTF-8 character
  *   padded         as no_total, but also clear the unused end of the buffer
+ *   whole_chars    report the length, but never split a UTF-8 character
+ *   short_chunk    report the length, but end a chunk more than a character early
  *   disconnect     fail to disconnect
  *   exec_error     fail to execute
  *   another_result, row_count, late_error, no_function
- *                  what SQLMoreResults reports after the value */
+ *                  what SQLMoreResults reports after the value
+ *   row_count_error, row_count_warning, row_count_mixed
+ *                  a row count with an error, a warning, or a warning and then an error
+ *   fetch_error, fetch_warning
+ *                  a row with an error or a warning */
 #include <sql.h>
 #include <sqlext.h>
 #include <stdlib.h>
@@ -71,14 +77,18 @@ SQLRETURN SQLDescribeCol(SQLHSTMT h, SQLUSMALLINT i, SQLCHAR *name, SQLSMALLINT 
     *nullable = SQL_NULLABLE;
     return SQL_SUCCESS;
 }
-SQLRETURN SQLFetch(SQLHSTMT h) { return fetched++ ? SQL_NO_DATA : SQL_SUCCESS; }
+SQLRETURN SQLFetch(SQLHSTMT h) {
+    if (fetched++) return SQL_NO_DATA;
+    return has("fetch_") ? SQL_SUCCESS_WITH_INFO : SQL_SUCCESS;
+}
 
 SQLRETURN SQLGetData(SQLHSTMT h, SQLUSMALLINT i, SQLSMALLINT type, SQLPOINTER out, SQLLEN size,
                      SQLLEN *indicator) {
     size_t left = strlen(value) - position, n = size - 1;
     int last = left <= n, no_total = has("no_total") || has("padded");
     if (last) n = left;
-    else if (no_total)
+    else if (has("short_chunk")) n -= 9;
+    else if (no_total || has("whole_chars"))
         while (((unsigned char)value[position + n] & 0xC0) == 0x80) n--;
     if (has("padded")) memset(out, 0, size);
     memcpy(out, value + position, n);
@@ -90,14 +100,16 @@ SQLRETURN SQLGetData(SQLHSTMT h, SQLUSMALLINT i, SQLSMALLINT type, SQLPOINTER ou
 SQLRETURN SQLMoreResults(SQLHSTMT h) {
     if (has("late_error") || has("no_function")) return SQL_ERROR;
     if (more_calls++) return SQL_NO_DATA;
+    if (has("row_count_")) return SQL_SUCCESS_WITH_INFO;
     return has("another_result") || has("row_count") ? SQL_SUCCESS : SQL_NO_DATA;
 }
 
 static SQLRETURN diagnostic(SQLSMALLINT record, SQLCHAR *state, SQLINTEGER *native, SQLCHAR *message,
                             SQLSMALLINT max, SQLSMALLINT *len) {
     const char *text = "login of sentinel_user failed";
-    if (record > 1) return SQL_NO_DATA;
-    if (state) strcpy((char *)state, has("no_function") ? "IM001" : "HY000");
+    int warning = has("_warning") || (has("row_count_mixed") && record == 1);
+    if (record > (has("row_count_mixed") ? 2 : 1)) return SQL_NO_DATA;
+    if (state) strcpy((char *)state, warning ? "01000" : has("no_function") ? "IM001" : "HY000");
     if (native) *native = 7;
     if (message && max > 0) {
         strncpy((char *)message, text, max - 1);
@@ -112,8 +124,9 @@ SQLRETURN SQLGetDiagRec(SQLSMALLINT t, SQLHANDLE h, SQLSMALLINT record, SQLCHAR 
 }
 SQLRETURN SQLGetDiagField(SQLSMALLINT t, SQLHANDLE h, SQLSMALLINT record, SQLSMALLINT field,
                           SQLPOINTER v, SQLSMALLINT max, SQLSMALLINT *len) {
-    if (record > 1) return SQL_NO_DATA;
-    if (field == SQL_DIAG_NUMBER) *(SQLINTEGER *)v = 1;
+    int records = has("row_count_mixed") ? 2 : 1;
+    if (record > records) return SQL_NO_DATA;
+    if (field == SQL_DIAG_NUMBER) *(SQLINTEGER *)v = records;
     else if (v && max > 0) *(char *)v = 0;
     if (len) *len = 0;
     return SQL_SUCCESS;

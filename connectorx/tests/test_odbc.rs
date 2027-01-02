@@ -895,6 +895,48 @@ fn abandoning_a_partial_read_prevents_later_queries() {
 }
 
 #[test]
+fn fetching_again_keeps_rows_that_were_not_read() {
+    let url = format!("{}&max_connections=1", fixture!());
+    // The second query has a column without a usable length, which is read value by value.
+    for column in ["g::bigint", "repeat('a', g::int)::text"] {
+        for fetch_size in [1, 2, 3, 10] {
+            let mut source = OdbcSource::new(&format!("{url}&fetch_size={fetch_size}")).unwrap();
+            let sql = format!("select g::bigint as x, {column} as y from generate_series(1, 5) g");
+            source.set_queries(&queries(&[sql.as_str(), sql.as_str()]));
+            source.fetch_metadata().unwrap();
+            let mut partitions = source.partition().unwrap();
+            let mut parser = partitions[0].parser().unwrap();
+            let mut rows = vec![];
+            // Read one row after each fetch.
+            loop {
+                let (n, last) = parser.fetch_next().unwrap();
+                if n > 0 {
+                    let x: Option<i64> = parser.produce().unwrap();
+                    match column {
+                        "g::bigint" => {
+                            let y: Option<i64> = parser.produce().unwrap();
+                            assert_eq!(x, y);
+                        }
+                        _ => {
+                            let y: Option<&str> = parser.produce().unwrap();
+                            assert_eq!(x, y.map(|y| y.len() as i64));
+                        }
+                    }
+                    rows.extend(x);
+                } else if last {
+                    break;
+                }
+            }
+            assert_eq!(rows, [1, 2, 3, 4, 5], "{column}, fetch_size={fetch_size}");
+            assert_eq!(parser.fetch_next().unwrap(), (0, true));
+            // The partition is complete, so the next one may start.
+            drop(parser);
+            partitions[1].parser().unwrap();
+        }
+    }
+}
+
+#[test]
 fn a_failed_open_preserves_the_driver_error_for_waiters() {
     let url = format!("{}&max_connections=1", fixture!());
     let mut source = OdbcSource::new(&url).unwrap();
@@ -956,14 +998,20 @@ fn fake_driver_process() {
 
 #[test]
 #[cfg(unix)]
-fn chunks_of_unknown_length_may_end_before_a_split_character() {
-    for sql in ["known", "no_total"] {
+fn chunks_may_end_before_a_split_character() {
+    for sql in ["known", "no_total", "whole_chars"] {
         let output = fake_driver(sql);
         assert!(output.contains("READ exact"), "{sql}: {output}");
     }
     // Zeros up to the end of the buffer can be padding or data.
     let output = fake_driver("padded");
     assert!(output.contains("READ Err(\"cannot tell"), "{output}");
+    // More is missing than a character that did not fit.
+    let output = fake_driver("short_chunk");
+    assert!(
+        output.contains("READ Err(\"inconsistent length"),
+        "{output}"
+    );
 }
 
 #[test]
@@ -998,9 +1046,36 @@ fn results_after_the_first_are_not_ignored() {
             "late_error",
             "READ Err(\"ODBC driver error (SQLSTATE HY000, native code 7)",
         ),
-        // Neither hides any rows.
+        // A driver can report success although a later statement failed.
+        (
+            "row_count_error",
+            "READ Err(\"ODBC driver error (SQLSTATE HY000, native code 7)",
+        ),
+        (
+            "row_count_mixed",
+            "READ Err(\"ODBC driver error (SQLSTATE HY000, native code 7)",
+        ),
+        (
+            "fetch_error",
+            "READ Err(\"ODBC driver error (SQLSTATE HY000, native code 7)",
+        ),
+        // None of these hides any rows.
         ("row_count", "READ exact"),
+        ("row_count_warning", "READ exact"),
+        ("fetch_warning", "READ exact"),
         ("no_function", "READ exact"),
+        // Setup statements can return anything, but must not fail.
+        (
+            "late_error;value",
+            "READ Err(\"pre_execution_query[0]: ODBC driver error (SQLSTATE HY000, native code 7)",
+        ),
+        (
+            "row_count_error;value",
+            "READ Err(\"pre_execution_query[0]: ODBC driver error (SQLSTATE HY000, native code 7)",
+        ),
+        ("row_count_warning;value", "READ exact"),
+        ("another_result;value", "READ exact"),
+        ("no_function;value", "READ exact"),
     ] {
         let output = fake_driver(sql);
         assert!(output.contains(result), "{sql}: {output}");

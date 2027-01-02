@@ -14,7 +14,9 @@ pub(crate) use self::connection::Limit as OdbcLimit;
 pub use self::errors::OdbcSourceError;
 pub use self::typesystem::OdbcTypeSystem;
 
-use self::connection::{Connector, OdbcCursor, OpenConnection, Opened, Permit};
+use self::connection::{
+    found_data, more_results, Connector, OdbcCursor, OpenConnection, Opened, Permit,
+};
 use self::rowset::{quietly, Quiet, RowSet};
 use self::typesystem::Column;
 use crate::{
@@ -30,10 +32,10 @@ use fehler::{throw, throws};
 use itertools::Itertools;
 use odbc_api::{
     buffers::{AnySlice, BufferDesc},
-    handles::{AsStatementRef, StatementRef},
+    handles::{AsStatementRef, Statement, StatementRef},
     parameter::{Binary, Text, WideText},
     sys::{Date, Timestamp},
-    Bit, BlockCursor, Cursor, Error, ResultSetMetadata, RowSetBuffer,
+    Bit, BlockCursor, Cursor, RowSetBuffer,
 };
 use std::{
     ops::{Index, Range},
@@ -238,7 +240,8 @@ impl SourcePartition for OdbcSourcePartition {
             columns,
             row: 0,
             col: 0,
-            last_row: None,
+            ready: 0,
+            last: false,
             fetch_size: self.connector.fetch_size,
             lossy: self.connector.replace_invalid_text,
         }
@@ -315,8 +318,10 @@ pub struct OdbcSourceParser {
     cells: Vec<Cells>,
     row: usize,
     col: usize,
-    /// Number of rows in the final fetch, once the driver has reported EOF.
-    last_row: Option<usize>,
+    /// Number of fetched rows, including those before `row`.
+    ready: usize,
+    /// Whether the driver has reported EOF.
+    last: bool,
     fetch_size: usize,
     lossy: bool,
 }
@@ -344,7 +349,7 @@ impl Rows {
 
 impl Drop for OdbcSourceParser {
     fn drop(&mut self) {
-        if self.last_row != Some(self.row) {
+        if !self.last || self.row != self.ready {
             self.permit
                 .cancel("ODBC read stopped before the partition finished");
         }
@@ -361,6 +366,11 @@ impl PartitionParser<'_> for OdbcSourceParser {
 
     #[throws(OdbcSourceError)]
     fn fetch_next(&mut self) -> (usize, bool) {
+        if self.row < self.ready {
+            // Another fetch would replace the rows that were not read yet.
+            return (self.ready - self.row, self.last);
+        }
+        self.ready = 0;
         let (rows, last) = self
             .fetch()
             .and_then(|(rows, last)| {
@@ -370,7 +380,8 @@ impl PartitionParser<'_> for OdbcSourceParser {
                 Ok((rows, last))
             })
             .inspect_err(|e| self.permit.cancel(e))?;
-        self.last_row = last.then_some(rows);
+        self.ready = rows;
+        self.last = last;
         (rows, last)
     }
 }
@@ -389,28 +400,19 @@ impl OdbcSourceParser {
     /// Check for results after the first, which would otherwise be lost, and for errors of
     /// statements that follow it.
     fn finish(&mut self) -> Result<(), OdbcSourceError> {
-        let mut cursor = match std::mem::replace(&mut *self.rows, Rows::Done) {
+        let cursor = match std::mem::replace(&mut *self.rows, Rows::Done) {
             Rows::Block(cursor) => cursor.unbind()?.0,
             Rows::Single(cursor, _) => cursor,
             Rows::Done => return Ok(()),
         };
-        loop {
-            cursor = match cursor.more_results() {
-                Ok(Some(cursor)) => cursor,
-                Ok(None) => return Ok(()),
-                // The driver does not support more than one result.
-                Err(Error::Diagnostics { record, .. })
-                    if matches!(&record.state.0, b"IM001" | b"HYC00") =>
-                {
-                    return Ok(())
-                }
-                Err(e) => return Err(e.into()),
-            };
+        let mut stmt = Quiet::new(cursor.into_stmt());
+        while more_results(&mut *stmt)? {
             // A row count has no columns.
-            if cursor.num_result_cols()? != 0 {
+            if stmt.num_result_cols().into_result(&*stmt)? != 0 {
                 return Err(anyhow!("ODBC query returned more than one result set").into());
             }
         }
+        Ok(())
     }
 
     #[throws(OdbcSourceError)]
@@ -448,10 +450,11 @@ impl OdbcSourceParser {
             Rows::Single(cursor, scratch) => {
                 let (mut n, mut bytes) = (0, 0usize);
                 while n < self.fetch_size && bytes < MAX_FETCH_BYTES {
-                    if cursor.next_row()?.is_none() {
+                    let mut row = cursor.as_stmt_ref();
+                    // SAFETY: No buffers are bound.
+                    if !found_data(unsafe { row.fetch() }, &row)? {
                         return (n, true);
                     }
-                    let mut row = cursor.as_stmt_ref();
                     for (i, (column, cells)) in self.columns.iter().zip(&mut self.cells).enumerate()
                     {
                         bytes = bytes.saturating_add(cells.push(

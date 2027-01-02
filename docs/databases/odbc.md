@@ -107,7 +107,8 @@ out that target if you use a logger. Use only trusted driver names, paths and at
 - A stream raises an error if a query fails partway. The end of a stream always means that it is
   complete.
 - A query that returns more than one result set is an error, as only the first would be read.
-  Statements that return only a row count can follow the query.
+  Statements that return only a row count can follow the query. If one of them fails, or a statement
+  in `pre_execution_query` does, the read fails, even if the driver reports the error as a warning.
 - `params`, `get_meta` and federated queries do not support ODBC.
 
 ## Partitioning
@@ -147,6 +148,11 @@ to the driver. Use `server_key` if the driver has another name for `Server`. Som
 | `type_fallback_to_varchar` | `false` | Ask the driver to convert unknown types to text using the same encoding as `VARCHAR`. |
 | `replace_invalid_text` | `false` | Replace invalid Unicode with U+FFFD. Otherwise it is an error. |
 
+All ConnectorX reads in a process, from any database, share one pool of worker threads. If you stop
+reading a stream of several queries without closing it, those queries can occupy every worker. Another
+read then waits until you read more of the stream or close it. A query that waits for
+`max_connections` also occupies a worker.
+
 If a partition fails or you close a stream, queries still waiting for a connection
 stop. Calls already running in a driver may continue until they return or time out.
 A producer can hold a batch while it waits for space in the queue.
@@ -184,7 +190,8 @@ digits](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-f
 ConnectorX rejects rows marked with a warning and fixed-size values that the
 driver reports as incomplete. It accepts a partial string or binary chunk only
 when more data follows. It is an error if a driver does not report the length of a text
-and the end of a chunk is ambiguous because of trailing zeros. Partial UTF-16 code units and inconsistent lengths are errors.
+and the end of a chunk is ambiguous because of trailing zeros. If it does report the length, a chunk
+can end early only by part of a character. Partial UTF-16 code units and inconsistent lengths are errors.
 `replace_invalid_text` only handles encoding errors in complete data.
 A value that does not fit its type exactly
 is an error, as are decimals of more than 38 digits and

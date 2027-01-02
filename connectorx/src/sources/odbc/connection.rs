@@ -5,10 +5,13 @@ use crate::source_router::{check_odbc_protocol, is_raw_conn_string, validate_odb
 use anyhow::{anyhow, bail};
 use odbc_api::{
     environment,
-    handles::{AnyHandle, AsStatementRef, SqlChar, SqlResult, StatementConnection},
+    handles::{
+        AnyHandle, AsStatementRef, Diagnostics, Record, SqlChar, SqlResult, Statement,
+        StatementConnection,
+    },
     parameter::Text,
     sys::{HandleType, SQLFreeHandle},
-    ColumnDescription, ConnectionOptions, ConnectionTransitions, Cursor, CursorImpl,
+    ColumnDescription, Connection, ConnectionOptions, ConnectionTransitions, CursorImpl, Error,
     ResultSetMetadata, SharedConnection,
 };
 use std::{
@@ -243,6 +246,66 @@ fn push_attribute(conn: &mut String, key: &str, value: &str) {
     conn.push(';');
 }
 
+/// Whether a call succeeded, as opposed to finding no more data.
+///
+/// `odbc_api` only logs the diagnostics of a successful call. A driver can report the failure of one
+/// statement of several that way, so look for anything that is not a warning.
+pub(super) fn found_data(result: SqlResult<()>, stmt: &impl Diagnostics) -> Result<bool, Error> {
+    let function = "SQLFetch or SQLMoreResults";
+    if matches!(result, SqlResult::NeedData | SqlResult::StillExecuting) {
+        return Err(Error::NoDiagnostics { function });
+    }
+    let info = matches!(result, SqlResult::SuccessWithInfo(()));
+    let found = result.into_result_bool(stmt)?;
+    if info {
+        let mut record = Record::with_capacity(512);
+        for i in 1..i16::MAX {
+            if !record.fill_from(stmt, i) {
+                break;
+            }
+            // Success, warning and no data.
+            if !matches!(&record.state.0[..2], b"00" | b"01" | b"02") {
+                return Err(Error::Diagnostics { record, function });
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Move to the next result of a statement, if there is one.
+pub(super) fn more_results(stmt: &mut impl Statement) -> Result<bool, Error> {
+    // SAFETY: The callers have not bound any buffers, or have unbound them.
+    let result = unsafe { stmt.more_results() };
+    match found_data(result, stmt) {
+        // The driver does not support more than one result.
+        Err(Error::Diagnostics { record, .. })
+            if matches!(&record.state.0, b"IM001" | b"HYC00") =>
+        {
+            Ok(false)
+        }
+        result => result,
+    }
+}
+
+/// Run a statement for its effects, and check every statement in it for errors.
+fn execute_setup(
+    connection: &Connection<'_>,
+    sql: &str,
+    timeout_secs: Option<usize>,
+) -> Result<(), Error> {
+    let mut stmt = connection.preallocate()?;
+    if let Some(secs) = timeout_secs {
+        stmt.set_query_timeout_sec(secs)?;
+    }
+    if let Some(cursor) = stmt.execute(sql, ())? {
+        // Closing the cursor would discard the other results.
+        cursor.into_stmt();
+    }
+    let mut stmt = Quiet::new(stmt.into_handle());
+    while more_results(&mut *stmt)? {}
+    Ok(())
+}
+
 /// Everything needed to run a query of one read.
 pub(super) struct Connector {
     conn: String,
@@ -377,10 +440,8 @@ impl Connector {
         ))));
         let shared = Arc::clone(connection.0.as_ref().expect("only taken in drop"));
         for (i, sql) in pre_execution.iter().enumerate() {
-            shared
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .execute(sql, (), self.query_timeout_secs)
+            let connection = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            execute_setup(&connection, sql, self.query_timeout_secs)
                 .map_err(|e| anyhow!("pre_execution_query[{i}]: {}", OdbcSourceError::from(e)))?;
         }
         match shared.into_cursor(query, (), self.query_timeout_secs) {
@@ -423,10 +484,11 @@ impl Connector {
     ) -> Result<[Option<i64>; N], OdbcSourceError> {
         validate_statements([query], pre_execution)?;
         let (_connection, mut cursor) = self.execute(query, pre_execution)?;
-        if cursor.next_row()?.is_none() {
+        let mut row = cursor.as_stmt_ref();
+        // SAFETY: No buffers are bound.
+        if !found_data(unsafe { row.fetch() }, &row)? {
             return Err(anyhow!("ODBC aggregate query returned no row").into());
         }
-        let mut row = cursor.as_stmt_ref();
         let mut values = [None; N];
         let mut text = vec![];
         for (i, value) in values.iter_mut().enumerate() {
