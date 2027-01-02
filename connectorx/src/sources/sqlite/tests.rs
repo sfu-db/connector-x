@@ -193,6 +193,34 @@ fn partitions_on_an_integer_column() {
     assert_eq!(ids, vec![1, 2, 3, 4]);
 }
 
+/// The partition range covers the rows that ORDER BY and LIMIT select, not any two rows (#486).
+#[test]
+fn partitions_a_query_with_order_by_and_limit() {
+    let db = TempDb::new("partition_limit", TYPED);
+    let conn = db.conn();
+    let sql = "SELECT id FROM t ORDER BY id DESC LIMIT 2";
+    assert_eq!(
+        crate::partition::get_col_range(&conn, sql, "id").unwrap(),
+        (3, 4)
+    );
+
+    for num in [1, 2] {
+        let part = PartitionQuery::new(sql, "id", None, None, num);
+        let queries = partition(&part, &conn).unwrap();
+        let batches = get_arrow(&conn, Some(sql.into()), &queries, None)
+            .unwrap()
+            .arrow()
+            .unwrap();
+        let mut ids = all(&batches)
+            .column(0)
+            .as_primitive::<Int64Type>()
+            .values()
+            .to_vec();
+        ids.sort();
+        assert_eq!(ids, [3, 4], "{num} partitions");
+    }
+}
+
 #[test]
 fn partition_range_rounds_real_columns_and_rejects_text() {
     let db = TempDb::new("range", TYPED);

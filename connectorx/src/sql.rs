@@ -3,7 +3,7 @@ use fehler::{throw, throws};
 use log::{debug, trace, warn};
 use sqlparser::ast::helpers::attached_token::AttachedToken;
 use sqlparser::ast::{
-    BinaryOperator, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentList,
+    BinaryOperator, Distinct, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentList,
     FunctionArguments, GroupByExpr, Ident, LimitClause, ObjectName, Query, Select, SelectFlavor,
     SelectItem, SetExpr, Statement, TableAlias, TableFactor, TableWithJoins, Value,
     WildcardAdditionalOptions,
@@ -131,6 +131,16 @@ fn has_offset(query: &Query) -> bool {
         Some(LimitClause::OffsetCommaLimit { .. }) => true,
         None => false,
     }
+}
+
+/// Whether the ORDER BY of a query decides which rows it returns, and not only their order.
+/// Without it, the database is free to return other rows.
+fn order_selects_rows(query: &Query) -> bool {
+    has_limit(query)
+        || has_offset(query)
+        || query.fetch.is_some()
+        || matches!(&*query.body, SetExpr::Select(select)
+            if select.top.is_some() || matches!(select.distinct, Some(Distinct::On(_))))
 }
 
 // set the LIMIT of a query, keeping any existing OFFSET
@@ -559,10 +569,6 @@ fn partition_query_with_bounds<T: Dialect>(
             if !returns_rows(&query.body) {
                 throw!(ConnectorXError::SqlQueryNotSupported(sql.to_string()));
             }
-            let has_top = query
-                .as_select_mut()
-                .is_some_and(|select| select.top.is_some());
-
             let lb = lower.map(|lower| Expr::BinaryOp {
                 left: Box::new(lower),
                 op: BinaryOperator::LtEq,
@@ -584,7 +590,7 @@ fn partition_query_with_bounds<T: Dialect>(
                 (lb, ub) => lb.or(ub),
             };
 
-            if !has_limit(&query) && !has_top && query.order_by.is_some() {
+            if !order_selects_rows(&query) {
                 // order by in a partition query does not make sense because partition is unordered.
                 // clear the order by beceause mssql does not support order by in a derived table.
                 // also order by in the derived table does not make any difference.
@@ -643,8 +649,8 @@ pub fn get_partition_range_query<T: Dialect>(sql: &str, col: &str, dialect: &T) 
                 .ok_or_else(|| ConnectorXError::SqlQueryNotSupported(sql.to_string()))?
                 .clone();
 
-            if !has_limit(&query) && !has_offset(&query) {
-                query.order_by = None; // only omit orderby when there is no limit and offset in the query
+            if !order_selects_rows(&query) {
+                query.order_by = None;
             }
             let projection = vec![
                 SelectItem::UnnamedExpr(function("min", args.clone())),
@@ -686,7 +692,9 @@ pub fn get_partition_range_query_sep<T: Dialect>(
                 .ok_or_else(|| ConnectorXError::SqlQueryNotSupported(sql.to_string()))?
                 .clone();
 
-            query.order_by = None;
+            if !order_selects_rows(&query) {
+                query.order_by = None;
+            }
             let args = vec![FunctionArg::Unnamed(FunctionArgExpr::Expr(
                 Expr::CompoundIdentifier(vec![Ident::new(RANGE_TMP_TAB_NAME), Ident::new(col)]),
             ))];
@@ -727,7 +735,9 @@ mod tests {
         split_query_hints, CXQuery,
     };
     use crate::errors::ConnectorXError;
-    use sqlparser::dialect::{GenericDialect, MsSqlDialect, MySqlDialect};
+    use sqlparser::dialect::{
+        Dialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
+    };
 
     #[test]
     fn preserves_query_variant_and_maps_values() {
@@ -923,6 +933,40 @@ mod tests {
             .contains("ORDER BY id"));
     }
 
+    /// With any of these clauses, ORDER BY decides which rows the query returns (#486, #633).
+    #[test]
+    fn keeps_ordering_that_selects_rows() {
+        fn check<T: Dialect>(sql: &str, dialect: &T) {
+            let (min, max) = get_partition_range_query_sep(sql, "id", dialect).unwrap();
+            for query in [
+                single_col_partition_query(sql, "id", 0, 1, dialect).unwrap(),
+                get_partition_range_query(sql, "id", dialect).unwrap(),
+                min,
+                max,
+            ] {
+                assert!(query.contains(&format!("FROM ({sql}) AS ")), "{query}");
+            }
+        }
+
+        check(
+            "SELECT id FROM t ORDER BY id DESC LIMIT 2",
+            &SQLiteDialect {},
+        );
+        for sql in [
+            "SELECT id FROM t ORDER BY id DESC OFFSET 2",
+            "SELECT id FROM t ORDER BY id DESC FETCH FIRST 2 ROWS ONLY",
+            "SELECT DISTINCT ON (grp) id, grp FROM t ORDER BY grp, ts DESC",
+        ] {
+            check(sql, &PostgreSqlDialect {});
+        }
+        for sql in [
+            "SELECT TOP 2 id FROM t ORDER BY id DESC",
+            "SELECT id FROM t ORDER BY id OFFSET 2 ROWS FETCH FIRST 2 ROWS ONLY",
+        ] {
+            check(sql, &MsSqlDialect {});
+        }
+    }
+
     #[test]
     fn converts_strings_and_queries_into_naked_queries() {
         let s = String::from("SELECT 1");
@@ -978,7 +1022,7 @@ mod tests {
     /// Postgres JSON operators survive the count, limit and partition rewrites (#121).
     #[test]
     fn postgres_json_operators_survive_rewrites() {
-        use sqlparser::{dialect::PostgreSqlDialect, parser::Parser};
+        use sqlparser::parser::Parser;
 
         let dialect = PostgreSqlDialect {};
         for (sql, ops) in [
