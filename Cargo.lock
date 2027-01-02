@@ -695,7 +695,7 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "tracing",
- "uuid 1.29.3",
+ "uuid 1.30.0",
 ]
 
 [[package]]
@@ -1967,7 +1967,7 @@ dependencies = [
  "url",
  "urlencoding",
  "uuid 0.8.2",
- "uuid 1.29.3",
+ "uuid 1.30.0",
 ]
 
 [[package]]
@@ -2452,7 +2452,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
- "uuid 1.29.3",
+ "uuid 1.30.0",
  "zstd 0.14.5",
 ]
 
@@ -2528,7 +2528,7 @@ dependencies = [
  "recursive",
  "sqlparser 0.63.0",
  "tokio",
- "uuid 1.29.3",
+ "uuid 1.30.0",
  "web-time",
 ]
 
@@ -2780,7 +2780,7 @@ dependencies = [
  "rand 0.9.5",
  "regex",
  "sha2 0.11.0",
- "uuid 1.29.3",
+ "uuid 1.30.0",
 ]
 
 [[package]]
@@ -3116,7 +3116,7 @@ version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bef552e6f588e446098f6ba40d89ac146c8c7b64aade83c051ee00bb5d2bc18d"
 dependencies = [
- "uuid 1.29.3",
+ "uuid 1.30.0",
 ]
 
 [[package]]
@@ -5180,7 +5180,7 @@ dependencies = [
  "tokio-native-tls",
  "tokio-util 0.7.20",
  "tracing",
- "uuid 1.29.3",
+ "uuid 1.30.0",
  "winapi",
  "windows 0.58.0",
  "windows-sys 0.59.0",
@@ -5271,7 +5271,7 @@ dependencies = [
  "sha1",
  "sha2 0.10.9",
  "thiserror 2.0.24",
- "uuid 1.29.3",
+ "uuid 1.30.0",
 ]
 
 [[package]]
@@ -6285,7 +6285,7 @@ dependencies = [
  "serde_json",
  "strum_macros 0.28.0",
  "tokio",
- "uuid 1.29.3",
+ "uuid 1.30.0",
  "version_check",
  "xxhash-rust",
 ]
@@ -6302,7 +6302,7 @@ dependencies = [
  "polars-error",
  "polars-utils",
  "serde",
- "uuid 1.29.3",
+ "uuid 1.30.0",
 ]
 
 [[package]]
@@ -6458,7 +6458,7 @@ dependencies = [
  "rand_distr",
  "thread_local",
  "tokio",
- "uuid 1.29.3",
+ "uuid 1.30.0",
 ]
 
 [[package]]
@@ -6660,7 +6660,7 @@ dependencies = [
  "recursive",
  "slotmap",
  "tokio",
- "uuid 1.29.3",
+ "uuid 1.30.0",
  "version_check",
 ]
 
@@ -6723,7 +6723,7 @@ dependencies = [
  "stacker",
  "sysinfo",
  "tokio",
- "uuid 1.29.3",
+ "uuid 1.30.0",
  "version_check",
 ]
 
@@ -6811,7 +6811,7 @@ dependencies = [
  "postgres-protocol",
  "serde_core",
  "serde_json",
- "uuid 1.29.3",
+ "uuid 1.30.0",
 ]
 
 [[package]]
@@ -7151,7 +7151,7 @@ checksum = "63417e83dc891797eea3ad379f52a5986da4bca0d6ef28baf4d14034dd111b0c"
 dependencies = [
  "r2d2",
  "rusqlite",
- "uuid 1.29.3",
+ "uuid 1.30.0",
 ]
 
 [[package]]
@@ -8451,7 +8451,7 @@ dependencies = [
  "debugid",
  "memmap2",
  "stable_deref_trait",
- "uuid 1.29.3",
+ "uuid 1.30.0",
 ]
 
 [[package]]
@@ -9136,7 +9136,7 @@ dependencies = [
  "tracing",
  "trino-rust-client-macros",
  "url",
- "uuid 1.29.3",
+ "uuid 1.30.0",
 ]
 
 [[package]]
@@ -9327,15 +9327,26 @@ checksum = "bc5cf98d8186244414c848017f0e2676b3fcb46807f6668a97dfe67359a3c4b7"
 
 [[package]]
 name = "uuid"
-version = "1.29.3"
+version = "1.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
+checksum = "22fba122fa19a06b197404c06a270ca3f71336b6be37e3caacbb1f8060bd844b"
 dependencies = [
  "getrandom 0.4.3",
  "js-sys",
  "rand 0.10.2",
  "serde_core",
+ "uuid-rng-internal",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "uuid-rng-internal"
+version = "1.30.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2c75f4744a3b7d07c79642eee6187eadfda91debb219b8d95d535aff7db91e9"
+dependencies = [
+ "getrandom 0.4.3",
+ "rand 0.10.2",
 ]
 
 [[package]]
