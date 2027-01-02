@@ -693,6 +693,7 @@ directly.</p>
 </tbody>
 </table>
 </div>
+<p>In Pandas, SQL NULL elements become <code class="docutils literal notranslate"><span class="pre">None</span></code> in the list.</p>
 <p><code class="docutils literal notranslate"><span class="pre">JSON[]</span></code> and <code class="docutils literal notranslate"><span class="pre">JSONB[]</span></code> are returned as lists of JSON text in Pandas and as
 <code class="docutils literal notranslate"><span class="pre">LargeList&lt;Utf8&gt;</span></code> in Arrow. SQL NULL arrays and elements remain NULL, and the
 JSON value <code class="docutils literal notranslate"><span class="pre">null</span></code> is returned as the string <code class="docutils literal notranslate"><span class="pre">&quot;null&quot;</span></code>. Numbers are read as in <code class="docutils literal notranslate"><span class="pre">JSON</span></code>
