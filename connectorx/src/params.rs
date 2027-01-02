@@ -60,9 +60,7 @@ pub fn bind_params(query: &str, params: &[SqlParam], ty: &SourceType) -> String 
         SourceType::BigQuery => &BigQueryDialect {},
         SourceType::Trino => &GenericDialect {},
         SourceType::ClickHouse => &ClickHouseDialect {},
-        SourceType::DuckDB | SourceType::TDengine | SourceType::Unknown => {
-            throw!(anyhow!("query parameters are not supported for {ty:?}"))
-        }
+        _ => throw!(anyhow!("query parameters are not supported for {ty:?}")),
     };
     let numbered = matches!(ty, SourceType::Postgres);
 
@@ -492,6 +490,8 @@ mod tests {
             ("SELECT 'a, ?", &one, SourceType::MsSQL, "cannot find"),
             ("SELECT ?", &one, SourceType::DuckDB, "not supported"),
             ("SELECT ?", &one, SourceType::TDengine, "not supported"),
+            #[cfg(feature = "src_odbc")]
+            ("SELECT ?", &one, SourceType::Odbc, "not supported"),
         ] {
             let err = error(query, params, &ty);
             assert!(err.contains(message), "{query}: {err}");

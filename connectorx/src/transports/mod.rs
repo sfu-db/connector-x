@@ -2,6 +2,13 @@
 
 #[cfg(all(feature = "src_bigquery", feature = "dst_arrow"))]
 mod bigquery_arrow;
+#[cfg(all(feature = "src_odbc", feature = "dst_arrow"))]
+mod odbc_arrow;
+#[cfg(all(feature = "src_odbc", feature = "dst_arrow"))]
+pub use odbc_arrow::{
+    OdbcArrowStreamTransport, OdbcArrowStreamTransportError, OdbcArrowTransport,
+    OdbcArrowTransportError,
+};
 #[cfg(all(feature = "src_bigquery", feature = "dst_arrow"))]
 mod bigquery_arrowstream;
 #[cfg(all(feature = "src_clickhouse", feature = "dst_arrow"))]

@@ -91,7 +91,7 @@ For more planned data sources, please check out our [discussion](https://github.
 - [x] Big Query
 - [x] Vertica 25.2+ (through postgres protocol)
 - [x] TDengine (through taosAdapter's REST interface)
-- [ ] ODBC (WIP)
+- [x] [ODBC](databases/odbc.md) (opt-in build for Arrow and pandas)
 - [ ] ...
 
 ## Destinations

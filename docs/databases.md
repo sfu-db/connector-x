@@ -5,6 +5,7 @@ ConnectorX supports retrieving data from Postgres, MsSQL, MySQL, Oracle, SQLite,
 * [BigQuery](./databases/bigquery.md)
 * [MsSQL](./databases/mssql.md)
 * [MySQL](./databases/mysql.md)
+* [ODBC](./databases/odbc.md) (opt-in build)
 * [Oracle](./databases/oracle.md)
 * [Postgres](./databases/postgres.md)
 * [SQLite](./databases/sqlite.md)

@@ -635,6 +635,43 @@ impl ArrowAssoc for Vec<u8> {
     }
 }
 
+impl ArrowAssoc for Option<&[u8]> {
+    type Builder = LargeBinaryBuilder;
+
+    fn builder(nrows: usize) -> Self::Builder {
+        LargeBinaryBuilder::with_capacity(1024, nrows)
+    }
+
+    fn append(builder: &mut Self::Builder, value: Self) -> Result<()> {
+        match value {
+            Some(v) => builder.append_value(v),
+            None => builder.append_null(),
+        };
+        Ok(())
+    }
+
+    fn field(header: &str) -> Field {
+        Field::new(header, ArrowDataType::LargeBinary, true)
+    }
+}
+
+impl ArrowAssoc for &[u8] {
+    type Builder = LargeBinaryBuilder;
+
+    fn builder(nrows: usize) -> Self::Builder {
+        LargeBinaryBuilder::with_capacity(1024, nrows)
+    }
+
+    fn append(builder: &mut Self::Builder, value: Self) -> Result<()> {
+        builder.append_value(value);
+        Ok(())
+    }
+
+    fn field(header: &str) -> Field {
+        Field::new(header, ArrowDataType::LargeBinary, false)
+    }
+}
+
 impl ArrowAssoc for Option<Vec<Option<Decimal>>> {
     type Builder = LargeListBuilder<Decimal128Builder>;
 

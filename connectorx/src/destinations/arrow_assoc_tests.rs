@@ -406,3 +406,13 @@ fn non_null_decimal_list_column() {
     let mut b = <Vec<Option<Decimal>> as ArrowAssoc>::builder(1);
     assert!(<Vec<Option<Decimal>> as ArrowAssoc>::append(&mut b, vec![Some(big)]).is_err());
 }
+
+#[test]
+fn borrowed_binary_matches_owned_binary() {
+    let arr = check::<&[u8]>(vec![b"\0a", b""], 0);
+    assert_eq!(&arr, &check::<Vec<u8>>(vec![b"\0a".to_vec(), vec![]], 0));
+
+    let arr = check::<Option<&[u8]>>(vec![Some(b"\xff"), None, Some(b"")], 1);
+    let owned = vec![Some(b"\xff".to_vec()), None, Some(vec![])];
+    assert_eq!(&arr, &check::<Option<Vec<u8>>>(owned, 1));
+}

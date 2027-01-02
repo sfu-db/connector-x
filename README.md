@@ -130,7 +130,7 @@ For more planned data sources, please check out our [discussion](https://github.
 - [x] Trino
 - [x] Vertica 25.2+ (through postgres protocol)
 - [x] TDengine (through taosAdapter's REST interface)
-- [ ] ODBC (WIP)
+- [x] [ODBC](docs/databases/odbc.md) (opt-in build for Arrow and pandas)
 - [ ] ...
 
 ## Destinations
