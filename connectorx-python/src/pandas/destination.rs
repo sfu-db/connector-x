@@ -256,7 +256,7 @@ impl<'py> Destination for PandasDestination<'py> {
                     }
                 }
                 PandasBlockType::BooleanArray => {
-                    let bblock = ArrayBlock::<bool>::extract_block(buf)?;
+                    let bblock = ArrayBlock::<Option<bool>>::extract_block(buf)?;
                     let bcols = bblock.split()?;
                     for (&cid, bcol) in block.cids.iter().zip_eq(bcols) {
                         partitioned_columns[cid] = bcol
@@ -267,7 +267,7 @@ impl<'py> Destination for PandasDestination<'py> {
                     }
                 }
                 PandasBlockType::Float64Array => {
-                    let fblock = ArrayBlock::<f64>::extract_block(buf)?;
+                    let fblock = ArrayBlock::<Option<f64>>::extract_block(buf)?;
                     let fcols = fblock.split()?;
                     for (&cid, fcol) in block.cids.iter().zip_eq(fcols) {
                         partitioned_columns[cid] = fcol
@@ -278,7 +278,7 @@ impl<'py> Destination for PandasDestination<'py> {
                     }
                 }
                 PandasBlockType::Int64Array => {
-                    let fblock = ArrayBlock::<i64>::extract_block(buf)?;
+                    let fblock = ArrayBlock::<Option<i64>>::extract_block(buf)?;
                     let fcols = fblock.split()?;
                     for (&cid, fcol) in block.cids.iter().zip_eq(fcols) {
                         partitioned_columns[cid] = fcol

@@ -60,8 +60,7 @@ impl<'a, V> ArrayBlock<'a, V> {
         let mut view = self.data;
 
         let nrows = view.ncols();
-        // Buffer about `buf_size_mb` of elements (8 bytes each for bool, i64 and f64,
-        // as before; fewer for the larger `Option<String>`).
+        // Buffer about `buf_size_mb` of elements, counting at least 8 bytes for each.
         let buf_size = self.buf_size_mb * (1 << 20) / std::mem::size_of::<V>().max(8);
         while view.nrows() > 0 {
             let (col, rest) = view.split_at(Axis(0), 1);
@@ -85,7 +84,7 @@ impl<'a, V> ArrayBlock<'a, V> {
 pub struct ArrayColumn<V> {
     data: *mut PyList,
     buffer: Vec<V>,
-    lengths: Vec<usize>, // usize::MAX if the string is None
+    lengths: Vec<usize>, // usize::MAX if the array is None
     row_idx: Vec<usize>,
     buf_size: usize,
 }
@@ -93,16 +92,15 @@ pub struct ArrayColumn<V> {
 // SAFETY: `data` targets numpy-owned memory that is not tied to a thread;
 // partitions write disjoint rows (B), the array outlives them (A), and new
 // Python objects are only stored while attached and holding `GIL_MUTEX` (D).
-// `buffer: Vec<V>` is also sent, yet `V: Send` is not required here; it holds
-// only because `V` is always `bool`, `i64`, `f64` or `Option<String>` (unchecked).
-unsafe impl<V> Send for ArrayColumn<V> {}
+// The buffer moves with the column, and `V: Send` covers its optional elements.
+unsafe impl<V: Send> Send for ArrayColumn<V> {}
 // SAFETY: no `&self` method dereferences `data` or reads `buffer`; writes need
-// `&mut self`. Like `Send`, this does not require `V: Sync` (unchecked).
-unsafe impl<V> Sync for ArrayColumn<V> {}
+// `&mut self`.
+unsafe impl<V: Sync> Sync for ArrayColumn<V> {}
 
 impl<V> PandasColumnObject for ArrayColumn<V>
 where
-    V: Send + for<'a> IntoPyObject<'a> + Clone,
+    V: Send + for<'a> IntoPyObject<'a>,
 {
     fn typecheck(&self, id: TypeId) -> bool {
         id == TypeId::of::<PyList>() || id == TypeId::of::<Option<PyList>>()
@@ -118,92 +116,12 @@ where
     }
 }
 
-impl PandasColumn<Vec<bool>> for ArrayColumn<bool> {
+impl<V> PandasColumn<Vec<V>> for ArrayColumn<V>
+where
+    V: Send + for<'a> IntoPyObject<'a>,
+{
     #[throws(ConnectorXPythonError)]
-    fn write(&mut self, val: Vec<bool>, row: usize) {
-        self.lengths.push(val.len());
-        self.buffer.extend_from_slice(&val[..]);
-        self.row_idx.push(row);
-        self.try_flush()?;
-    }
-}
-
-impl PandasColumn<Option<Vec<bool>>> for ArrayColumn<bool> {
-    #[throws(ConnectorXPythonError)]
-    fn write(&mut self, val: Option<Vec<bool>>, row: usize) {
-        match val {
-            Some(v) => {
-                self.lengths.push(v.len());
-                self.buffer.extend_from_slice(&v[..]);
-                self.row_idx.push(row);
-                self.try_flush()?;
-            }
-            None => {
-                self.lengths.push(usize::MAX);
-                self.row_idx.push(row);
-            }
-        }
-    }
-}
-impl PandasColumn<Vec<f64>> for ArrayColumn<f64> {
-    #[throws(ConnectorXPythonError)]
-    fn write(&mut self, val: Vec<f64>, row: usize) {
-        self.lengths.push(val.len());
-        self.buffer.extend_from_slice(&val[..]);
-        self.row_idx.push(row);
-        self.try_flush()?;
-    }
-}
-
-impl PandasColumn<Option<Vec<f64>>> for ArrayColumn<f64> {
-    #[throws(ConnectorXPythonError)]
-    fn write(&mut self, val: Option<Vec<f64>>, row: usize) {
-        match val {
-            Some(v) => {
-                self.lengths.push(v.len());
-                self.buffer.extend_from_slice(&v[..]);
-                self.row_idx.push(row);
-                self.try_flush()?;
-            }
-            None => {
-                self.lengths.push(usize::MAX);
-                self.row_idx.push(row);
-            }
-        }
-    }
-}
-
-impl PandasColumn<Vec<i64>> for ArrayColumn<i64> {
-    #[throws(ConnectorXPythonError)]
-    fn write(&mut self, val: Vec<i64>, row: usize) {
-        self.lengths.push(val.len());
-        self.buffer.extend_from_slice(&val[..]);
-        self.row_idx.push(row);
-        self.try_flush()?;
-    }
-}
-
-impl PandasColumn<Option<Vec<i64>>> for ArrayColumn<i64> {
-    #[throws(ConnectorXPythonError)]
-    fn write(&mut self, val: Option<Vec<i64>>, row: usize) {
-        match val {
-            Some(v) => {
-                self.lengths.push(v.len());
-                self.buffer.extend_from_slice(&v[..]);
-                self.row_idx.push(row);
-                self.try_flush()?;
-            }
-            None => {
-                self.lengths.push(usize::MAX);
-                self.row_idx.push(row);
-            }
-        }
-    }
-}
-
-impl PandasColumn<Vec<Option<String>>> for ArrayColumn<Option<String>> {
-    #[throws(ConnectorXPythonError)]
-    fn write(&mut self, val: Vec<Option<String>>, row: usize) {
+    fn write(&mut self, val: Vec<V>, row: usize) {
         self.lengths.push(val.len());
         self.buffer.extend(val);
         self.row_idx.push(row);
@@ -211,9 +129,12 @@ impl PandasColumn<Vec<Option<String>>> for ArrayColumn<Option<String>> {
     }
 }
 
-impl PandasColumn<Option<Vec<Option<String>>>> for ArrayColumn<Option<String>> {
+impl<V> PandasColumn<Option<Vec<V>>> for ArrayColumn<V>
+where
+    V: Send + for<'a> IntoPyObject<'a>,
+{
     #[throws(ConnectorXPythonError)]
-    fn write(&mut self, val: Option<Vec<Option<String>>>, row: usize) {
+    fn write(&mut self, val: Option<Vec<V>>, row: usize) {
         match val {
             Some(v) => self.write(v, row)?,
             None => {
@@ -224,40 +145,23 @@ impl PandasColumn<Option<Vec<Option<String>>>> for ArrayColumn<Option<String>> {
     }
 }
 
-impl HasPandasColumn for Vec<Option<String>> {
-    type PandasColumn<'a> = ArrayColumn<Option<String>>;
+impl<V> HasPandasColumn for Vec<Option<V>>
+where
+    Option<V>: Send + for<'a> IntoPyObject<'a>,
+{
+    type PandasColumn<'a> = ArrayColumn<Option<V>>;
 }
 
-impl HasPandasColumn for Option<Vec<Option<String>>> {
-    type PandasColumn<'a> = ArrayColumn<Option<String>>;
+impl<V> HasPandasColumn for Option<Vec<Option<V>>>
+where
+    Option<V>: Send + for<'a> IntoPyObject<'a>,
+{
+    type PandasColumn<'a> = ArrayColumn<Option<V>>;
 }
 
-impl HasPandasColumn for Vec<bool> {
-    type PandasColumn<'a> = ArrayColumn<bool>;
-}
-
-impl HasPandasColumn for Option<Vec<bool>> {
-    type PandasColumn<'a> = ArrayColumn<bool>;
-}
-
-impl HasPandasColumn for Vec<f64> {
-    type PandasColumn<'a> = ArrayColumn<f64>;
-}
-
-impl HasPandasColumn for Option<Vec<f64>> {
-    type PandasColumn<'a> = ArrayColumn<f64>;
-}
-
-impl HasPandasColumn for Vec<i64> {
-    type PandasColumn<'a> = ArrayColumn<i64>;
-}
-
-impl HasPandasColumn for Option<Vec<i64>> {
-    type PandasColumn<'a> = ArrayColumn<i64>;
-}
 impl<V> ArrayColumn<V>
 where
-    V: Send + for<'a> IntoPyObject<'a> + Clone,
+    V: Send + for<'a> IntoPyObject<'a>,
 {
     pub fn partition(self, counts: usize) -> Vec<ArrayColumn<V>> {
         let mut partitions = vec![];

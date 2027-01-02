@@ -1522,6 +1522,57 @@ def test_postgres_text_arrays_pandas(postgres_url: str, protocol: str) -> None:
 
 
 @pytest.mark.parametrize("protocol", ["binary", "csv", "cursor", "simple"])
+def test_postgres_nullable_arrays_pandas(postgres_url: str, protocol: str) -> None:
+    query = """
+    SELECT id, n::int2[] AS int2_array, n::int4[] AS int4_array,
+           n::int8[] AS int8_array, n::float4[] AS float4_array,
+           n::float8[] AS float8_array, n::numeric[] AS numeric_array, b AS bool_array
+    FROM (VALUES
+        (1, ARRAY[NULL, 1, -3], ARRAY[NULL, true, false]),
+        (2, ARRAY[1, NULL, -3], ARRAY[true, NULL, false]),
+        (3, ARRAY[1, -3, NULL], ARRAY[true, false, NULL]),
+        (4, ARRAY[NULL, NULL]::int4[], ARRAY[NULL, NULL]::bool[]),
+        (5, ARRAY[]::int4[], ARRAY[]::bool[]),
+        (6, NULL, NULL)
+    ) AS t(id, n, b)
+    """
+    df = read_sql(
+        postgres_url,
+        query,
+        return_type="pandas",
+        protocol=protocol,
+        partition_on="id",
+        partition_num=2,
+    ).sort_values("id")
+    assert df["id"].tolist() == [1, 2, 3, 4, 5, 6]
+
+    for column, element_type in [
+        ("int2_array", int),
+        ("int4_array", int),
+        ("int8_array", int),
+        ("float4_array", float),
+        ("float8_array", float),
+        ("numeric_array", float),
+        ("bool_array", bool),
+    ]:
+        first = element_type(1)
+        last = False if element_type is bool else element_type(-3)
+        values = df[column].tolist()
+        assert values == [
+            [None, first, last],
+            [first, None, last],
+            [first, last, None],
+            [None, None],
+            [],
+            None,
+        ], column
+        for array in values:
+            if array is not None:
+                assert type(array) is list
+                assert all(v is None or type(v) is element_type for v in array), column
+
+
+@pytest.mark.parametrize("protocol", ["binary", "csv", "cursor", "simple"])
 def test_postgres_text_arrays_pandas_partitioned(postgres_url: str, protocol: str) -> None:
     df = read_sql(
         postgres_url,

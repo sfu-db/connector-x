@@ -94,11 +94,11 @@ impl_typesystem! {
         { F64 => f64 }
         { I64 => i64 }
         { U64 => u64 }
-        { F64Array => Vec<f64> }
-        { I64Array => Vec<i64> }
+        { F64Array => Vec<Option<f64>> }
+        { I64Array => Vec<Option<i64>> }
         { StrArray => Vec<Option<String>> }
         { Bool => bool }
-        { BoolArray => Vec<bool> }
+        { BoolArray => Vec<Option<bool>> }
         { Char => char }
         { Str => &'r str }
         { BoxStr => Box<str> }

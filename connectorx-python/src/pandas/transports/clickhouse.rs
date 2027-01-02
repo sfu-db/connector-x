@@ -51,18 +51,18 @@ impl_transport!(
         { IPv6[IpAddr]               => String[String]                       | conversion none }
         { Bool[bool]                 => Bool[bool]                           | conversion auto }
 
-        { ArrayBool[Vec<Option<bool>>]         => BoolArray[Vec<bool>]                   | conversion option }
-        { ArrayInt8[Vec<Option<i8>>]           => I64Array[Vec<i64>]                     | conversion option }
-        { ArrayInt16[Vec<Option<i16>>]         => I64Array[Vec<i64>]                     | conversion option }
-        { ArrayInt32[Vec<Option<i32>>]         => I64Array[Vec<i64>]                     | conversion option }
-        { ArrayInt64[Vec<Option<i64>>]         => I64Array[Vec<i64>]                     | conversion option }
-        { ArrayUInt8[Vec<Option<u8>>]          => I64Array[Vec<i64>]                     | conversion option }
-        { ArrayUInt16[Vec<Option<u16>>]        => I64Array[Vec<i64>]                     | conversion option }
-        { ArrayUInt32[Vec<Option<u32>>]        => I64Array[Vec<i64>]                     | conversion option }
-        { ArrayUInt64[Vec<Option<u64>>]        => I64Array[Vec<i64>]                     | conversion option }
-        { ArrayFloat32[Vec<Option<f32>>]       => F64Array[Vec<f64>]                     | conversion option }
-        { ArrayFloat64[Vec<Option<f64>>]       => F64Array[Vec<f64>]                     | conversion option }
-        { ArrayDecimal[Vec<Option<Decimal>>]   => F64Array[Vec<f64>]                     | conversion option }
+        { ArrayBool[Vec<Option<bool>>]         => BoolArray[Vec<Option<bool>>]         | conversion auto }
+        { ArrayInt8[Vec<Option<i8>>]           => I64Array[Vec<Option<i64>>]           | conversion option }
+        { ArrayInt16[Vec<Option<i16>>]         => I64Array[Vec<Option<i64>>]           | conversion option }
+        { ArrayInt32[Vec<Option<i32>>]         => I64Array[Vec<Option<i64>>]           | conversion option }
+        { ArrayInt64[Vec<Option<i64>>]         => I64Array[Vec<Option<i64>>]           | conversion auto }
+        { ArrayUInt8[Vec<Option<u8>>]          => I64Array[Vec<Option<i64>>]           | conversion option }
+        { ArrayUInt16[Vec<Option<u16>>]        => I64Array[Vec<Option<i64>>]           | conversion option }
+        { ArrayUInt32[Vec<Option<u32>>]        => I64Array[Vec<Option<i64>>]           | conversion option }
+        { ArrayUInt64[Vec<Option<u64>>]        => I64Array[Vec<Option<i64>>]           | conversion option }
+        { ArrayFloat32[Vec<Option<f32>>]       => F64Array[Vec<Option<f64>>]           | conversion option }
+        { ArrayFloat64[Vec<Option<f64>>]       => F64Array[Vec<Option<f64>>]           | conversion auto }
+        { ArrayDecimal[Vec<Option<Decimal>>]   => F64Array[Vec<Option<f64>>]           | conversion option }
     }
 );
 
@@ -107,160 +107,58 @@ impl<'py> TypeConversion<IpAddr, String> for ClickHousePandasTransport<'py> {
     }
 }
 
-impl<'py> TypeConversion<Vec<Option<Decimal>>, Vec<f64>> for ClickHousePandasTransport<'py> {
-    fn convert(val: Vec<Option<Decimal>>) -> Vec<f64> {
-        val.into_iter()
-            .map(|v| match v {
-                Some(v) => v
-                    .to_f64()
-                    .unwrap_or_else(|| panic!("cannot convert decimal {:?} to float64", v)),
-                None => {
-                    unimplemented!("In-array nullable not implemented for Vec<Decimal> for Pandas")
-                }
-            })
-            .collect()
+impl<'py> TypeConversion<Vec<Option<Decimal>>, Vec<Option<f64>>>
+    for ClickHousePandasTransport<'py>
+{
+    fn convert(val: Vec<Option<Decimal>>) -> Vec<Option<f64>> {
+        val.into_iter().map(|v| v.map(Self::convert)).collect()
     }
 }
 
-impl<'py> TypeConversion<Vec<Option<bool>>, Vec<bool>> for ClickHousePandasTransport<'py> {
-    fn convert(val: Vec<Option<bool>>) -> Vec<bool> {
-        val.into_iter()
-            .map(|v| match v {
-                Some(v) => v,
-                None => {
-                    unimplemented!("In-array nullable not implemented for Vec<bool> for Pandas")
-                }
-            })
-            .collect()
+impl<'py> TypeConversion<Vec<Option<f32>>, Vec<Option<f64>>> for ClickHousePandasTransport<'py> {
+    fn convert(val: Vec<Option<f32>>) -> Vec<Option<f64>> {
+        val.into_iter().map(|v| v.map(|v| v as f64)).collect()
     }
 }
 
-impl<'py> TypeConversion<Vec<Option<f32>>, Vec<f64>> for ClickHousePandasTransport<'py> {
-    fn convert(val: Vec<Option<f32>>) -> Vec<f64> {
-        val.into_iter()
-            .map(|v| match v {
-                Some(v) => v as f64,
-                None => {
-                    unimplemented!("In-array nullable not implemented for Vec<f32> for Pandas")
-                }
-            })
-            .collect()
+impl<'py> TypeConversion<Vec<Option<i8>>, Vec<Option<i64>>> for ClickHousePandasTransport<'py> {
+    fn convert(val: Vec<Option<i8>>) -> Vec<Option<i64>> {
+        val.into_iter().map(|v| v.map(|v| v as i64)).collect()
     }
 }
 
-impl<'py> TypeConversion<Vec<Option<f64>>, Vec<f64>> for ClickHousePandasTransport<'py> {
-    fn convert(val: Vec<Option<f64>>) -> Vec<f64> {
-        val.into_iter()
-            .map(|v| match v {
-                Some(v) => v,
-                None => {
-                    unimplemented!("In-array nullable not implemented for Vec<f64> for Pandas")
-                }
-            })
-            .collect()
+impl<'py> TypeConversion<Vec<Option<i16>>, Vec<Option<i64>>> for ClickHousePandasTransport<'py> {
+    fn convert(val: Vec<Option<i16>>) -> Vec<Option<i64>> {
+        val.into_iter().map(|v| v.map(|v| v as i64)).collect()
     }
 }
 
-impl<'py> TypeConversion<Vec<Option<i8>>, Vec<i64>> for ClickHousePandasTransport<'py> {
-    fn convert(val: Vec<Option<i8>>) -> Vec<i64> {
-        val.into_iter()
-            .map(|v| match v {
-                Some(v) => v as i64,
-                None => {
-                    unimplemented!("In-array nullable not implemented for Vec<i8> for Pandas")
-                }
-            })
-            .collect()
+impl<'py> TypeConversion<Vec<Option<i32>>, Vec<Option<i64>>> for ClickHousePandasTransport<'py> {
+    fn convert(val: Vec<Option<i32>>) -> Vec<Option<i64>> {
+        val.into_iter().map(|v| v.map(|v| v as i64)).collect()
     }
 }
 
-impl<'py> TypeConversion<Vec<Option<i16>>, Vec<i64>> for ClickHousePandasTransport<'py> {
-    fn convert(val: Vec<Option<i16>>) -> Vec<i64> {
-        val.into_iter()
-            .map(|v| match v {
-                Some(v) => v as i64,
-                None => {
-                    unimplemented!("In-array nullable not implemented for Vec<i16> for Pandas")
-                }
-            })
-            .collect()
+impl<'py> TypeConversion<Vec<Option<u8>>, Vec<Option<i64>>> for ClickHousePandasTransport<'py> {
+    fn convert(val: Vec<Option<u8>>) -> Vec<Option<i64>> {
+        val.into_iter().map(|v| v.map(|v| v as i64)).collect()
     }
 }
 
-impl<'py> TypeConversion<Vec<Option<i32>>, Vec<i64>> for ClickHousePandasTransport<'py> {
-    fn convert(val: Vec<Option<i32>>) -> Vec<i64> {
-        val.into_iter()
-            .map(|v| match v {
-                Some(v) => v as i64,
-                None => {
-                    unimplemented!("In-array nullable not implemented for Vec<i32> for Pandas")
-                }
-            })
-            .collect()
+impl<'py> TypeConversion<Vec<Option<u16>>, Vec<Option<i64>>> for ClickHousePandasTransport<'py> {
+    fn convert(val: Vec<Option<u16>>) -> Vec<Option<i64>> {
+        val.into_iter().map(|v| v.map(|v| v as i64)).collect()
     }
 }
 
-impl<'py> TypeConversion<Vec<Option<i64>>, Vec<i64>> for ClickHousePandasTransport<'py> {
-    fn convert(val: Vec<Option<i64>>) -> Vec<i64> {
-        val.into_iter()
-            .map(|v| match v {
-                Some(v) => v,
-                None => {
-                    unimplemented!("In-array nullable not implemented for Vec<i64> for Pandas")
-                }
-            })
-            .collect()
+impl<'py> TypeConversion<Vec<Option<u32>>, Vec<Option<i64>>> for ClickHousePandasTransport<'py> {
+    fn convert(val: Vec<Option<u32>>) -> Vec<Option<i64>> {
+        val.into_iter().map(|v| v.map(|v| v as i64)).collect()
     }
 }
 
-impl<'py> TypeConversion<Vec<Option<u8>>, Vec<i64>> for ClickHousePandasTransport<'py> {
-    fn convert(val: Vec<Option<u8>>) -> Vec<i64> {
-        val.into_iter()
-            .map(|v| match v {
-                Some(v) => v as i64,
-                None => {
-                    unimplemented!("In-array nullable not implemented for Vec<u8> for Pandas")
-                }
-            })
-            .collect()
-    }
-}
-
-impl<'py> TypeConversion<Vec<Option<u16>>, Vec<i64>> for ClickHousePandasTransport<'py> {
-    fn convert(val: Vec<Option<u16>>) -> Vec<i64> {
-        val.into_iter()
-            .map(|v| match v {
-                Some(v) => v as i64,
-                None => {
-                    unimplemented!("In-array nullable not implemented for Vec<u16> for Pandas")
-                }
-            })
-            .collect()
-    }
-}
-
-impl<'py> TypeConversion<Vec<Option<u32>>, Vec<i64>> for ClickHousePandasTransport<'py> {
-    fn convert(val: Vec<Option<u32>>) -> Vec<i64> {
-        val.into_iter()
-            .map(|v| match v {
-                Some(v) => v as i64,
-                None => {
-                    unimplemented!("In-array nullable not implemented for Vec<u32> for Pandas")
-                }
-            })
-            .collect()
-    }
-}
-
-impl<'py> TypeConversion<Vec<Option<u64>>, Vec<i64>> for ClickHousePandasTransport<'py> {
-    fn convert(val: Vec<Option<u64>>) -> Vec<i64> {
-        val.into_iter()
-            .map(|v| match v {
-                Some(v) => v as i64,
-                None => {
-                    unimplemented!("In-array nullable not implemented for Vec<u64> for Pandas")
-                }
-            })
-            .collect()
+impl<'py> TypeConversion<Vec<Option<u64>>, Vec<Option<i64>>> for ClickHousePandasTransport<'py> {
+    fn convert(val: Vec<Option<u64>>) -> Vec<Option<i64>> {
+        val.into_iter().map(|v| v.map(|v| v as i64)).collect()
     }
 }
